@@ -1,4 +1,6 @@
-﻿import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
 import '../../core/formatters.dart';
@@ -384,6 +386,12 @@ class LiveHud extends StatelessWidget {
       if (task.isReplay) ...<Widget>[
         const SizedBox(height: 8),
         LiveReplayBlock(task: task),
+        const SizedBox(height: 6),
+        ReplaySpeedRow(
+          keyPrefix: 'live-hud-speed-',
+          selected: task.replaySpeed,
+          onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
+        ),
       ],
       const SizedBox(height: 8),
       LiveMetricsStrip(task: task),

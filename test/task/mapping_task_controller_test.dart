@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
 import 'package:pointtrail_flutter/acquisition/capture_acquisition.dart';
 import 'package:pointtrail_flutter/core/task_naming.dart';
 import 'package:pointtrail_flutter/engine/engine_models.dart';
@@ -15,6 +17,22 @@ import '../support/fake_pcd_parser.dart';
 final DateTime _fixedStart = DateTime(2026, 12, 24, 14, 8, 31);
 
 String _norm(String value) => value.replaceAll('\\', '/');
+
+/// Packs source-axis points (x, y, z, intensity) exactly like native Vertex[16].
+Uint8List _previewBytes(List<List<double>> points) {
+  final data = ByteData(points.length * 16);
+  for (var i = 0; i < points.length; i++) {
+    data.setFloat32(i * 16, points[i][0], Endian.little);
+    data.setFloat32(i * 16 + 4, points[i][1], Endian.little);
+    data.setFloat32(i * 16 + 8, points[i][2], Endian.little);
+    data.setFloat32(
+      i * 16 + 12,
+      points[i].length > 3 ? points[i][3] : 0,
+      Endian.little,
+    );
+  }
+  return data.buffer.asUint8List();
+}
 
 Future<void> _waitFor(
   bool Function() condition, {
@@ -40,17 +58,24 @@ void main() {
   late PointCloudViewerController viewer;
   late MappingTaskController task;
 
-  void buildTask({DateTime Function()? now}) {
+  void buildTask({
+    DateTime Function()? now,
+    Duration snapshotInterval = const Duration(milliseconds: 20),
+    Duration previewInterval = const Duration(milliseconds: 80),
+    double replaySpeed = 0.75,
+  }) {
     task = MappingTaskController(
       bridge: bridge,
       acquisition: acquisition,
       viewer: viewer,
       now: now ?? () => _fixedStart,
-      snapshotInterval: const Duration(milliseconds: 20),
+      snapshotInterval: snapshotInterval,
+      previewInterval: previewInterval,
       pollInterval: const Duration(milliseconds: 10),
       tickInterval: const Duration(milliseconds: 20),
       settleDelay: const Duration(milliseconds: 1),
       speedWindow: const Duration(milliseconds: 100),
+      replaySpeed: replaySpeed,
     );
     addTearDown(task.dispose);
   }
@@ -91,7 +116,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.19.0');
+      expect(task.version, '0.20.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -449,7 +474,12 @@ void main() {
         expect(acquisition.configs.last.mode, CaptureOutputMode.liveMapping);
         expect(bridge.startReplayCount, 1);
         expect(bridge.lastReplayPath, pcapPath);
-        expect(bridge.lastReplaySpeed, 0.5);
+        expect(
+          bridge.lastReplaySpeed,
+          0.75,
+          reason:
+              'v0.20 default replay speed is 0.75× (tracks reliably on the emulator); adjustable 0.5–2×',
+        );
         expect(task.phase, TaskPhase.capturing);
         expect(task.statusLabel, '回放建图中');
         expect(
@@ -579,6 +609,231 @@ void main() {
         expect(result.skippedCount, 1);
         expect(bridge.startReplayCount, 0);
         expect(task.phase, TaskPhase.idle);
+      },
+    );
+  });
+
+  group('smooth preview / trajectory / replay speed', () {
+    late String pcapPath;
+
+    setUp(() {
+      pcapPath = '${temp.path}/speed_test.zz';
+      File(pcapPath).writeAsBytesSync(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
+    });
+
+    test(
+      'replay speed can be chosen before start and adjusted on the fly',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        expect(task.replaySpeed, 0.75);
+        expect(MappingTaskController.replaySpeedOptions, <double>[
+          0.5,
+          0.75,
+          1.0,
+          1.5,
+          2.0,
+        ]);
+
+        await task.setReplaySpeed(1.5);
+        expect(task.replaySpeed, 1.5);
+        expect(
+          bridge.setReplaySpeedCount,
+          0,
+          reason: 'no active replay yet: just remember the choice',
+        );
+
+        await task.startReplay(pcapPath);
+        expect(bridge.lastReplaySpeed, 1.5);
+        await task.setReplaySpeed(2.0);
+        expect(task.replaySpeed, 2.0);
+        expect(bridge.setReplaySpeedCount, 1);
+        expect(bridge.lastReplaySpeedSet, 2.0);
+        await task.setReplaySpeed(2.0);
+        expect(bridge.setReplaySpeedCount, 1, reason: 'same speed is a no-op');
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+
+        await task.startReplay(pcapPath);
+        expect(
+          bridge.lastReplaySpeed,
+          2.0,
+          reason: 'chosen speed is remembered for the next replay',
+        );
+        await task.stopTask();
+      },
+    );
+
+    test(
+      'preview chunks append to the shared viewer smoothly and skip heavy PCD snapshots',
+      () async {
+        buildTask(
+          snapshotInterval: const Duration(milliseconds: 60),
+          previewInterval: const Duration(milliseconds: 5),
+        );
+        await task.bootstrap();
+        bridge.previewChunks.addAll(<PreviewChunk>[
+          PreviewChunk(
+            session: 7,
+            sequence: 1,
+            count: 3,
+            revision: 0,
+            begin: 0,
+            total: 3,
+            bytes: _previewBytes(<List<double>>[
+              <double>[0, 0, 0],
+              <double>[1, 2, 3],
+              <double>[2, 4, 6],
+            ]),
+          ),
+          PreviewChunk(
+            session: 7,
+            sequence: 2,
+            count: 2,
+            revision: 0,
+            begin: 3,
+            total: 5,
+            bytes: _previewBytes(<List<double>>[
+              <double>[3, 6, 9],
+              <double>[4, 8, 12],
+            ]),
+          ),
+        ]);
+        await task.startReplay(pcapPath);
+        await _waitFor(
+          () => viewer.isLivePreview && viewer.displayPointCount == 5,
+          reason: 'preview points appended',
+        );
+        expect(task.previewPointCount, 5);
+        expect(task.previewStreaming, isTrue);
+        expect(viewer.sourcePointCount, 5);
+        expect(viewer.hasData, isTrue);
+        expect(viewer.legend, isNotNull);
+        // Keep waiting past several snapshot ticks: the heavy full-PCD snapshot
+        // write/parse must be skipped while preview is delivering.
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+        expect(
+          bridge.snapshotPaths,
+          isEmpty,
+          reason: 'smooth preview replaces periodic full-PCD snapshots',
+        );
+
+        // Camera state is preserved across appends (no reset per chunk).
+        viewer.camera.update(
+          userScale: 5.5,
+          rotationX: 30,
+          rotationY: 200,
+          translation: const Offset(12, -8),
+        );
+        bridge.previewChunks.add(
+          PreviewChunk(
+            session: 7,
+            sequence: 3,
+            count: 1,
+            revision: 0,
+            begin: 5,
+            total: 6,
+            bytes: _previewBytes(<List<double>>[
+              <double>[5, 10, 15],
+            ]),
+          ),
+        );
+        await _waitFor(
+          () => viewer.displayPointCount == 6,
+          reason: 'third preview chunk appended',
+        );
+        expect(viewer.userScale, 5.5);
+        expect(viewer.rotationX, 30);
+        expect(viewer.sourcePointCount, 6);
+
+        // A new revision means the native cloud was replaced → preview restarts
+        // cleanly from begin=0 with a fresh default camera.
+        bridge.previewChunks.add(
+          PreviewChunk(
+            session: 7,
+            sequence: 4,
+            count: 2,
+            revision: 1,
+            begin: 0,
+            total: 2,
+            bytes: _previewBytes(<List<double>>[
+              <double>[9, 9, 9],
+              <double>[10, 10, 10],
+            ]),
+          ),
+        );
+        await _waitFor(
+          () => viewer.sourcePointCount == 2,
+          reason: 'new revision restarts the preview',
+        );
+        expect(viewer.displayPointCount, 2);
+        expect(
+          viewer.userScale,
+          kViewerDefaultUserScale,
+          reason: 'session/revision reset re-centres the camera at 3.0×',
+        );
+
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+        expect(task.outputPath, endsWith('L_20261224_140831_H.pcd'));
+      },
+    );
+
+    test(
+      'trajectory CSV feeds the path overlay and is saved next to the PCD',
+      () async {
+        buildTask(
+          snapshotInterval: const Duration(seconds: 30),
+          previewInterval: const Duration(milliseconds: 5),
+        );
+        await task.bootstrap();
+        await task.startReplay(pcapPath);
+        await _waitFor(() => task.phase == TaskPhase.capturing);
+        final csv = File('${cacheDir.path}/L_20261224_140831_H_trajectory.csv');
+        csv.writeAsStringSync(
+          'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms\n'
+          '1.0,1,0,0,0,0,0,0,1,0,1,1\n'
+          '1.1,0,9,9,9,0,0,0,1,0,1,1\n'
+          '1.2,1,1,2,3,0,0,0,1,0,1,1\n',
+        );
+        await _waitFor(
+          () => viewer.trajectoryPointCount == 2,
+          reason: 'trajectory overlay gets tracked poses only',
+        );
+        expect(viewer.hasTrajectory, isTrue);
+        expect(task.trajectoryPointCount, 2);
+        expect(
+          viewer.trajectoryViewer[1],
+          vm.Vector3(1, 3, -2),
+          reason: 'trajectory source (x,y,z) → viewer (x,z,-y)',
+        );
+
+        await csv.writeAsString(
+          '1.3,1,2,4,6,0,0,0,1,0,1,1\n',
+          mode: FileMode.append,
+        );
+        await _waitFor(
+          () => viewer.trajectoryPointCount == 3,
+          reason: 'later tracked rows extend the path',
+        );
+
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+        expect(
+          viewer.hasTrajectory,
+          isTrue,
+          reason: 'final PCD load keeps the trajectory overlay',
+        );
+        expect(viewer.trajectoryPointCount, 3);
+        final sidecar = File(
+          '${externalDir.path}/ZZ/L_20261224_140831_H_trajectory.csv',
+        );
+        expect(
+          sidecar.existsSync(),
+          isTrue,
+          reason: 'post viewer needs the trajectory next to the PCD',
+        );
+        expect(sidecar.readAsStringSync(), contains('1.2,1,1,2,3'));
       },
     );
   });

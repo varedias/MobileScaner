@@ -27,11 +27,14 @@ import java.util.concurrent.locks.LockSupport;
  */
 final class LoopbackPcapReplay {
     private final File file;
-    private final double speed;
+    private volatile double speed;
     private final int pointPort;
     private final int imuPort;
     private final int total;
     private final long firstNs;
+    /** Pacing anchor: at anchorWallNs the recording position was anchorOffsetNs. */
+    private long anchorWallNs;
+    private long anchorOffsetNs;
 
     private volatile boolean running;
     private volatile boolean finished;
@@ -111,12 +114,18 @@ final class LoopbackPcapReplay {
         try (PcapReader reader = new PcapReader(file);
              DatagramSocket points = new DatagramSocket(new InetSocketAddress("127.0.0.2", 0));
              DatagramSocket imu = new DatagramSocket(new InetSocketAddress("127.0.0.2", 0))) {
-            final long startMono = SystemClock.elapsedRealtimeNanos();
+            synchronized (this) {
+                anchorWallNs = SystemClock.elapsedRealtimeNanos();
+                anchorOffsetNs = 0L;
+            }
             PcapReader.Datagram d;
             while (running && (d = reader.next()) != null) {
                 if (!isSensor(d)) continue;
                 final long offsetNs = Math.max(0L, d.captureNs - firstNs);
-                final long targetNs = startMono + (long) (offsetNs / speed);
+                final long targetNs;
+                synchronized (this) {
+                    targetNs = anchorWallNs + (long) ((offsetNs - anchorOffsetNs) / speed);
+                }
                 long waitNs;
                 while (running && (waitNs = targetNs - SystemClock.elapsedRealtimeNanos()) > 0) {
                     LockSupport.parkNanos(Math.min(waitNs, 10_000_000L));
@@ -146,6 +155,19 @@ final class LoopbackPcapReplay {
     int imuSent() { return imuSent; }
     double speed() { return speed; }
     double elapsedSeconds() { return elapsedSeconds; }
+
+    /**
+     * Changes playback speed on the fly. The current recording position is
+     * preserved and the remaining timeline is re-paced from "now".
+     */
+    synchronized void setSpeed(double next) {
+        if (next <= 0 || Double.isNaN(next) || Double.isInfinite(next)) return;
+        final long now = SystemClock.elapsedRealtimeNanos();
+        final long elapsed = now - anchorWallNs;
+        if (elapsed > 0) anchorOffsetNs += (long) (elapsed * speed);
+        anchorWallNs = now;
+        speed = next;
+    }
 
     /** Cancels playback; may be called from any thread. Idempotent. */
     void close() {

@@ -4,6 +4,8 @@
 /// owns the lifecycle and the native layer only executes "start / stop / snapshot / status".
 library;
 
+import 'dart:typed_data';
+
 int _int(Object? value, [int fallback = 0]) {
   if (value is num) return value.toInt();
   if (value is String) return int.tryParse(value) ?? fallback;
@@ -102,7 +104,7 @@ class MappingBootstrap {
       cacheDir: _string(json['cacheDir']).trim(),
       filesDir: _string(json['filesDir']).trim(),
       externalFilesDir: _string(json['externalFilesDir']).trim(),
-      version: _string(json['version'], '0.19.0').trim(),
+      version: _string(json['version'], '0.20.0').trim(),
       build: _int(json['build']),
       defaultPointPort: _int(json['defaultPointPort'], 56311),
       defaultImuPort: _int(json['defaultImuPort'], 56411),
@@ -278,6 +280,57 @@ class ReplayStatus {
       pointSent: _int(json['pointSent']),
       imuSent: _int(json['imuSent']),
       speed: _double(json['speed'], 0.5),
+    );
+  }
+}
+
+/// One incremental chunk of the native live-preview cloud.
+///
+/// Sent by `MappingBridge.readPreviewChunk` (raw Map, not JSON) so the
+/// 16-byte-per-point [bytes] payload is transferred without base64 expansion.
+/// `session`/`revision` identify the preview timeline; when either changes the
+/// client restarts from `begin == 0`.
+class PreviewChunk {
+  PreviewChunk({
+    this.session = 0,
+    this.sequence = 0,
+    this.count = 0,
+    this.revision = 0,
+    this.begin = 0,
+    this.total = 0,
+    Uint8List? bytes,
+  }) : bytes = bytes ?? Uint8List(0);
+
+  static final PreviewChunk empty = PreviewChunk();
+
+  final int session;
+  final int sequence;
+  final int count;
+  final int revision;
+  final int begin;
+  final int total;
+  final Uint8List bytes;
+
+  bool get isEmpty => count <= 0 || bytes.length < count * 16;
+
+  factory PreviewChunk.fromMap(Map<Object?, Object?> raw) {
+    final rawBytes = raw['points'];
+    Uint8List bytes;
+    if (rawBytes is Uint8List) {
+      bytes = rawBytes;
+    } else if (rawBytes is List) {
+      bytes = Uint8List.fromList(rawBytes.whereType<int>().toList());
+    } else {
+      bytes = Uint8List(0);
+    }
+    return PreviewChunk(
+      session: _int(raw['session'], -1),
+      sequence: _int(raw['sequence']),
+      count: _int(raw['count']),
+      revision: _int(raw['revision'], -1),
+      begin: _int(raw['begin']),
+      total: _int(raw['total']),
+      bytes: bytes,
     );
   }
 }

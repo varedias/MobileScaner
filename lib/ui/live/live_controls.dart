@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
@@ -238,6 +240,16 @@ class LiveTerminalDock extends StatelessWidget {
                     value: elapsed,
                     valueKey: const ValueKey<String>('live-dock-elapsed'),
                   ),
+                  if (task.isReplay) ...<Widget>[
+                    const SizedBox(height: 8),
+                    // Windowed terminal replay: choose the speed for 再次建图/重试.
+                    ReplaySpeedRow(
+                      keyPrefix: 'live-dock-speed-',
+                      selected: task.replaySpeed,
+                      onSelected: (speed) =>
+                          unawaited(task.setReplaySpeed(speed)),
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -1,4 +1,6 @@
-﻿import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
 import '../../task/mapping_task_controller.dart';
@@ -51,6 +53,13 @@ class LiveActiveControlPanel extends StatelessWidget {
         children: <Widget>[
           if (task.isReplay) ...<Widget>[
             LiveReplayBlock(task: task),
+            const SizedBox(height: 6),
+            // On-the-fly playback speed (active replay only; hidden for live/archive).
+            ReplaySpeedRow(
+              keyPrefix: 'live-control-speed-',
+              selected: task.replaySpeed,
+              onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
+            ),
             const SizedBox(height: 8),
           ],
           LiveMetricsStrip(task: task, keyPrefix: 'control-'),
@@ -209,6 +218,15 @@ class LiveTerminalControlPanel extends StatelessWidget {
           LiveMetricsStrip(task: task, keyPrefix: 'control-'),
           const SizedBox(height: 7),
           LiveSessionLine(task: task),
+          if (task.isReplay) ...<Widget>[
+            const SizedBox(height: 7),
+            // Terminal replay: pick the speed for 再次建图 / 重试 before restarting.
+            ReplaySpeedRow(
+              keyPrefix: 'live-control-speed-',
+              selected: task.replaySpeed,
+              onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
+            ),
+          ],
           const SizedBox(height: 10),
           Row(
             children: <Widget>[

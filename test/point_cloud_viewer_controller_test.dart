@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
@@ -557,6 +558,178 @@ void main() {
       },
     );
   });
+
+  group('PointCloudViewerController — live preview streaming & trajectory', () {
+    test(
+      'begin/append live preview grows smoothly, keeps camera and respects the budget',
+      () async {
+        final c = PointCloudViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+
+        c.beginLivePreview();
+        expect(c.isLivePreview, isTrue);
+        expect(c.hasData, isFalse);
+        expect(c.userScale, kViewerDefaultUserScale);
+
+        c.appendLivePreviewPoints(
+          _previewBytes(<List<double>>[
+            <double>[0, 0, 0],
+            <double>[1, 2, 3],
+          ]),
+          totalPoints: 2,
+        );
+        await _flush();
+        expect(c.isLivePreview, isTrue);
+        expect(c.hasData, isTrue);
+        expect(c.displayPointCount, 2);
+        expect(c.sourcePointCount, 2);
+        expect(c.renderedPointCount, 2);
+        // Source (x,y,z) → viewer (x,z,-y).
+        final second = c.renderedPoints[1];
+        expect(second.position.x, 1.0);
+        expect(second.position.y, 3.0);
+        expect(second.position.z, -2.0);
+        expect(
+          c.settings.colorMode,
+          ViewerColorMode.distance,
+          reason: 'v0.19 restored distance colouring is the default',
+        );
+        expect(c.legend, isNotNull);
+        expect(
+          c.buildFigures(),
+          hasLength(5),
+          reason: 'no trajectory yet: points + 3 axes + pivot',
+        );
+
+        // Camera edits survive subsequent chunks (no per-frame reset).
+        c.camera.update(
+          userScale: 6.0,
+          rotationX: 25,
+          rotationY: 190,
+          translation: const Offset(12, -8),
+        );
+        c.appendLivePreviewPoints(
+          _previewBytes(<List<double>>[
+            <double>[3, 6, 9],
+          ]),
+          totalPoints: 3,
+        );
+        await _flush();
+        expect(c.displayPointCount, 3);
+        expect(c.sourcePointCount, 3);
+        expect(c.userScale, 6.0);
+        expect(c.rotationX, 25);
+        expect(c.rotationY, 190);
+        expect(c.translation, const Offset(12, -8));
+
+        // Large burst: live preview stays within its own 1.2万 budget (cheap
+        // 10 Hz repaints; the saved PCD later loads with the full 2.5万 budget)
+        // while the source counter tracks the full preview total.
+        final burst = <List<double>>[
+          for (var i = 0; i < 26000; i++) <double>[i * 0.01, 0, i * 0.02],
+        ];
+        c.appendLivePreviewPoints(_previewBytes(burst), totalPoints: 26003);
+        await _flush();
+        expect(c.displayPointCount, kLivePreviewDisplayBudget);
+        expect(c.displayPointCount, lessThan(25000));
+        expect(c.sourcePointCount, 26003);
+        expect(c.renderedPointCount, c.displayPointCount);
+        expect(c.isLivePreview, isTrue);
+        // Loading the final saved PCD restores the full post-viewer budget.
+        await c.loadSnapshot('/fake/final.pcd');
+        expect(c.isLivePreview, isFalse);
+        expect(c.displayPointCount, 12);
+
+        // A cached display set remains usable when switching to distance/height.
+        c.setColorMode(ViewerColorMode.height);
+        expect(c.settings.colorMode, ViewerColorMode.height);
+      },
+    );
+
+    test(
+      'trajectory overlay: world→viewer mapping, preserved across snapshot/reload, cleared',
+      () async {
+        final c = PointCloudViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        await c.loadSnapshot('/fake/a.pcd');
+        expect(c.hasTrajectory, isFalse);
+        final baseFigures = _innerFigures(c.buildFigures());
+        expect(baseFigures.whereType<Line3D>().length, 3);
+
+        c.setTrajectory(<vm.Vector3>[
+          vm.Vector3(0, 0, 0),
+          vm.Vector3(1, 2, 3),
+          vm.Vector3(2, 4, 6),
+        ]);
+        expect(c.trajectoryPointCount, 3);
+        expect(c.hasTrajectory, isTrue);
+        expect(c.trajectoryViewer[1], vm.Vector3(1, 3, -2));
+        expect(c.trajectoryViewer[2], vm.Vector3(2, 6, -4));
+
+        final figures = _innerFigures(c.buildFigures());
+        expect(
+          figures.whereType<Line3D>().length,
+          3 + 2,
+          reason: '3 axes + 2 trajectory segments',
+        );
+        expect(
+          figures.whereType<Point3D>().length,
+          2,
+          reason: 'amber pivot + newest-pose marker (cloud is one Group3D)',
+        );
+        expect(
+          figures,
+          hasLength(8),
+          reason: 'Group3D + 3 axes + 2 path segments + pivot + marker',
+        );
+        // Trajectory lines are warm gold.
+        final pathLines = figures.whereType<Line3D>().where(
+          (l) => l.color == const Color(0xFFFFB300),
+        );
+        expect(pathLines.length, 2);
+
+        // 适配 / resetView keeps the path; loading the final PCD keeps it too.
+        c.resetView();
+        expect(c.hasTrajectory, isTrue);
+        expect(c.trajectoryPointCount, 3);
+        c.camera.update(userScale: 2.0);
+        await c.loadSnapshot('/fake/b.pcd');
+        expect(c.hasTrajectory, isTrue);
+        expect(c.trajectoryPointCount, 3);
+        expect(
+          _innerFigures(c.buildFigures()).whereType<Line3D>().length,
+          3 + 2,
+        );
+
+        c.clearTrajectory();
+        expect(c.hasTrajectory, isFalse);
+        expect(c.trajectoryPointCount, 0);
+        expect(_innerFigures(c.buildFigures()).whereType<Line3D>().length, 3);
+
+        c.setTrajectory(<vm.Vector3>[vm.Vector3(1, 1, 1), vm.Vector3(2, 2, 2)]);
+        await c.loadSnapshot('/fake/c.pcd');
+        expect(c.hasTrajectory, isTrue);
+        c.clear();
+        expect(c.hasTrajectory, isFalse);
+        expect(c.trajectoryPointCount, 0);
+        expect(c.isLivePreview, isFalse);
+      },
+    );
+  });
+}
+
+Iterable<Model3D> _innerFigures(List<Model3D> figures) =>
+    figures.map((f) => f is TransformModifier3D ? f.figure : f);
+
+Uint8List _previewBytes(List<List<double>> points) {
+  final data = ByteData(points.length * 16);
+  for (var i = 0; i < points.length; i++) {
+    data.setFloat32(i * 16, points[i][0], Endian.little);
+    data.setFloat32(i * 16 + 4, points[i][1], Endian.little);
+    data.setFloat32(i * 16 + 8, points[i][2], Endian.little);
+    data.setFloat32(i * 16 + 12, 0, Endian.little);
+  }
+  return data.buffer.asUint8List();
 }
 
 Future<void> _flush() async {

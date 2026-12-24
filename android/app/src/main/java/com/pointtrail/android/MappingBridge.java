@@ -11,9 +11,13 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -43,6 +47,15 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService control = Executors.newSingleThreadExecutor(
             r -> new Thread(r, "pointtrail-mapping-control"));
+    /**
+     * Dedicated lane for incremental preview reads (atomic PreviewFrame snapshots).
+     * Keeps 10 Hz preview streaming off the control thread so it never queues behind
+     * start/stop/snapshot commands.
+     */
+    private final ExecutorService previewExec = Executors.newSingleThreadExecutor(
+            r -> new Thread(r, "pointtrail-preview"));
+    /** Reused direct buffer for preview reads (single preview thread; avoids per-tick 512 KB churn). */
+    private ByteBuffer previewDirect;
     private final Object lifecycle = new Object();
 
     private volatile boolean active;
@@ -61,7 +74,9 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
             replyError(result, "应用已退出");
             return;
         }
-        if (!"status".equals(call.method)) android.util.Log.i(TAG, "call " + call.method);
+        if (!"status".equals(call.method) && !"readPreviewChunk".equals(call.method)) {
+            android.util.Log.i(TAG, "call " + call.method);
+        }
         switch (call.method) {
             case "bootstrap":
                 control.execute(() -> guarded(result, this::bootstrap));
@@ -86,6 +101,12 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
                 break;
             case "cancelReplay":
                 control.execute(() -> guarded(result, this::cancelReplay));
+                break;
+            case "setReplaySpeed":
+                control.execute(() -> guarded(result, () -> setReplaySpeed(args(call.arguments))));
+                break;
+            case "readPreviewChunk":
+                previewExec.execute(() -> readPreviewChunkResult(result, args(call.arguments)));
                 break;
             default:
                 main.post(() -> result.notImplemented());
@@ -316,6 +337,73 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         return out;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Live preview streaming (incremental) + on-the-fly replay speed
+    // ---------------------------------------------------------------------------------------------
+
+    /** Adjusts playback speed of the running replay without restarting it. */
+    private JSONObject setReplaySpeed(JSONObject args) throws Exception {
+        double speed = optDouble(args, "speed", -1);
+        if (speed < 0.1 || speed > 8) throw new IllegalArgumentException("回放速度无效");
+        LoopbackPcapReplay current = replay;
+        if (current == null) throw new IllegalStateException("当前没有正在回放的文件");
+        current.setSpeed(speed);
+        JSONObject out = ok();
+        out.put("speed", current.speed());
+        out.put("running", current.isRunning());
+        return out;
+    }
+
+    /**
+     * Incremental preview read: copies new registered points since [offset] of
+     * the native PreviewFrame revision into a fresh byte[] and replies with a raw
+     * Map (not JSON) so the 16-byte-per-point payload is not base64-expanded.
+     * Header: session, sequence, count, revision, begin, total + points bytes.
+     */
+    private void readPreviewChunkResult(MethodChannel.Result result, JSONObject args) {
+        try {
+            long session = optLong(args, "session", -1);
+            long revision = optLong(args, "revision", -1);
+            long offset = optLong(args, "offset", 0);
+            int maxPoints = optInt(args, "maxPoints", 32768);
+            if (maxPoints < 256) maxPoints = 256;
+            if (maxPoints > 65536) maxPoints = 65536;
+            ByteBuffer direct = previewDirect;
+            final int needed = maxPoints * 16;
+            if (direct == null || direct.capacity() < needed) {
+                direct = ByteBuffer.allocateDirect(needed).order(ByteOrder.nativeOrder());
+                previewDirect = direct;
+            }
+            direct.clear();
+            final ByteBuffer slice = direct.duplicate();
+            slice.limit(needed);
+            final ByteBuffer view = slice.slice(); // capacity == needed exactly
+            long[] h = NativeBridge.readPreviewChunk(view, session, revision, offset);
+            if (h == null || h.length != 6) throw new IllegalStateException("预览数据不可用");
+            int n = (int) h[2];
+            if (n < 0 || n > maxPoints) throw new IllegalStateException("预览分块格式无效");
+            android.util.Log.i(TAG, "preview chunk s=" + h[0] + " r=" + h[3] + " off=" + h[4]
+                    + " n=" + n + " total=" + h[5] + " reqS=" + session + " reqR=" + revision + " reqOff=" + offset);
+            byte[] bytes = new byte[n * 16];
+            direct.position(0);
+            direct.get(bytes, 0, bytes.length);
+            Map<String, Object> out = new HashMap<>();
+            out.put("session", h[0]);
+            out.put("sequence", h[1]);
+            out.put("count", n);
+            out.put("revision", h[3]);
+            out.put("begin", h[4]);
+            out.put("total", h[5]);
+            out.put("points", bytes);
+            main.post(() -> result.success(out));
+        } catch (Throwable t) {
+            String message = t.getMessage();
+            if (message == null || message.isEmpty()) message = t.getClass().getSimpleName();
+            android.util.Log.w(TAG, "preview chunk failed: " + message, t);
+            replyError(result, message);
+        }
+    }
+
     public void dispose() {
         synchronized (lifecycle) {
             if (disposed) return;
@@ -336,6 +424,8 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         } catch (Exception ignored) {
         }
         control.shutdown();
+        previewExec.shutdownNow();
+        previewDirect = null;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -406,6 +496,18 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
     private static String optString(JSONObject args, String key, String fallback) {
         String value = args.optString(key, fallback);
         return value == null ? fallback : value.trim();
+    }
+
+    private static long optLong(JSONObject args, String key, long fallback) {
+        Object value = args.opt(key);
+        if (value instanceof Number) return ((Number) value).longValue();
+        if (value instanceof String) {
+            try {
+                return Long.parseLong(((String) value).trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
     }
 
     private static double optDouble(JSONObject args, String key, double fallback) {

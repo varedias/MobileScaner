@@ -1,11 +1,21 @@
 # MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）
 
-> **0.19.0+28** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI · 默认全屏 · 距离着色（无图例）· 右侧竖排信息 · 控制左上 · PCD 查看器全屏**
+> **0.20.0+29** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI · 默认全屏 · 距离着色（无图例）· 右侧竖排信息 · 控制左上 · PCD 查看器全屏 · 回放速度可调（默认 0.75×）· 10 Hz 增量流式出图 · 路径/轨迹显示**
 > Capture 的采集 / 文件管理 / PCD 查看器 / 注册码 + PointTrail 的 C++ SLAM 算法，融合为一个**无服务器、无登录**的实时建图应用。
 
-一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.19）验证记录见 **[`docs/evidence/0.19/verification.txt`](docs/evidence/0.19/verification.txt)** 与 [`docs/evidence/0.19/README.md`](docs/evidence/0.19/README.md)；0.18（右停靠/去图例/去距离着色）在 `docs/evidence/0.18/`，0.17（默认全屏/悬浮控制/3× 放大）在 `docs/evidence/0.17/`，0.16（Capture 风格横屏 + 导入回放）在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
+一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.20）验证记录见 **[`docs/evidence/0.20/verification.txt`](docs/evidence/0.20/verification.txt)** 与 [`docs/evidence/0.20/README.md`](docs/evidence/0.20/README.md)**；0.19（距离着色恢复/右侧竖排/控制左上/后查看全屏）在 `docs/evidence/0.19/`，0.18 在 `docs/evidence/0.18/`，0.17 在 `docs/evidence/0.17/`，0.16 在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
 
 > 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。
+
+### 0.20.0 更新（回放速度可调 · 连续流畅出图 · 路径显示）
+
+- **回放速度可调**：`0.5× / 0.75× / 1× / 1.5× / 2×` 五档，**默认 0.75×**（比 0.5× 快 50%，在本模拟器上可稳定跟踪）。空闲开始卡的 `回放速度` 行可在导入前选；回放中在 `控制` 面板（以及窗口化 HUD / 终端 dock）点选即可**实时变速，不重启回放**（原生 `LoopbackPcapReplay.setSpeed` 保留当前录制位置重排剩余时间线）；结束后的终端回放面板也可改速供本次/下一次使用；右信息栏实时显示当前倍速（`live-replay-speed`，如 `0.75×`）。非回放任务的活动/终端面板不显示速度行。
+- **连续流畅出图（增量预览流）**：不再每 1.5 s 写完整 PCD 再解析整帧替换。`MappingBridge` 新增 `readPreviewChunk`：专用预览线程复用一块直接 `ByteBuffer`（8,192 点/块，128 KB），从原生 `PreviewFrame`（session / revision / begin / total）读取**新增**的已注册点；`MappingTaskController` 每 100 ms 拉取（一次最多排空 4 块），调用共享查看器新增的 `PointCloudViewerController.beginLivePreview()` / `appendLivePreviewPoints()` **增量追加**（16 字节/点：x,y,z,intensity）。超出实时显示预算 12,000 点时把旧点均匀减半、新点填满余量；相机/旋转中心/轨迹在追加间保持；session/revision 变化时清空并回到 3.0×。实时流正常时**跳过全量 `snapshotPcd`**（仅在预热/预览不可用/超过 2 s 没更新时回退快照）；停止后仍用最终完整 PCD 载入（25,000 显示预算）。实测本次运行 113 个非空增量块（2,321→277,171 点），整场仅 2 次预热回退快照。
+- **路径/轨迹显示**：`TaskController` 每次预览/轮询读取原生轨迹 CSV（仅 `tracked==1` 的有限位姿），交给共享查看器 `setTrajectory()`，以**暖金折线（#FFFFB300）+ 亮金最新位姿标记（#FFFFE082）**叠加在点云上（同一 pivot 平移；位于坐标轴/支点下方）。路径独立于点云：最终 `loadSnapshot`、`适配`、旋转中心、着色/选区操作后仍保留；新任务/`clear()` 才清除。停止时把轨迹 CSV 作为侧车 `ZZ/L_..._H_trajectory.csv` 保存在 PCD 旁（应用内私有；文件/地图列表忽略 `.csv`）。**后查看**自动读取同目录侧车并绘制同一路径，`数据概览` 展开多一行 **`轨迹: N 点`**（key `pcd-viewer-fact-trajectory`）；无侧车的旧 PCD 行为不变（不显示路径/该行）。
+- **保持 0.19 行为**：距离着色（默认，无图例）、右侧竖排信息栏、`控制` 左上 + 左停靠面板、空闲占位 `等待数据输入`、结果卡右停靠、PCD 后查看全屏 + 右下四工具、3.0× 默认缩放、无引擎选择。
+- **实测（2400×1080 模拟器，最终构建）**：默认 0.75× 在 00:11 已连续累积到 80,435 点（616 匹配 / 62.8 ms）；00:15 点 `0.5×` 实时变速（右栏 `0.75× → 0.5×`，进度不中断），00:22 165,033 点；结束 `L_20261224_105227_H.pcd` **278,853 点 / 735 匹配 / 85.3 ms**（用时 00:40），`pointReceived 45,943/47,096 = 97.5%`、`imuReceived 4,553`、`tracked=true`、`inputDropped=1`、`processed=227`、`mapPoints=6,480`；PCD 4,461,807 B / `POINTS 278853` / SHA-256 `7BA6882C…106095`；侧车轨迹 **207 个跟踪位姿**，后查看概览显示 `轨迹: 207 点`。另一次 0.75× 默认运行：257,807 点 / 759 匹配 / 72.4 ms（pointReceived 42,683 = 90.6%，tracked=true）。
+- **版本/校验**：`0.20.0+29`；`flutter analyze` 无问题；`flutter test` **231 项全过**（acq 20 / live 33 / files+license 97 / engine 10 / task 21 / viewer 50）；`dart format` 71 文件干净；APK `releases/mobilescaner-0.20.0-debug.apk` 133,652,960 B，SHA-256 `74B00D86…FEF64C`。
+- **限制（详见 verification）**：仅模拟器实测；1.0× 在本模拟器丢包约 21% 触发 FAST-LIO2「时间戳或 IMU 中断」，故默认 0.75×（真机 1× 预期可用，未测）；同进程内「再次建图」第二次回放本轮模拟器未跟踪（totalPoints 0、saved=false，疑似原生二次初始化限制），强制停止重开应用后正常；轨迹侧车为应用私有文件（0600），其他应用/adb 不可读，分享仅 PCD；实时显示 12,000 点上限（停止后恢复 25,000）；模拟器送包率有波动（正式调优前一次 0.75× 运行 80.9% 丢包未跟踪，调优后两次 0.75× 新会话均跟踪）；未推送 GitHub。
 
 ### 0.19.0 更新（按用户澄清）
 

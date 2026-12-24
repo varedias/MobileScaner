@@ -9,6 +9,7 @@ import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
+import '../../viewer/trajectory.dart';
 import '../files/capture_style.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
@@ -18,7 +19,7 @@ import '../widgets/overlay_panel.dart';
 /// 两种显示模式（默认**窗口模式**）：
 ///  * **窗口模式**：白色顶栏（返回 + 文件名）、白色 `数据概览` 卡片
 ///    （`原始: N · 显示: M`，点按展开：渲染 / 大小 / 格式 / 旋转中心 /
-///    着色），下方黑色画布；
+///    着色 / 轨迹），下方黑色画布；
 ///  * **全屏模式**：隐藏顶栏与数据概览，黑色 [PointCloudViewer] 铺满整个
 ///    屏幕，右下工具保持可见；`全屏` ↔ `退出全屏` 切换，系统返回键先退出
 ///    全屏（不弹页面），再返回才离开页面；退出全屏恢复顶栏 / 概览；
@@ -35,6 +36,13 @@ import '../widgets/overlay_panel.dart';
 ///    着色 / 背景 / 坐标轴 / 显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 /
 ///    数据概览）；全屏下同样可用，关闭后回到全屏画布与工具；点未被遮挡的
 ///    画布、面板返回 / 关闭、系统返回都会先关闭面板；
+///  * **轨迹叠加（v0.20）**：PCD 解析完成后读取同目录侧车
+///    `<base>_trajectory.csv`（[trajectorySidecarPathForPcd] +
+///    [TrajectoryCsv.readFile]）；有效点 ≥ 2 时 `setTrajectory`，由共享
+///    [PointCloudViewer] 自动绘制暖金色轨迹折线 + 最新位姿标记（本页不画
+///    图例 / 不做距离标签）；无侧车或点不足则无轨迹（旧 PCD 不受影响）。
+///    轨迹不阻塞首帧，随全屏切换 / 适配 / 设置 / 选区保留，重试 / 重新加载
+///    时按侧车重新读取；
 ///  * 加载 / 失败 / 空点云状态用浅色占位（无长说明），失败可重试；
 ///  * 页面自建控制器（测试可注入 [controller]），不触碰实时任务的查看器。
 class PcdViewerPage extends StatefulWidget {
@@ -70,6 +78,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   bool _loadCompleted = false;
   int? _fileBytes;
 
+  /// 每次 [_load] 递增；异步读取 PCD / 轨迹侧车返回后丢弃过期结果。
+  int _loadSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -96,14 +107,32 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   // 加载 / 提示
   // ---------------------------------------------------------------------------
 
-  /// 加载（或重新加载）[PcdViewerPage.filePath]。失败信息由控制器
-  /// `lastError` 暴露，这里只负责完成标记与重建。
+  /// 加载（或重新加载）[PcdViewerPage.filePath]，随后读取轨迹侧车。
+  ///
+  /// 顺序：先 `loadSnapshot`（PCD 解析完成即通知首帧，画布 / 概览不必等
+  /// CSV）→ 再读同目录的 `<base>_trajectory.csv`（小文件快读）→ 有效点
+  /// ≥ 2 时 `setTrajectory`，否则 `clearTrajectory`（无侧车 / 旧 PCD 不受
+  /// 影响；重试 / 重新加载时按当前侧车更新）。过期请求（seq 变化 / 已销毁）
+  /// 直接丢弃。失败信息由控制器 `lastError` 暴露。
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     if (_loadCompleted && mounted) {
       setState(() => _loadCompleted = false);
     }
     await _viewer.loadSnapshot(widget.filePath);
-    if (!mounted) return;
+    if (!mounted || seq != _loadSeq) return;
+    // PCD 已可显示；轨迹侧车 best-effort（readFile 缺失 / 读取失败返回空）。
+    final trajectory = await TrajectoryCsv.readFile(
+      trajectorySidecarPathForPcd(widget.filePath),
+    );
+    if (!mounted || seq != _loadSeq) return;
+    // 仅当点云已成功显示且轨迹有效点 ≥ 2 时才叠加轨迹；无侧车 / 点不足 /
+    // 加载失败 → 清除（旧 PCD 与失败重试不受影响，空点云也不挂孤立轨迹）。
+    if (_viewer.hasData && trajectory.length >= 2) {
+      _viewer.setTrajectory(trajectory);
+    } else {
+      _viewer.clearTrajectory();
+    }
     setState(() => _loadCompleted = true);
   }
 
@@ -502,7 +531,8 @@ class _ViewerHeader extends StatelessWidget {
 }
 
 /// 白色 `数据概览` 卡片：`原始: N · 显示: M`；点按展开更多事实（渲染 / 大小 /
-/// 格式 / 旋转中心 / 着色）。全部为实时数值，无说明文案。
+/// 格式 / 旋转中心 / 着色 / 轨迹）。全部为实时数值，无说明文案；`轨迹` 仅在
+/// 侧车轨迹已加载（≥ 2 个有效点）时出现，值为 `N 点`。
 class _OverviewCard extends StatelessWidget {
   const _OverviewCard({
     required this.controller,
@@ -630,6 +660,17 @@ class _OverviewCard extends StatelessWidget {
                         label: '着色',
                         value: c.settings.colorMode.label,
                       ),
+                      // 轨迹事实：仅当侧车轨迹已加载（≥ 2 个有效点）时出现。
+                      // 轨迹折线 / 最新位姿标记由共享 PointCloudViewer 自动绘制，
+                      // 本页不叠加图例或近 / 远标签。
+                      if (c.hasTrajectory)
+                        _OverviewFact(
+                          valueKey: const ValueKey<String>(
+                            'pcd-viewer-fact-trajectory',
+                          ),
+                          label: '轨迹',
+                          value: '${formatThousands(c.trajectoryPointCount)} 点',
+                        ),
                     ],
                   ),
                 ],

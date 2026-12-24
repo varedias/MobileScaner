@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +56,98 @@ File _writePcd(Directory dir, String name, {int points = 4}) {
   final file = File('${dir.path}${Platform.pathSeparator}$name');
   file.writeAsStringSync(_asciiPcd(points: points));
   return file;
+}
+
+/// 轨迹侧车默认世界坐标（x, y, z）：4 个 tracked 点 + 1 个未跟踪行。
+const List<List<double>> _kDefaultTrajectory = <List<double>>[
+  <double>[0.0, 0.0, 0.0],
+  <double>[1.0, 0.0, 0.0],
+  <double>[1.5, 0.5, 0.0],
+  <double>[2.0, 1.0, 0.0],
+];
+
+/// 写 PCD 对应的侧车轨迹 CSV：`<base>_trajectory.csv`（与 TaskController
+/// 写出的原生轨迹同列：`scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,...`）。
+///
+/// [trackedPoints] 是被标记为 `tracked=1` 的有效世界坐标点；另写
+/// [untrackedRows] 行 `tracked=0`（应被解析器忽略）。
+File _writeTrajectorySidecar(
+  Directory dir,
+  String pcdName, {
+  List<List<double>> trackedPoints = _kDefaultTrajectory,
+  int untrackedRows = 1,
+}) {
+  final base = pcdName.toLowerCase().endsWith('.pcd')
+      ? pcdName.substring(0, pcdName.length - 4)
+      : pcdName;
+  final file = File(
+    '${dir.path}${Platform.pathSeparator}${base}_trajectory.csv',
+  );
+  final buffer = StringBuffer(
+    'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms\n',
+  );
+  var t = 0.0;
+  String row(int tracked, double x, double y, double z) {
+    final line = '${t.toStringAsFixed(1)},$tracked,$x,$y,$z,0,0,0,1,0,10,2.5\n';
+    t += 1.0;
+    return line;
+  }
+
+  for (var i = 0; i < untrackedRows; i++) {
+    buffer.write(row(0, 9.0, 9.0, 9.0));
+  }
+  for (final point in trackedPoints) {
+    buffer.write(row(1, point[0], point[1], point[2]));
+  }
+  file.writeAsStringSync(buffer.toString());
+  return file;
+}
+
+/// 轮询真实 IO + 重建，直到 [condition] 成立（最多约 3 秒）。
+Future<bool> _waitFor(WidgetTester tester, bool Function() condition) async {
+  for (var i = 0; i < 200; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 10));
+    if (condition()) return true;
+  }
+  return condition();
+}
+
+/// 让真实 IO 跑若干轮（用于确认「没有轨迹」这类否定断言前，侧车读取已完成）。
+Future<void> _pumpReal(WidgetTester tester, {int rounds = 12}) async {
+  for (var i = 0; i < rounds; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 12)),
+    );
+    await tester.pump(const Duration(milliseconds: 12));
+  }
+}
+
+/// 暖金色轨迹折线 / 最新位姿标记的图元统计。
+///
+/// `buildFigures()` 返回的每个图元都包在 `TransformModifier3D`（pivot 平移）
+/// 里，这里先解包出真正的 Line3D / Point3D 再统计：
+///  * `pathLines` = 暖金 `#FFFFB300` 的轨迹折线段数（N 点 → N-1 段）；
+///  * `markers` = 亮金 `#FFFFE082` 的最新位姿标记数；
+///  * `axisLines` = 其余线段（X 红 / Y 绿 / Z 蓝坐标轴）。
+({int pathLines, int markers, int axisLines}) _trajectoryFigures(
+  PointCloudViewerController controller,
+) {
+  final inner = controller
+      .buildFigures()
+      .map((figure) => figure is Modifier3D ? figure.figure : figure)
+      .toList(growable: false);
+  final lines = inner.whereType<Line3D>().toList(growable: false);
+  return (
+    pathLines: lines.where((l) => l.color == const Color(0xFFFFB300)).length,
+    markers: inner
+        .whereType<Point3D>()
+        .where((p) => p.color == const Color(0xFFFFE082))
+        .length,
+    axisLines: lines.where((l) => l.color != const Color(0xFFFFB300)).length,
+  );
 }
 
 /// 横屏真机逻辑尺寸 800×360（对应 2400×1080 @3x）。
@@ -683,8 +776,17 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // 补上文件后重试 → 成功加载。
+    // 补上 PCD 与其轨迹侧车后重试 → 成功加载点云并读取轨迹（重试同样走侧车逻辑）。
     missing.writeAsStringSync(_asciiPcd(points: 3));
+    _writeTrajectorySidecar(
+      sandbox,
+      'missing.pcd',
+      trackedPoints: const <List<double>>[
+        <double>[0.0, 0.0, 0.0],
+        <double>[0.5, 0.0, 0.0],
+        <double>[1.0, 0.0, 0.0],
+      ],
+    );
     await tester.tap(find.byKey(_retryKey));
     await tester.pump();
     await _waitForOutcome(tester);
@@ -702,6 +804,29 @@ void main() {
     );
     expect(viewer.controller.hasData, isTrue);
     expect(viewer.controller.sourcePointCount, 3);
+
+    // 重试后侧车轨迹被加载：3 点；展开概览出现「轨迹 3 点」；仍无图例。
+    final trajLoaded = await _waitFor(
+      tester,
+      () => viewer.controller.hasTrajectory,
+    );
+    expect(trajLoaded, isTrue);
+    expect(viewer.controller.trajectoryPointCount, 3);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+          )
+          .data,
+      '3 点',
+    );
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('空 PCD（POINTS 0）：显示「点云为空」而非崩溃，返回按钮可退出', (tester) async {
@@ -1314,6 +1439,375 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    '轨迹侧车：加载后 hasTrajectory / 轨迹 N 点 / 暖金折线 + 最新位姿标记；全屏、设置、适配后仍保留且不重载',
+    (tester) async {
+      final file = _writePcd(sandbox, 'trail.pcd', points: 6);
+      final sidecar = _writeTrajectorySidecar(sandbox, 'trail.pcd');
+      expect(sidecar.existsSync(), isTrue);
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'trail.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+
+      // 侧车在 PCD 解析完成后异步读取；等 hasTrajectory 出现。
+      final loadedTrajectory = await _waitFor(
+        tester,
+        () => controller.hasTrajectory,
+      );
+      expect(loadedTrajectory, isTrue, reason: '侧车轨迹应在 PCD 加载后自动读取');
+      expect(controller.loads, 1);
+      expect(controller.hasData, isTrue);
+      expect(controller.sourcePointCount, 6);
+      // 4 个 tracked 行（9,9,9 的未跟踪行被忽略）；世界坐标 → viewer 轴 (x, z, -y)。
+      expect(controller.trajectoryPointCount, 4);
+      expect(controller.trajectoryViewer, hasLength(4));
+      expect(controller.trajectoryViewer.last.x, closeTo(2.0, 1e-9));
+      expect(controller.trajectoryViewer.last.y, closeTo(0.0, 1e-9));
+      expect(controller.trajectoryViewer.last.z, closeTo(-1.0, 1e-9));
+      expect(controller.trajectoryViewer.first.length, closeTo(0.0, 1e-9));
+
+      // 共享查看器 buildFigures：3 段暖金折线 + 1 个最新位姿标记 + 仍保留 3 条坐标轴。
+      var figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 3);
+      expect(figures.markers, 1);
+      expect(figures.axisLines, 3);
+
+      // 仍无图例 / 近远标签。
+      expect(find.byKey(_legendKey), findsNothing);
+      expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+      expect(find.textContaining('近 '), findsNothing);
+      expect(find.textContaining('远 '), findsNothing);
+
+      // 概览：默认折叠时没有轨迹事实；摘要行不变；展开后 着色=距离着色、轨迹=4 点。
+      expect(
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 6 · 显示: 6',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+            )
+            .data,
+        '距离着色',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 记录 painter：全屏进出应复用同一个查看器 State / 绘制器，轨迹保留。
+      final painterBefore = tester
+          .widget<CustomPaint>(
+            find.byKey(const ValueKey<String>('capture-scene')),
+          )
+          .painter;
+
+      // 进入全屏：顶栏 / 概览隐藏；轨迹仍在；工具在右下。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(_overviewKey), findsNothing);
+      expect(find.byKey(_backKey), findsNothing);
+      expect(find.text('退出全屏'), findsOneWidget);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 3);
+      expect(figures.markers, 1);
+      expect(
+        identical(
+          tester
+              .widget<CustomPaint>(
+                find.byKey(const ValueKey<String>('capture-scene')),
+              )
+              .painter,
+          painterBefore,
+        ),
+        isTrue,
+      );
+      for (final key in const <String>[
+        'pcd-viewer-fit',
+        'pcd-viewer-display',
+        'pcd-viewer-share',
+        'pcd-viewer-fullscreen',
+      ]) {
+        expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
+      }
+      expect(controller.loads, 1);
+
+      // 退出全屏：概览恢复（保持展开）→ 轨迹事实仍为 4 点；轨迹保留。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(_overviewKey), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      expect(controller.loads, 1);
+
+      // 「适配」：相机 / 放大倍率复位到默认 3.0×，但轨迹仍保留。
+      controller.camera.update(
+        rotationX: 33,
+        rotationY: 210,
+        translation: const Offset(7, -3),
+        userScale: 7.5,
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(controller.userScale, 7.5);
+      await tester.tap(find.byKey(_fitKey));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.rotationY, kViewerInitialRotationY);
+      expect(controller.translation, Offset.zero);
+      expect(controller.pivotViewer.length, 0);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 显示面板：切到高度着色 → 轨迹仍保留；关闭后概览着色更新、轨迹事实仍在。
+      await _openOverlay(tester);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-color-distance')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-color-height')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.settings.colorMode, ViewerColorMode.height);
+      expect(controller.hasTrajectory, isTrue);
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+            )
+            .data,
+        '高度着色',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      expect(controller.loads, 1, reason: '轨迹展示不触发重新加载');
+      expect(find.byKey(_legendKey), findsNothing);
+      expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '无轨迹侧车：hasTrajectory=false、无「轨迹」事实、不画轨迹；距离着色 / 三选项 / 全屏 / 右下工具等旧行为不变',
+    (tester) async {
+      final file = _writePcd(sandbox, 'plain.pcd', points: 5);
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'plain.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      // 等侧车读取（缺失）走完，再确认没有轨迹。
+      await _pumpReal(tester);
+      expect(controller.hasTrajectory, isFalse);
+      expect(controller.trajectoryPointCount, 0);
+      expect(controller.trajectoryViewer, isEmpty);
+      expect(controller.loads, 1);
+      expect(controller.settings.colorMode, ViewerColorMode.distance);
+      final figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 0);
+      expect(figures.markers, 0);
+      expect(figures.axisLines, 3);
+
+      // 展开概览：没有「轨迹」事实；着色仍为默认距离着色；摘要不变。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
+      );
+      expect(find.text('轨迹'), findsNothing);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+            )
+            .data,
+        '距离着色',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 5 · 显示: 5',
+      );
+
+      // 三个着色选项仍在（距离着色默认）；关闭面板。
+      await _openOverlay(tester);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-color-distance')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-color-height')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-color-flat')),
+        findsOneWidget,
+      );
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+
+      // 全屏 / 工具等旧行为不变：画布铺满、工具在右下、无轨迹无图例。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(_overviewKey), findsNothing);
+      expect(find.byKey(_backKey), findsNothing);
+      expect(
+        tester.getRect(find.byType(PointCloudViewer)),
+        const Rect.fromLTWH(0, 0, 800, 360),
+      );
+      for (final key in const <String>[
+        'pcd-viewer-fit',
+        'pcd-viewer-display',
+        'pcd-viewer-share',
+        'pcd-viewer-fullscreen',
+      ]) {
+        expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
+      }
+      expect(find.text('退出全屏'), findsOneWidget);
+      expect(controller.hasTrajectory, isFalse);
+      expect(controller.loads, 1);
+      expect(find.byKey(_legendKey), findsNothing);
+
+      // 退出全屏 → 概览恢复，仍无轨迹事实。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(_overviewKey), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
+      );
+      expect(find.byKey(_legendKey), findsNothing);
+      expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('侧车只有 1 个有效跟踪点：不足 2 点不显示轨迹（未跟踪行被忽略、旧 PCD 行为不变）', (tester) async {
+    final file = _writePcd(sandbox, 'short.pcd', points: 4);
+    // 3 行 tracked=0 + 1 行 tracked=1 → 有效轨迹点仅 1 个（< 2）。
+    _writeTrajectorySidecar(
+      sandbox,
+      'short.pcd',
+      trackedPoints: const <List<double>>[
+        <double>[0.0, 0.0, 0.0],
+      ],
+      untrackedRows: 3,
+    );
+    final controller = _CountingViewerController();
+    addTearDown(controller.dispose);
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        PcdViewerPage(
+          filePath: file.path,
+          fileName: 'short.pcd',
+          controller: controller,
+        ),
+      ),
+    );
+    await tester.pump();
+    await _waitForOutcome(tester);
+    await _pumpReal(tester);
+
+    expect(controller.hasTrajectory, isFalse);
+    expect(controller.trajectoryPointCount, 0);
+    expect(controller.trajectoryViewer, isEmpty);
+    final figures = _trajectoryFigures(controller);
+    expect(figures.pathLines, 0);
+    expect(figures.markers, 0);
+    expect(figures.axisLines, 3);
+    expect(controller.loads, 1);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+      findsNothing,
+    );
+    expect(find.text('轨迹'), findsNothing);
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// 记录 `loadSnapshot` 调用次数：进入 / 退出全屏、开关面板、改设置都不应重新加载。

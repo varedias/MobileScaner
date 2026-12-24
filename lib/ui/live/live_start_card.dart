@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
@@ -74,6 +76,15 @@ class LiveStartCard extends StatelessWidget {
                 : Icons.fiber_manual_record_rounded,
             height: 44,
             onPressed: canStart ? onStart : null,
+          ),
+          const SizedBox(height: 8),
+          // Replay speed choice for the next 导入测试 replay (default 1×). Stored
+          // on the task; no bridge call until a replay is actually running.
+          ReplaySpeedRow(
+            keyPrefix: 'live-idle-speed-',
+            selected: task.replaySpeed,
+            enabled: !importing && !task.isActive,
+            onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
           ),
           const SizedBox(height: 8),
           LiveActionButton(

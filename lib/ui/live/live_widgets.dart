@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../task/mapping_task_controller.dart';
 import '../../theme.dart';
 
 /// Shared visual primitives for the live capture / mapping page (Capture-style
@@ -387,6 +388,157 @@ class LiveEmptyCanvas extends StatelessWidget {
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: content,
+    );
+  }
+}
+
+/// Formats a replay speed for the speed chips / right-rail readout:
+/// `0.5` → `0.5×`, `0.75` → `0.75×`, `1.0` → `1×`, `1.5` → `1.5×`, `2.0` → `2×`.
+String replaySpeedLabel(double speed) {
+  final whole = (speed - speed.roundToDouble()).abs() < 1e-9;
+  if (whole) return '${speed.round()}×';
+  final tenth = speed * 10;
+  if ((tenth - tenth.roundToDouble()).abs() < 1e-9) {
+    return '${speed.toStringAsFixed(1)}×';
+  }
+  return '${speed.toStringAsFixed(2)}×';
+}
+
+/// Key suffix for a speed option: `0.5`, `0.75`, `1.0`, `1.5`, `2.0` — integers
+/// keep one decimal (`1.0`, `2.0`); fractional values drop trailing zeros.
+String _replaySpeedKey(double speed) {
+  if ((speed - speed.roundToDouble()).abs() < 1e-9) {
+    return speed.toStringAsFixed(1);
+  }
+  var s = speed.toStringAsFixed(2);
+  if (s.endsWith('0')) s = s.substring(0, s.length - 1);
+  return s;
+}
+
+/// Compact `回放速度` row: label + 5 small chips (0.5× / 0.75× / 1× / 1.5× / 2×).
+/// Selected chip = light-blue fill + bold blue text. No prose / no toast.
+///
+/// Keys: `<keyPrefix><value>`, e.g. `live-idle-speed-0.75`,
+/// `live-control-speed-0.5`, `live-hud-speed-1.5`, `live-dock-speed-1.0`;
+/// the row itself is `<keyPrefix>row`.
+class ReplaySpeedRow extends StatelessWidget {
+  const ReplaySpeedRow({
+    super.key,
+    required this.selected,
+    required this.onSelected,
+    required this.keyPrefix,
+    this.enabled = true,
+    this.label = '回放速度',
+  });
+
+  final double selected;
+  final ValueChanged<double> onSelected;
+  final String keyPrefix;
+  final bool enabled;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final options = MappingTaskController.replaySpeedOptions;
+    return Row(
+      key: ValueKey<String>('${keyPrefix}row'),
+      children: <Widget>[
+        Text(
+          label,
+          maxLines: 1,
+          style: const TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w500,
+            height: 1.2,
+            color: PtColors.muted,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Opacity(
+            opacity: enabled ? 1 : 0.6,
+            child: Row(
+              children: <Widget>[
+                for (var i = 0; i < options.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: 4),
+                  Expanded(
+                    child: _SpeedChip(
+                      speed: options[i],
+                      selected: (options[i] - selected).abs() < 1e-9,
+                      onTap: enabled ? () => onSelected(options[i]) : null,
+                      buttonKey: ValueKey<String>(
+                        '$keyPrefix${_replaySpeedKey(options[i])}',
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SpeedChip extends StatelessWidget {
+  const _SpeedChip({
+    required this.speed,
+    required this.selected,
+    required this.onTap,
+    required this.buttonKey,
+  });
+
+  final double speed;
+  final bool selected;
+  final VoidCallback? onTap;
+  final Key buttonKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = replaySpeedLabel(speed);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '回放速度 $label',
+      child: Material(
+        color: selected ? PtColors.accentSurface : PtColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(
+            color: selected ? const Color(0xFFBBD9F5) : PtColors.border,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: buttonKey,
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 28),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      height: 1.15,
+                      color: selected ? PtColors.accent : PtColors.textSoft,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

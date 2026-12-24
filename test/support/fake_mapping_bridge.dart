@@ -37,9 +37,19 @@ class FakeMappingBridge implements MappingBridge {
   int stopCount = 0;
   String? lastPcdPath;
 
+  // --- preview streaming hooks ----------------------------------------------------------------
+  final List<PreviewChunk> previewChunks = <PreviewChunk>[];
+  int previewChunkCalls = 0;
+  bool failPreview = false;
+  int _fakePreviewSession = 0;
+  int _fakePreviewRevision = 0;
+  int _fakePreviewTotal = 0;
+
   // --- replay (import test) hooks -------------------------------------------------------------
   int startReplayCount = 0;
   int cancelReplayCount = 0;
+  int setReplaySpeedCount = 0;
+  double? lastReplaySpeedSet;
   String? lastReplayPath;
   double? lastReplaySpeed;
   ReplayStatus replayStatus = ReplayStatus.idle;
@@ -81,6 +91,9 @@ class FakeMappingBridge implements MappingBridge {
   }) async {
     calls.add('startMapping');
     if (failStart != null) throw MappingBridgeException(failStart!);
+    _fakePreviewSession = 0;
+    _fakePreviewRevision = 0;
+    _fakePreviewTotal = 0;
     startCount++;
     lastEngine = engine;
     lastArchivePath = archivePath;
@@ -151,6 +164,49 @@ class FakeMappingBridge implements MappingBridge {
   }
 
   @override
+  Future<void> setReplaySpeed(double speed) async {
+    setReplaySpeedCount++;
+    lastReplaySpeedSet = speed;
+    replayStatus = ReplayStatus(
+      running: replayStatus.running,
+      finished: replayStatus.finished,
+      error: replayStatus.error,
+      sent: replayStatus.sent,
+      total: replayStatus.total,
+      pointSent: replayStatus.pointSent,
+      imuSent: replayStatus.imuSent,
+      speed: speed,
+    );
+  }
+
+  @override
+  Future<PreviewChunk> readPreviewChunk({
+    required int session,
+    required int revision,
+    required int offset,
+    int maxPoints = 32768,
+  }) async {
+    previewChunkCalls++;
+    if (failPreview) throw const MappingBridgeException('预览数据不可用');
+    if (previewChunks.isNotEmpty) {
+      final next = previewChunks.removeAt(0);
+      _fakePreviewSession = next.session;
+      _fakePreviewRevision = next.revision;
+      _fakePreviewTotal = next.total;
+      return next;
+    }
+    // No queued data: an empty chunk at the current (fake) preview head keeps
+    // the feeder idle so the legacy full-PCD snapshot fallback still drives
+    // older widget tests, without looking like a session/revision reset.
+    return PreviewChunk(
+      session: _fakePreviewSession,
+      revision: _fakePreviewRevision,
+      begin: offset,
+      total: _fakePreviewTotal,
+    );
+  }
+
+  @override
   Future<MappingSnapshot> snapshotPcd(String path) async {
     calls.add('snapshotPcd');
     if (failSnapshot) throw const MappingBridgeException('暂无可显示的已注册点云');
@@ -197,7 +253,7 @@ MappingBootstrap defaultMappingBootstrap({
     cacheDir: cacheDir ?? '',
     filesDir: filesDir ?? '',
     externalFilesDir: externalFilesDir ?? '',
-    version: '0.19.0',
-    build: 28,
+    version: '0.20.0',
+    build: 29,
   );
 }

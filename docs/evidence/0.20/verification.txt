@@ -1,0 +1,142 @@
+MobileScaner 0.20.0+29 — adjustable replay speed, smooth incremental live preview, trajectory/path display
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader.
+
+== Final APK ==
+releases/mobilescaner-0.20.0-debug.apk
+size 133,652,960 B · SHA-256 74B00D862368C7A548EF238D4595C74569B34A1813169B9F9DDAAC8E7DFEF64C
+package com.pointtrail.flutter · versionCode 29 · versionName 0.20.0 · label MobileScaner
+native-code arm64-v8a + x86_64
+Final checks: dart format 71 files 0 changed · flutter analyze No issues found ·
+flutter test **231 tests passed** (acq 20 / live 33 / files+license 97 / engine 10 / task 21 / viewer 50).
+(final test log build/test-0.20-final.log; final build build/fusion-build-0.20-release2.log after clean repackaging.)
+Note: the 0.20 debug APK was installed and exercised on the emulator; the release copy was repackaged from the same
+final tree after removing the APK packaging hole (152 MB → 133.65 MB); no Dart/Java/native source changed after the run.
+
+== What the user asked (0.20) ==
+1) "播放速度太慢了，我希望回放速度可以自己调整" → 5 speed chips 0.5× / 0.75× / 1× / 1.5× / 2×; default 0.75×;
+   choose in idle start card before import; change while replaying from the 控制 panel (and windowed HUD/dock);
+   terminal replay panel also offers them for 再次建图/重试; right rail shows the live current speed.
+2) "数据出现的不是很流畅，一帧一帧更新…需要连续的流畅出图" → live preview now streams incremental native
+   PreviewFrame chunks at ~10 Hz and appends them to the SAME PointCloudViewer (no full PCD write/parse per frame).
+3) "最好就是能够将我的路径也给显示出来，我最初的算法是有路径显示的" → tracked poses from the native
+   trajectory CSV are drawn as a warm-gold polyline + bright newest-pose marker during capture, after stop, and
+   in the post PCD viewer (sidecar <base>_trajectory.csv next to the PCD; 数据概览 shows `轨迹: N 点`).
+
+== Smooth preview (implementation + why) ==
+- Before 0.20: MappingTaskController wrote a full PCD every 1.5 s (`snapshotPcd`) and `viewer.loadSnapshot()`
+  parsed/replaced the whole cloud — a 1–2 s stop-motion look and ~4.5 MB write + full reparse each tick.
+- Now: MappingBridge.readPreviewChunk (new method; dedicated single preview thread; one reused direct ByteBuffer,
+  128 KB slices, max 8192 points/chunk) reads new points since offset from the native PreviewFrame
+  (session / revision / begin / total). TaskController polls every 100 ms and drains up to 4 chunks per tick.
+  PointCloudViewerController.beginLivePreview() / appendLivePreviewPoints() appends 16-byte Vertex records
+  (x,y,z,intensity) in viewer axes; older display points are halved when the live budget (12,000) is exceeded,
+  newest points fill the remaining room evenly; the saved PCD still loads with the full 25,000 budget.
+  Camera, pivot and trajectory survive appends; a session/revision change resets cloud+camera to the 3.0× default.
+- Full-PCD snapshot is now only a fallback: skipped while preview delivered within the last 2 s; resumes if
+  preview is empty/failing (keeps older widget tests and non-preview platforms working).
+- Measured on the final run (0.75×→0.5×, L_20261224_105227_H): 141 preview reads, **113 non-empty chunks**
+  (n=2321, 4520, 3051 … up to 8192), cumulative total 2,321 → 9,892 → … → 277,171 points; only **2 snapshotPcd
+  calls** during the whole run (early warm-up fallback), vs ~24 full snapshots at 0.5× before.
+
+== Trajectory / path ==
+- TaskController reads the native trajectory CSV every preview tick (and on each poll / once at stop), keeps
+  only tracked==1 finite rows (new lib/viewer/trajectory.dart TrajectoryCsv), and calls viewer.setTrajectory().
+- Shared viewer buildFigures(): warm-gold (#FFFFB300) Line3D segments between consecutive poses, width 2.6,
+  plus bright #FFFFE082 Point3D newest-pose marker; drawn under axes/pivot and translated by the same pivot.
+  Trajectory is independent of the point cloud: survives loadSnapshot (final PCD), 适配/resetView, pivot, colour
+  mode changes, selection; cleared by clear()/new task.
+- At stop the cache trajectory is copied next to the saved PCD as ZZ/L_..._H_trajectory.csv (best effort; app
+  private file, ignored by library listings). PcdViewerPage loads `trajectorySidecarPathForPcd(pcdPath)` after
+  the PCD is on screen, adds the same polyline, and adds `轨迹: N 点` to 数据概览 when >=2 tracked poses exist
+  (old PCDs without sidecar are unchanged: no path, no fact).
+- Final run: 207 tracked poses / trajectory CSV (post viewer `轨迹: 207 点`); 272,320 and 278,853 point maps show
+  the gold path near the origin in live, result and post viewer screenshots. The test recording's motion is
+  short/compact, so the rendered path is a small loop near the pivot relative to the 10 m cloud.
+
+== Replay speed ==
+- LoopbackPcapReplay: speed is no longer final; `synchronized setSpeed(next)` re-anchors
+  (anchorOffsetNs += elapsed*oldSpeed; anchorWallNs = now; speed = next) and the play loop computes
+  target = anchorWall + (captureOffset − anchorOffset)/speed. No restart, no seek back; remaining timeline is
+  re-paced from the current recording position. MappingBridge.setReplaySpeed validates 0.1–8 and returns speed.
+- TaskController: `replaySpeed` now defaults to **0.75**, `replaySpeedOptions = [0.5, 0.75, 1.0, 1.5, 2.0]`;
+  setReplaySpeed stores the choice when idle/terminal, or calls bridge.setReplaySpeed on an active replay and
+  updates replayStatus.speed. retryReplay / next import / 再次建图 reuse the chosen speed.
+- UI: idle `回放速度` row (before 导入测试), control panel row during active/terminal replay, windowed HUD and
+  terminal dock rows, right-rail readout `live-replay-speed` (0.5×/0.75×/1×/1.5×/2×). Non-replay live/archive
+  panels hide the row (idle row always available to configure the next import). Fitted compact chips; 5 chips +
+  stop/exit fit without scrolling at 914×411 & 1280×720; 800×360 1.3× scrolls as before, no overflow.
+  Keys: live-idle-speed-*, live-control-speed-*, live-hud-speed-*, live-dock-speed-* (* = 0.5/0.75/1.0/1.5/2.0),
+  live-replay-speed.
+
+== Emulator telemetry (MappingBridge `final telemetry`, 51,666-record .zz replay of mid360_archive) ==
+A. Fresh start, **0.75× → 0.5× on the fly** at ~15.5 s (final verified run, L_20261224_105227_H):
+   replay started speed=0.75; `call setReplaySpeed` at 10:52:44.464; replay closed sent=51666/51666 finished=true.
+   pointReceived 45,943 / 47,096 = 97.5% · imuReceived 4,553 · inputDropped 1 · processed 227
+   totalPoints 278,853 · mapPoints 6,480 · matches 735 · tracked=true · milliseconds 85.3 · error ""
+   saved L_20261224_105227_H.pcd 4,461,807 B · POINTS 278,853 binary · SHA-256
+   7BA6882C239E2DD7360453DE127335BC04F6AE5A985341CBFC6D588D1E106095 · sidecar trajectory 207 tracked poses.
+   UI screenshots: 00:11 80,435 pts/0.75× → 00:15 111,639 pts/0.75× → 00:18 140,885 pts/0.5× →
+   00:22 165,033 pts/0.5× → result 278,853 / 735 / 85.3 ms / 用时 00:40.
+B. Fresh start, **0.75×** default, final optimized build (L_20261224_105006_H):
+   pointReceived 42,683 / 47,096 = 90.6% · imuReceived 4,560 · inputDropped 4 · processed 221
+   totalPoints 257,807 · mapPoints 6,383 · matches 759 · tracked=true · 72.4 ms · PCD 4,125,071 B.
+C. Fresh start, **0.75×** default, pre-optimization build (L_20261224_104206_H):
+   pointReceived 44,806 = 95.1% · processed 226 · totalPoints 272,320 · matches 750 · tracked=true · 46.2 ms ·
+   PCD 4,357,279 B.
+D. Fresh start **1.0×** (pre-optimization diagnostic, L_20261224_103948_H):
+   pointReceived 37,209 / 47,096 = 79.0% · processed 211 · totalPoints 12,331 · matches 0 · tracked=false ·
+   engine status "已停止 · 时间戳或 IMU 中断，请重新开始"; PCD only 197,453 B.
+   → an emulator CPU/loss limit, not an app crash: at 0.75× the same build tracks. This is why the default is
+   0.75× (still 50% faster than the old fixed 0.5×); 1×/1.5×/2× remain one tap away (expected fine on a real
+   device; not verified on real hardware here).
+E. One earlier 0.75× fresh run (build just before the 12k live cap + 100 ms poll/8k chunks tuning) failed at
+   pointReceived 38,104 = 80.9%, totalPoints 22,117, tracked=false; after the tuning two fresh 0.75× runs
+   tracked (B, A). Emulator delivery is variable; see limits.
+
+== Emulator walkthrough (final build) ==
+- Install; launch → idle: tabs + start card, `回放速度` 5 chips with 0.75× selected (01).
+- 导入测试 → DocumentsUI → test_replay.zz → auto fullscreen; warm-up placeholder at 0.75× (02) → cloud grows
+  continuously (03, 00:11 80,435 pts) → 控制 opens left panel with speed chips (04) → tap 0.5×: chip + rail
+  update to 0.5× while progress keeps going (05) → close panel: rail 0.5×, 165,033 pts at 00:22 (06) →
+  result right-docked: 278,853 / 735 / 85.3 ms with gold path (07).
+- 查看地图 → newest map → PCD viewer: 数据概览 expanded: 原始 278,853 · 显示 23,238; 渲染 23,238 · 大小 4.26 MB ·
+  格式 BINARY · 着色 距离着色 · 轨迹 207 点; gold path near pivot; bottom-right 适配/显示/分享/全屏 (08).
+- Post viewer uses the same shared viewer painting path (buildFigures adds gold lines + marker); fullscreen /
+  适配 / colour-mode behaviour is covered by the updated files tests (97 green).
+
+== Tests / static checks ==
+- `dart format --output=none --set-exit-if-changed lib test`: 71 files, 0 changed.
+- `flutter analyze`: No issues found.
+- `flutter test`: 231 passed, 35 s (acq 20, live 33 (+5 replay-speed), files+license 97 (+3 trajectory sidecar/
+  post overview; settings 0.20.0/29), engine 10 (+2 raw preview chunk / error mapping), task 21 (+3 smooth
+  preview, trajectory sidecar, replay speed), viewer 50 (+2 live preview/trajectory controller, +4 trajectory
+  CSV/sidecar)).
+- Unit/widget coverage added: PreviewChunk parsing + raw-map bridge decode; TaskController preview append,
+  camera retention, revision reset, no snapshots while streaming; trajectory CSV tracked-only parsing, live
+  overlay, sidecar copy; on-the-fly speed bridge call & remembered speed; 5-chip speed UI at 800×360 1.3× /
+  914×411 / 1280×720 / windowed HUD+dock; post-viewer path/overview/fullscreen retention; no-sidecar and
+  1-pose cases.
+
+== Limits / notes (honest) ==
+- Only the Android emulator (x86_64, SwiftShader) was executed; no real phone / other platforms. Higher speeds
+  (1×+) are available but on this emulator 1.0× loses ~21% point packets → FAST-LIO2 aborts ("时间戳或 IMU 中断");
+  0.75× was the validated default here (2/2 fresh runs after tuning tracked; one earlier 0.75× run failed at
+  80.9% delivery). On a real device 1× should be the natural default; choose 0.75× if a run loses tracking.
+- "再次建图" in the same app process after a completed replay failed to produce points (session 3: totalPoints 0,
+  saved=false, processed 222) in this round's emulator run; restarting the app and importing fresh tracked
+  normally. This looks like a native second-session re-init limitation (not introduced by the speed change; the
+  fresh-start on-the-fly speed change itself tracked). Not fixed in 0.20; workaround: force-stop/reopen or stop →
+  re-import. 重试/再次建图 UI paths are covered by widget tests only.
+- Path is drawn live and post-hoc, but only as an overlay (not embedded in the PCD and not exported separately
+  by Share). The sidecar is app-private (0600) next to the PCD; the app's post viewer loads it; other apps /
+  adb shell cannot read it. Old PCDs without a sidecar show no path.
+- Live preview shows at most 12,000 points (evenly thinned; newest points kept) for smooth 10 Hz repaints;
+  after stop the saved PCD is shown with the normal 25,000 display budget. Live display was visual-checked via
+  screenshots/telemetry, not a frame-time trace; no on-device FPS meter.
+- The trajectory CSV of this test recording is compact (207 tracked poses, short motion) so the gold path is a
+  small loop near the pivot relative to the ~10 m cloud; a longer walk produces a longer path.
+- Preview chunks update when SLAM emits a changed PreviewFrame (≤10 Hz); first registered points appear after
+  FAST-LIO2's ~3–4 s initialisation (placeholder shown meanwhile, warm-up screenshots 02).
+- Speed chips: 5 options incl. 0.75×; idle row is also visible in archive mode (configures next import only).
+- Not pushed to GitHub (remote unreachable in this environment; user has not authorised push).

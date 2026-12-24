@@ -11,6 +11,7 @@ import '../engine/mapping_bridge.dart';
 import '../files/file_manager_service.dart';
 import '../viewer/pcd_file_parser.dart';
 import '../viewer/point_cloud_viewer.dart';
+import '../viewer/trajectory.dart';
 import 'task_phase.dart';
 
 /// Application-level state machine for one live acquisition / mapping task.
@@ -35,12 +36,14 @@ class MappingTaskController extends ChangeNotifier {
     this.snapshotInterval = const Duration(milliseconds: 1500),
     this.pollInterval = const Duration(milliseconds: 400),
     this.tickInterval = const Duration(milliseconds: 1000),
+    this.previewInterval = const Duration(milliseconds: 100),
     this.settleDelay = const Duration(milliseconds: 250),
     this.speedWindow = const Duration(seconds: 4),
-    this.replaySpeed = 0.5,
+    double replaySpeed = 0.75,
   }) : _bridge = bridge,
        _acquisition = acquisition,
        _now = now ?? DateTime.now,
+       _replaySpeed = replaySpeed,
        _ownsViewer = viewer == null,
        _viewer = viewer ?? PointCloudViewerController(parser: PcdFileParser());
 
@@ -53,14 +56,42 @@ class MappingTaskController extends ChangeNotifier {
   final Duration pollInterval;
   final Duration tickInterval;
 
+  /// Incremental preview polling cadence (native preview updates at ≤10 Hz).
+  /// This is the smooth-render feeder; full-PCD snapshots are only a fallback.
+  final Duration previewInterval;
+
   /// Time given to the loopback receiver + native reorder window to drain after
   /// the UDP receiver has been stopped and before the native pipeline is stopped.
   final Duration settleDelay;
   final Duration speedWindow;
 
-  /// Playback speed for the import-test replay (0.5× = half real-time; keeps
-  /// the emulated / slower test devices comfortably inside SLAM's budget).
-  final double replaySpeed;
+  /// Selected import-test replay speed (0.5×–2×; default 1.0× = real time).
+  /// Adjustable before start and on the fly via [setReplaySpeed].
+  double _replaySpeed;
+  double get replaySpeed => _replaySpeed;
+
+  /// Speed options offered by the replay UI.
+  static const List<double> replaySpeedOptions = <double>[
+    0.5,
+    0.75,
+    1.0,
+    1.5,
+    2.0,
+  ];
+
+  // --- smooth preview / trajectory state -------------------------------------------------------
+  int _taskSeq = 0;
+  bool _previewInFlight = false;
+  bool _previewStarted = false;
+  bool _previewDisabled = false;
+  int _previewSession = -1;
+  int _previewRevision = -1;
+  int _previewOffset = 0;
+  int _previewPoints = 0;
+  DateTime? _lastPreviewAt;
+  int _previewErrors = 0;
+  int _trajectoryPointCount = 0;
+  bool _trajectoryReading = false;
 
   final PointCloudViewerController _viewer;
   final bool _ownsViewer;
@@ -88,7 +119,7 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.19.0';
+  String _version = '0.20.0';
   int _build = 25;
 
   // --- import-test replay state -------------------------------------------------------------
@@ -215,6 +246,14 @@ class MappingTaskController extends ChangeNotifier {
   DateTime? get lastSnapshotAt => _lastSnapshotAt;
   int get lastSnapshotPoints => _lastSnapshotPoints;
 
+  /// Points received through the incremental preview stream (0 when the
+  /// fallback PCD-snapshot feeder is used).
+  int get previewPointCount => _previewPoints;
+  bool get previewStreaming => _previewStarted && _previewPoints > 0;
+
+  /// Trajectory samples currently shown (tracked poses read from the CSV).
+  int get trajectoryPointCount => _trajectoryPointCount;
+
   /// Incremented whenever an output file is written or a task ends; file /
   /// library pages use it to refresh while they are visible.
   int get filesRevision => _filesRevision;
@@ -338,7 +377,7 @@ class MappingTaskController extends ChangeNotifier {
     _isReplay = replay;
     _replayPath = replayPath;
     _replayFileName = replay ? _fileName(replayPath) : null;
-    _replayStatus = ReplayStatus.idle;
+    _replayStatus = ReplayStatus(speed: _replaySpeed);
     if (replay) {
       _mode = CaptureOutputMode.liveMapping;
     } else {
@@ -364,6 +403,9 @@ class MappingTaskController extends ChangeNotifier {
     _speedSamples.clear();
     _lastSnapshotAt = null;
     _lastSnapshotPoints = 0;
+    _taskSeq++;
+    _resetPreviewState();
+    _trajectoryPointCount = 0;
     _viewer.clear();
     notifyListeners();
 
@@ -400,7 +442,7 @@ class MappingTaskController extends ChangeNotifier {
         if (replayPath != null) {
           // The radar receiver is listening and SLAM is active: feed the
           // imported recording back through the device's radar loopback.
-          await _bridge.startReplay(path: replayPath, speed: replaySpeed);
+          await _bridge.startReplay(path: replayPath, speed: _replaySpeed);
         }
       } else {
         _archivePath = _join(dir, archiveFileName(startedAt));
@@ -447,6 +489,35 @@ class MappingTaskController extends ChangeNotifier {
       notifyListeners();
       _emit(_error!);
     }
+  }
+
+  /// Changes the import-test replay speed. Before/after a task it selects the
+  /// speed for the next replay; during an active replay it re-paces the running
+  /// recorder on the fly (native anchor-preserving setSpeed).
+  Future<void> setReplaySpeed(double speed) async {
+    final next = speed.isFinite
+        ? speed.clamp(0.25, 4.0).toDouble()
+        : _replaySpeed;
+    if ((next - _replaySpeed).abs() < 1e-9) return;
+    _replaySpeed = next;
+    if (isActive && _isReplay) {
+      try {
+        await _bridge.setReplaySpeed(next);
+        _replayStatus = ReplayStatus(
+          running: _replayStatus.running,
+          finished: _replayStatus.finished,
+          error: _replayStatus.error,
+          sent: _replayStatus.sent,
+          total: _replayStatus.total,
+          pointSent: _replayStatus.pointSent,
+          imuSent: _replayStatus.imuSent,
+          speed: next,
+        );
+      } catch (_) {
+        _emit('调整回放速度失败');
+      }
+    }
+    notifyListeners();
   }
 
   /// Starts a live-mapping task fed by an imported classic PCAP recording.
@@ -593,6 +664,13 @@ class MappingTaskController extends ChangeNotifier {
       }
     }
 
+    if (_mode == CaptureOutputMode.liveMapping) {
+      // Native closed the trajectory CSV during stopMapping: refresh the path
+      // overlay once more and copy the sidecar next to the saved PCD so the
+      // post-viewer can show the same trajectory.
+      await _finalizeTrajectory();
+    }
+
     _endedAt = _now();
     _error = error;
     if (error != null && _outputPath != null) {
@@ -631,7 +709,9 @@ class MappingTaskController extends ChangeNotifier {
     _isReplay = false;
     _replayPath = null;
     _replayFileName = null;
-    _replayStatus = ReplayStatus.idle;
+    _replayStatus = ReplayStatus(speed: _replaySpeed);
+    _resetPreviewState();
+    _trajectoryPointCount = 0;
     notifyListeners();
   }
 
@@ -640,6 +720,7 @@ class MappingTaskController extends ChangeNotifier {
   Timer? _tickTimer;
   Timer? _pollTimer;
   Timer? _snapshotTimer;
+  Timer? _previewTimer;
   StreamSubscription<CaptureStats>? _statsSub;
   StreamSubscription<String>? _errorSub;
   bool _polling = false;
@@ -653,15 +734,136 @@ class MappingTaskController extends ChangeNotifier {
     if (_mode != CaptureOutputMode.liveMapping) return;
     _pollTimer = Timer.periodic(pollInterval, (_) => _pollOnce());
     _snapshotTimer = Timer.periodic(snapshotInterval, (_) => _snapshotOnce());
+    _previewTimer = Timer.periodic(previewInterval, (_) => _previewOnce());
   }
 
   void _cancelDataTimers() {
     _tickTimer?.cancel();
     _pollTimer?.cancel();
     _snapshotTimer?.cancel();
+    _previewTimer?.cancel();
     _tickTimer = null;
     _pollTimer = null;
     _snapshotTimer = null;
+    _previewTimer = null;
+  }
+
+  void _resetPreviewState() {
+    _previewStarted = false;
+    _previewDisabled = false;
+    _previewInFlight = false;
+    _previewSession = -1;
+    _previewRevision = -1;
+    _previewOffset = 0;
+    _previewPoints = 0;
+    _lastPreviewAt = null;
+    _previewErrors = 0;
+    _trajectoryReading = false;
+  }
+
+  /// Smooth live feed: polls incremental native preview chunks (~10 Hz) and
+  /// appends them to the shared viewer. Full PCD snapshots in [_snapshotOnce]
+  /// are skipped while this stream is delivering; they remain a fallback when
+  /// preview is unavailable/disabled.
+  Future<void> _previewOnce() async {
+    if (_previewDisabled ||
+        _previewInFlight ||
+        _disposed ||
+        _phase != TaskPhase.capturing ||
+        _mode != CaptureOutputMode.liveMapping) {
+      return;
+    }
+    final seq = _taskSeq;
+    _previewInFlight = true;
+    try {
+      for (var round = 0; round < 4; round++) {
+        final chunk = await _bridge.readPreviewChunk(
+          session: _previewSession,
+          revision: _previewRevision,
+          offset: _previewOffset,
+          // Small chunks (128 KB) keep the channel + allocations cheap; a
+          // backlog is drained by up to four rounds in this same tick.
+          maxPoints: 8192,
+        );
+        if (_disposed || seq != _taskSeq || _phase != TaskPhase.capturing) {
+          return;
+        }
+        final reset =
+            !_previewStarted ||
+            chunk.session != _previewSession ||
+            chunk.revision != _previewRevision;
+        if (reset) {
+          _previewStarted = true;
+          _previewSession = chunk.session;
+          _previewRevision = chunk.revision;
+          _previewOffset = 0;
+          _previewPoints = 0;
+          if (chunk.total > 0 || chunk.count > 0) {
+            _viewer.beginLivePreview();
+          }
+        }
+        if (chunk.count > 0 && chunk.bytes.length >= chunk.count * 16) {
+          _viewer.appendLivePreviewPoints(
+            Uint8List.sublistView(chunk.bytes, 0, chunk.count * 16),
+            totalPoints: chunk.total,
+          );
+          _previewOffset = chunk.begin + chunk.count;
+          _previewPoints = _previewOffset;
+          _previewErrors = 0;
+          _lastPreviewAt = _now();
+          _lastSnapshotAt = _lastPreviewAt;
+          _lastSnapshotPoints = _viewer.displayPointCount;
+          notifyListeners();
+        }
+        if (chunk.count == 0) break;
+        if (chunk.begin + chunk.count >= chunk.total) break;
+      }
+      await _readTrajectory(seq);
+    } catch (_) {
+      _previewErrors++;
+      if (_previewErrors >= 3) _previewDisabled = true;
+    } finally {
+      _previewInFlight = false;
+    }
+  }
+
+  /// Reads the native trajectory CSV (tracked poses) and updates the viewer
+  /// path overlay. Called on every preview tick and once more at stop.
+  Future<void> _readTrajectory(int seq, {bool force = false}) async {
+    if (_trajectoryReading || _disposed || seq != _taskSeq) return;
+    if (!force && _phase != TaskPhase.capturing) return;
+    final path = _cacheTrajectoryPath;
+    if (path == null || path.isEmpty) return;
+    _trajectoryReading = true;
+    try {
+      final points = await TrajectoryCsv.readFile(path);
+      if (_disposed || seq != _taskSeq) return;
+      if (points.length != _trajectoryPointCount) {
+        _trajectoryPointCount = points.length;
+        if (points.length >= 2) {
+          _viewer.setTrajectory(points);
+          notifyListeners();
+        }
+      }
+    } finally {
+      _trajectoryReading = false;
+    }
+  }
+
+  Future<void> _finalizeTrajectory() async {
+    await _readTrajectory(_taskSeq, force: true);
+    final cachePath = _cacheTrajectoryPath;
+    final startedAt = _startedAt;
+    final dir = _outputDirectory;
+    if (cachePath == null || startedAt == null || dir == null) return;
+    try {
+      final source = File(cachePath);
+      if (!await source.exists()) return;
+      if (await source.length() <= 0) return;
+      await source.copy(_join(dir, trajectoryCacheFileName(startedAt)));
+    } catch (_) {
+      // Trajectory sidecar is best-effort; the map itself is already saved.
+    }
   }
 
   void _subscribeAcquisition() {
@@ -711,6 +913,8 @@ class MappingTaskController extends ChangeNotifier {
       final status = await _bridge.status();
       if (!_disposed && _phase == TaskPhase.capturing) {
         _telemetry = status.telemetry;
+        await _readTrajectory(_taskSeq);
+        if (_disposed || _phase != TaskPhase.capturing) return;
         if (_isReplay) {
           _replayStatus = status.replay;
           notifyListeners();
@@ -747,6 +951,15 @@ class MappingTaskController extends ChangeNotifier {
     }
     final path = _cacheSnapshotPath;
     if (path == null) return;
+    // Smooth preview streaming is delivering new points: skip the heavy full
+    // PCD snapshot write/parse. If preview stops delivering (fallback / error),
+    // snapshots resume on the next tick.
+    final lastPreview = _lastPreviewAt;
+    if (_previewPoints > 0 &&
+        lastPreview != null &&
+        _now().difference(lastPreview) < const Duration(seconds: 2)) {
+      return;
+    }
     // Start trying as soon as either the telemetry poll or the capture stats
     // show that data is flowing; a too-early snapshot simply fails silently
     // and the next tick retries.

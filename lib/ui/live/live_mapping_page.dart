@@ -896,13 +896,33 @@ class _RightInfoRail extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 3),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(2),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 3,
-                backgroundColor: const Color(0xFFE2E8F0),
-              ),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 3,
+                      backgroundColor: const Color(0xFFE2E8F0),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                // Current replay speed (updates immediately after a chip tap).
+                Text(
+                  replaySpeedLabel(task.replaySpeed),
+                  key: const ValueKey<String>('live-replay-speed'),
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                    color: PtColors.accent,
+                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ),
           ],
           const SizedBox(height: 7),

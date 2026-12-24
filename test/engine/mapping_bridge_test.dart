@@ -45,7 +45,7 @@ void main() {
         'cacheDir': '/cache',
         'filesDir': '/files',
         'externalFilesDir': '/ext',
-        'version': '0.19.0',
+        'version': '0.20.0',
         'build': 25,
         'defaultPointPort': 56311,
         'defaultImuPort': 56411,
@@ -57,7 +57,7 @@ void main() {
     expect(data.engineId, 'fasterlio');
     expect(data.cacheDir, '/cache');
     expect(data.externalFilesDir, '/ext');
-    expect(data.version, '0.19.0');
+    expect(data.version, '0.20.0');
     expect(data.build, 25);
     expect(data.defaultPointPort, 56311);
     expect(data.defaultImuPort, 56411);
@@ -208,6 +208,78 @@ void main() {
     expect(status.replay.total, 0);
     expect(status.replay.speed, 0.5);
   });
+
+  test(
+    'readPreviewChunk decodes raw map bytes; setReplaySpeed sends speed',
+    () async {
+      final rawCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        rawCalls.add(call);
+        if (call.method == 'readPreviewChunk') {
+          return <String, Object?>{
+            'session': 7,
+            'sequence': 12,
+            'count': 2,
+            'revision': 3,
+            'begin': 4,
+            'total': 6,
+            'points': Uint8List.fromList(List<int>.generate(32, (i) => i)),
+          };
+        }
+        if (call.method == 'setReplaySpeed') {
+          return jsonEncode(<String, Object?>{'ok': true, 'speed': 1.5});
+        }
+        return jsonEncode(<String, Object?>{
+          'ok': false,
+          'error': 'unexpected',
+        });
+      });
+      final bridge = MethodChannelMappingBridge(channel: channel);
+      final chunk = await bridge.readPreviewChunk(
+        session: 7,
+        revision: 3,
+        offset: 4,
+        maxPoints: 16,
+      );
+      expect(rawCalls.last.method, 'readPreviewChunk');
+      expect(rawCalls.last.arguments, <String, dynamic>{
+        'session': 7,
+        'revision': 3,
+        'offset': 4,
+        'maxPoints': 16,
+      });
+      expect(chunk.session, 7);
+      expect(chunk.sequence, 12);
+      expect(chunk.count, 2);
+      expect(chunk.revision, 3);
+      expect(chunk.begin, 4);
+      expect(chunk.total, 6);
+      expect(chunk.bytes, hasLength(32));
+      expect(chunk.isEmpty, isFalse);
+
+      await bridge.setReplaySpeed(1.5);
+      expect(rawCalls.last.method, 'setReplaySpeed');
+      expect(rawCalls.last.arguments, <String, dynamic>{'speed': 1.5});
+    },
+  );
+
+  test(
+    'readPreviewChunk converts a JSON error string into MappingBridgeException',
+    () async {
+      reply((call) => <String, Object?>{'ok': false, 'error': '预览数据不可用'});
+      final bridge = MethodChannelMappingBridge(channel: channel);
+      await expectLater(
+        bridge.readPreviewChunk(session: 0, revision: 0, offset: 0),
+        throwsA(
+          isA<MappingBridgeException>().having(
+            (e) => e.message,
+            'message',
+            contains('预览数据不可用'),
+          ),
+        ),
+      );
+    },
+  );
 
   test('ok:false becomes a readable MappingBridgeException', () async {
     reply(

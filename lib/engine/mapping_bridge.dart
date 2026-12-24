@@ -58,6 +58,21 @@ abstract class MappingBridge {
   /// Cancels a running replay (idempotent). The mapping session stays active;
   /// the controller follows with its normal stop/save flow.
   Future<void> cancelReplay();
+
+  /// Changes the playback speed of the running replay on the fly.
+  Future<void> setReplaySpeed(double speed);
+
+  /// Incremental live-preview fetch (smooth rendering).
+  ///
+  /// Returns the new registered points of the current native preview frame
+  /// since [offset] (16 bytes per point: float32 x,y,z,intensity).
+  /// [session]/[revision] change → client restarts from `begin == 0`.
+  Future<PreviewChunk> readPreviewChunk({
+    required int session,
+    required int revision,
+    required int offset,
+    int maxPoints = 32768,
+  });
 }
 
 /// Platform-channel implementation (Android: `MappingBridge.java`).
@@ -154,5 +169,55 @@ class MethodChannelMappingBridge implements MappingBridge {
   @override
   Future<void> cancelReplay() async {
     await _call('cancelReplay');
+  }
+
+  @override
+  Future<void> setReplaySpeed(double speed) async {
+    await _call('setReplaySpeed', <String, Object?>{'speed': speed});
+  }
+
+  @override
+  Future<PreviewChunk> readPreviewChunk({
+    required int session,
+    required int revision,
+    required int offset,
+    int maxPoints = 32768,
+  }) async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Object>('readPreviewChunk', <String, Object?>{
+            'session': session,
+            'revision': revision,
+            'offset': offset,
+            'maxPoints': maxPoints,
+          });
+      if (raw is Map) {
+        return PreviewChunk.fromMap(raw.cast<Object?, Object?>());
+      }
+      if (raw is String) {
+        // Error replies from the Java side use the normal {"ok":false} JSON.
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map && decoded['ok'] == false) {
+            final message = (decoded['error'] ?? '').toString().trim();
+            throw MappingBridgeException(
+              message.isEmpty ? '原生引擎执行失败' : message,
+            );
+          }
+        } on MappingBridgeException {
+          rethrow;
+        } catch (_) {}
+      }
+      throw const MappingBridgeException('原生引擎返回了无法识别的预览数据');
+    } on MappingBridgeException {
+      rethrow;
+    } on PlatformException catch (error) {
+      final message = error.message?.trim();
+      throw MappingBridgeException(
+        message != null && message.isNotEmpty ? message : '原生引擎通信失败',
+      );
+    } on MissingPluginException {
+      throw const MappingBridgeException('当前平台未接入实时建图原生引擎');
+    }
   }
 }

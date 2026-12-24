@@ -318,3 +318,50 @@ tools/
 - **实测（最终 APK，2400×1080）**：空闲浅色占位 `等待数据输入`；`导入测试` `.zz` → 全屏：控制左上、右竖排信息（回放建图中 / 用时 00:13 / 任务 / 回放 13470→51666 / 62,293 · 1,033 · 39.5 ms）、彩虹距离着色、无图例；`控制` → 左停靠面板同时右栏可见；自动保存 `L_20261224_100129_H.pcd` 4,491,935 B（POINTS 280736，SHA-256 `3d8588fc…f34ae`）；tracked=true、invalid=0、inputDropped=1、processed=227、mapPoints=6,427、280,736 点 / 737 匹配 / 156.6 ms；pointReceived 46,005（97.7%）+ IMU 4,560；结果右停靠。地图 → PCD 查看器：窗口右下 `适配/显示/分享/全屏`；点全屏后顶栏/概览隐藏、黑画布全屏、右下 `适配/显示/分享/退出全屏`；系统返回先退全屏回窗口（仍停留查看器）。
 - **APK**：`releases/mobilescaner-0.19.0-debug.apk` — 133,628,452 B，SHA-256 `E8ADB3BACEB7ACC9067D4F1F77AAD07D92DF1B861A1D7326BCE87160BA933004`。
 - **限制**：回放 0.5×；真机 10Hz 未测；系统 DocumentsUI 选择器竖屏；PCD 全屏为应用内全屏（不隐藏 Android 系统栏）；后查看无图例；右栏 168–190 逻辑宽，800×360 1.3× 时任务名省略/数值缩放；默认 3.0× 可能使远离群点出画；引擎选择仍仅在 UI 移除。
+
+---
+
+## 15. 0.20.0：回放速度可调（默认 0.75×、播放中可改）· 增量预览流连续出图 · 路径/轨迹显示（2026-12-24）
+
+证据：`docs/evidence/0.20/`。版本 `0.20.0+29`（release APK 133,652,960 B，SHA-256 `74B00D86…FEF64C`）。用户反馈：回放太慢、数据一帧一帧不流畅、希望恢复最初算法里的路径显示。
+
+### 15.1 连续出图：从「1.5 s 全量 PCD 快照」到「10 Hz 增量预览流」
+
+- **旧链路**（0.19 及以前）：`MappingTaskController._snapshotOnce`（每 1.5 s）→ `MappingBridge.snapshotPcd(_cacheSnapshotPath)` → 原生 `Runtime::savePcd` 写完整 PCD（最大 4.5 MB）→ `PointCloudViewerController.loadSnapshot` 重新解析/采样整帧替换。数据虽持续到达，但画面只在快照到达时整帧跳变，且每次全量写盘+解析占用 CPU/IO。
+- **新链路**：
+  * 原生已有 `SlamPipeline::preview()` 返回 `shared_ptr<const PreviewFrame>`（`session/sequence/revision/pointCount/chunks`；`archivePath` + 块偏移；`PreviewFrame::copy(Vertex*, offset, capacity)` 按需从归档文件/内存块拷贝；最多 100 ms 更新一次、仅在有新点/替换时更新）。JNI `readPreviewChunk(ByteBuffer, session, revision, offset)` 返回 `{session, sequence, n, revision, begin, total}`；session/revision 不匹配时 `begin=0` 从头开始，否则从 `offset` 续读。
+  * `MappingBridge.readPreviewChunk(session, revision, offset, maxPoints)`（新 MethodChannel 方法，`previewExec` 独立单线程）：直接 `ByteBuffer` 复用（初始 8,192×16 = 128 KB；按需扩容后用 `slice()` 限定容量），JNI 拷贝后把 `n*16` 字节复制到 `byte[]`，以**原始 Map**（非 JSON/base64）回传主线程：`{session, sequence, count, revision, begin, total, points}`；错误走既有 `{ok:false}` JSON / PlatformException → Dart `MappingBridgeException`。预览调用不写 `Log.i`，避免 10 Hz 刷日志。
+  * Dart `MappingBridge.readPreviewChunk` → `PreviewChunk.fromMap`（`lib/engine/engine_models.dart`）。
+  * `MappingTaskController`：`previewInterval=100 ms`（可用构造参数改）；每个 `_previewOnce` 最多 4 轮 `readPreviewChunk(maxPoints: 8192)` 排空积压；`_previewInFlight` 防重入；`_taskSeq` 代际校验丢弃旧任务回调；`session/revision` 变化且已有数据时 `viewer.beginLivePreview()`，随后 `appendLivePreviewPoints(chunk.bytes, totalPoints: chunk.total)`；`_previewOffset = begin + count`；更新 `_lastPreviewAt/_lastSnapshotAt/_lastSnapshotPoints`；连续 3 次异常则 `_previewDisabled`，回退旧快照链路。
+  * `PointCloudViewerController`：新增 `beginLivePreview()`（清云/结果、相机回 3.0×、pivot 归零、清选区；**不清轨迹**）、`appendLivePreviewPoints(Uint8List, totalPoints)`（小端 float32 x,y,z → `_toViewerAxes(x,z,-y)` → Point3D；按当前着色模式重建三套颜色列表与 bounds；`_livePreview=true`，`sourcePointCount` 用累计原生总数）。实时显示预算 `kLivePreviewDisplayBudget = 12,000`：旧显示点每次减半直至新块可容纳，新块按余量均匀抽样填满；相机、pivot 保持。若回退快照已载入点云，下一次预览块到来则保留现有云并切回 `_livePreview=true`（不清相机）。
+  * **回退**：`_snapshotOnce` 在 `_previewPoints > 0` 且距 `_lastPreviewAt < 2 s` 时直接返回（不写全量 PCD）；预览无数据/超时/不可用则照常全量快照。停止时仍 `stopMapping → viewer.loadSnapshot(final PCD)`（完整 25,000 显示预算）作为最终结果。旧 widget 测试的 fake `readPreviewChunk` 返回空块 → 继续走快照路径。
+- 实测（`L_20261224_105227_H`）：整场 141 次预览读取、**113 个非空块**（n=2321/4520/3051/…/8192），累计 2,321→9,892→…→277,171；全程仅 2 次 `snapshotPcd`（预热回退），实时期间无周期全量快照。00:11 已 80,435 点、00:15 111,639 点、00:18 140,885 点、00:22 165,033 点，最终 278,853 点。
+
+### 15.2 回放速度：五档 + 播放中实时改速
+
+- `LoopbackPcapReplay`：`speed` 改为 `volatile`；新增 `synchronized setSpeed(next)`——以当前时刻重设 pacing 锚点（`anchorOffsetNs += (now-anchorWallNs)*oldSpeed; anchorWallNs=now; speed=next`）；play 循环 `target = anchorWallNs + (offsetNs-anchorOffsetNs)/speed`（整段加锁读取锚点）。不重启、不回退，只重排剩余时间线；`speed()` 返回当前值，status replay 的 `speed` 随之更新。
+- `MappingBridge.setReplaySpeed({speed})`（control 线程；0.1–8 校验；无 replay 对象时报错）→ `LoopbackPcapReplay.setSpeed`；返回 `{ok, speed, running}`。
+- `MappingTaskController`：`replaySpeed` 默认 **0.75**（原固定 0.5）；`replaySpeedOptions = [0.5, 0.75, 1.0, 1.5, 2.0]`；`setReplaySpeed(v)`：空闲/终端只记住（下一次 `startReplay`/`retryReplay`/再次建图用）；`isActive && isReplay` 时 await `bridge.setReplaySpeed(v)` 并重建 `ReplayStatus.speed`；失败 `_emit('调整回放速度失败')`。`startReplay` 传 `_replaySpeed`；`_replayStatus` 初始 `ReplayStatus(speed: _replaySpeed)`。`_previewOnce/_pollOnce` 的遥测/回放状态更新不受影响；live 测试为此加入真实 IO 等待 `_settleIo`。
+- UI（`live/live_widgets.dart` 等）：`replaySpeedLabel`（0.5× / 0.75× / 1× / 1.5× / 2×）与 `ReplaySpeedRow`（label `回放速度` + 5 chips，FittedBox 防溢出）。位置：空闲开始卡（开始/导入之间；live/archive 都有，enabled 非 importing 且非 active）、活动回放控制面板（回放块之后）、终端回放面板（session 行之后）、窗口化 HUD（回放块后）、窗口化终端 dock（已用时后）；非回放 live/archive 面板/HUD/dock 不显示。右侧 rail 回放块：细进度条 + 当前倍速 `live-replay-speed`。Keys：`live-idle-speed-{0.5,0.75,1.0,1.5,2.0}`、`live-control-speed-*`、`live-hud-speed-*`、`live-dock-speed-*`（`_replaySpeedKey`：整数一位小数，分数去尾零 → 0.75 的 key 是 `-0.75` 而非 `-0.8`）、`live-replay-speed`。空闲/终端改速只更新状态，不调用 bridge；活动回放才调 `setReplaySpeed`。
+- 实测（同一次 0.75×→0.5× 运行）：`replay started speed=0.75` → 10:52:44.464 `call setReplaySpeed` → 屏幕 05/06：chip 0.5× 高亮、rail `0.5×`、进度继续到 51666/51666；结束 `tracked=true`、278,853 点、97.5% 点包、inputDropped=1、`用时 00:40`。0.75× 新会话另一次（`L_20261224_105006_H`）tracked=true、257,807 点、759 匹配、72.4 ms、90.6% 点包。
+- **默认 0.75× 的原因**：模拟器上 1.0× 一次诊断（`L_20261224_103948_H`）只收到 37,209/47,096（79.0%），FAST-LIO2 报「已停止 · 时间戳或 IMU 中断」→ `tracked=false`、totalPoints=12,331、PCD 仅 197 KB；0.75× 在调优后两次新会话均跟踪（90.6% / 97.5%）。1×/1.5×/2× 仍一键可选（真机预期可用，未测）。模拟器送包率有波动：调优前一次 0.75× 新会话 80.9% 未跟踪。
+
+### 15.3 路径/轨迹
+
+- 数据源：原生 `SlamPipeline` 已在每个 processed scan 写 `trajectory.csv`（`scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms`，flush）。`lib/viewer/trajectory.dart`：`TrajectoryCsv.parse/readFile` 仅保留 `tracked==1` 且 x/y/z 有限的行（跳过表头/未跟踪/坏行/未写完行；读文件 best-effort，缺失→空）；`trajectorySidecarPathForPcd` 把 `ZZ/x.pcd` → `ZZ/x_trajectory.csv`。
+- `MappingTaskController`：`_readTrajectory(seq, {force})` 在每次 `_previewOnce`、`_pollOnce` 及结束时读取 `_cacheTrajectoryPath`（原生写到 cache）；有变化且 ≥2 点→`viewer.setTrajectory(points)`；`_trajectoryReading` 防重入；`_finalizeTrajectory` 在 stopMapping 后（轨迹文件已关闭）再读一次并复制到 `ZZ/<base>_trajectory.csv`（best-effort，PCD 本身已保存）。`_trajectoryPointCount` 供状态/测试。
+- 渲染：`PointCloudViewerController.setTrajectory(List<vm.Vector3> world)` 转 viewer 轴存 `_trajectory`（独立字段；`clear()` 清，`beginLivePreview()`/`loadSnapshot()`/`resetView()` 保留）；`buildFigures()` 在云 Group3D 之后、坐标轴之前加入 N−1 条 `Line3D`（`#FFFFB300`，宽 2.6）与最新位姿 `Point3D`（`#FFFFE082`，宽 5.0），全部经同一 `-pivot` 平移；`hasTrajectory/trajectoryPointCount/trajectoryViewer` getter。无路径时 figures 与原 5 项一致（旧测试不变）。
+- 后查看：`PcdViewerPage._load` 在 PCD 载入后 `await TrajectoryCsv.readFile(trajectorySidecarPathForPcd(filePath))`；`_viewer.hasData && length>=2` → `setTrajectory`，否则 `clearTrajectory`（重试/重新加载同样更新；带 `_loadSeq` 防旧请求覆盖）；`数据概览` 展开时新增 `轨迹` 事实（key `pcd-viewer-fact-trajectory`，`N 点`），无侧车/仅 1 点不显示也不绘图。全屏/适配/显示切换/选区/分享不影响轨迹；不重新加载 PCD。
+- 实测：侧车 `L_20261224_105227_H_trajectory.csv` 存在（207 个 tracked 位姿）；实时、结果、后查看截图均可见暖金路径（本次录制运动范围小，路径为 pivot 附近的小环）；后查看概览 `轨迹: 207 点`。侧车为应用私有 0600 文件（其他应用/adb shell 不可读；仅本应用后查看使用；分享仍只发 PCD），旧 PCD 无侧车即无路径。
+- 测试：`viewer_trajectory_test.dart` 4（仅 tracked、坏行/未完成行、读文件、侧车路径）；controller +2（live 预览追加/预算/相机保持；轨迹世界→viewer、图元、适配/重载保留/清除/clear）；task +3（实时变速与记忆、预览追加与跳过快照/相机保持/revision 重置、轨迹 CSV 叠加与侧车复制）；engine +2（原始 Map 预览解码、错误映射）；live +5；pages +3。
+
+### 15.4 测试、APK 与已知限制
+
+- `flutter analyze`：No issues found；`dart format --output=none --set-exit-if-changed lib test` 0 changed；`flutter test` **231 全过**（acq 20 / live 33 / files+license 97 / engine 10 / task 21 / viewer 50）。
+- **APK**：`releases/mobilescaner-0.20.0-debug.apk` 133,652,960 B，SHA-256 `74B00D862368C7A548EF238D4595C74569B34A1813169B9F9DDAAC8E7DFEF64C`；`SHA256SUMS.txt` 已追加。清空 `intermediates/apk/debug` 重打包后从 152 MB 恢复 133.65 MB（zip 打包空洞 18.4 MB；源码未变）。
+- **限制**：
+  * 仅 Android 模拟器实测（x86_64 / SwiftShader）；真机、其他平台未运行。模拟器 1.0× 丢包 → 引擎时间戳/IMU 中断；默认 0.75×（调优后 2/2 新会话跟踪；调优前一次 80.9% 丢包未跟踪）；更高倍速对设备 CPU/送包要求更高。
+  * 同进程「再次建图」第二次回放在本轮一次模拟器实测中失败（session 3：processed 222、totalPoints 0、saved=false、tracked=false；预览块全程 total=0，疑似 FAST-LIO2 二次初始化限制）；强制停止应用重开后新会话正常。未在 0.20 修复；UI 重试/再次建图路径仅有 widget 测试。首次运行后的「再次建图」请在真机复测。
+  * 实时预览 12,000 点上限（均匀抽样，最新点保留）；最终 PCD 载入恢复 25,000。10 Hz 为原生预览更新上限；首帧出现需 FAST-LIO2 约 3–4 s 初始化（占位 `等待数据输入` 期间）。
+  * 轨迹仅为叠加显示，不写入 PCD、不随分享导出；侧车 0600 私有；录制运动幅度小时路径视觉上很短。
+  * 未推送 GitHub（远端不可达；用户未授权 push）。

@@ -12,6 +12,7 @@
 // is PointTrail-specific.
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
@@ -34,6 +35,12 @@ const double kViewerInitialRotationZ = 0;
 /// the main scan detail large into view while the outliers simply fall outside
 /// the canvas; the user can still pinch out / 适配-zoom to inspect them.
 const double kViewerDefaultUserScale = 3.0;
+
+/// Live-preview display cap while a task is capturing. Lower than the post-hoc
+/// viewer budget (2.5万) so 10 Hz incremental repaints stay cheap on the
+/// emulator and leave CPU for packet ingest/SLAM; the saved PCD is still shown
+/// with the full [ViewerSettings.displayBudget] after stop.
+const int kLivePreviewDisplayBudget = 12000;
 
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
@@ -116,6 +123,14 @@ class PointCloudViewerController extends ChangeNotifier {
   bool _disposed = false;
   int _loadSeq = 0;
 
+  /// True while points are being appended incrementally from the native
+  /// preview stream (smooth live rendering) rather than loaded from a PCD file.
+  bool _livePreview = false;
+  int _previewSourceCount = 0;
+
+  /// Trajectory in viewer axes (x, z, -y); drawn as a warm-gold polyline.
+  final List<vm.Vector3> _trajectory = <vm.Vector3>[];
+
   List<Point3D> _displayPoints = <Point3D>[];
   List<Point3D> _distancePoints = <Point3D>[];
   List<Point3D> _heightPoints = <Point3D>[];
@@ -172,8 +187,20 @@ class PointCloudViewerController extends ChangeNotifier {
 
   bool get hasData => _displayPoints.isNotEmpty;
 
-  /// Raw point count of the last parsed snapshot (before `maxPoints` sampling).
-  int get sourcePointCount => _result?.sourcePointCount ?? 0;
+  /// Raw point count of the last parsed snapshot (before `maxPoints` sampling),
+  /// or the cumulative native preview point count in live-preview mode.
+  int get sourcePointCount =>
+      _livePreview ? _previewSourceCount : (_result?.sourcePointCount ?? 0);
+
+  /// True when the current cloud is being fed by incremental preview chunks.
+  bool get isLivePreview => _livePreview;
+
+  int get trajectoryPointCount => _trajectory.length;
+  bool get hasTrajectory => _trajectory.length >= 2;
+
+  /// Trajectory points in viewer axes (read-only view for tests / embedding).
+  List<vm.Vector3> get trajectoryViewer =>
+      List<vm.Vector3>.unmodifiable(_trajectory);
 
   /// Points sampled into the display set (`<= displayBudget`).
   int get displayPointCount => _displayPoints.length;
@@ -271,6 +298,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _lastLoadedPath = trimmed;
     _lastError = null;
     _result = result;
+    _livePreview = false;
+    _previewSourceCount = 0;
     _rebuildDisplayPoints(result.points);
     if (firstLoad) {
       _applyDefaultCamera();
@@ -317,6 +346,9 @@ class PointCloudViewerController extends ChangeNotifier {
     _result = null;
     _lastError = null;
     _isLoading = false;
+    _livePreview = false;
+    _previewSourceCount = 0;
+    _trajectory.clear();
     _displayPoints = <Point3D>[];
     _distancePoints = <Point3D>[];
     _heightPoints = <Point3D>[];
@@ -336,6 +368,132 @@ class PointCloudViewerController extends ChangeNotifier {
     _selectionPathPoints = <Offset>[];
     _clearSelectionState();
     _applyDefaultCamera();
+    _safeNotify(scene: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live preview streaming (incremental, smooth) + trajectory overlay
+  // ---------------------------------------------------------------------------
+
+  /// Starts a fresh incremental preview (new task / new native session or
+  /// revision). Resets the cloud, camera (3.0× default), pivot and selection;
+  /// the trajectory overlay is kept unless [clear] was called.
+  void beginLivePreview() {
+    if (_disposed) return;
+    _loadSeq++;
+    _livePreview = true;
+    _result = null;
+    _lastLoadedPath = null;
+    _lastError = null;
+    _isLoading = false;
+    _previewSourceCount = 0;
+    _displayPoints = <Point3D>[];
+    _activePoints = <Point3D>[];
+    _minDistance = 0;
+    _maxDistance = 0;
+    _zMin = 0;
+    _zMax = 0;
+    _pivotCenter = vm.Vector3.zero();
+    _clearSelectionState();
+    _selectionModeEnabled = false;
+    _isSelectingRegion = false;
+    _selectionPathPoints = <Offset>[];
+    _applyDefaultCamera();
+    _rebuildColorLists();
+    _rebuildSceneBounds();
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
+
+  /// Appends new native preview points (16 bytes each: float32 x,y,z,intensity
+  /// in PCD/world axes) to the live cloud. The display set is kept within
+  /// `displayBudget` by halving the older points when needed, so newest points
+  /// are always shown and the cloud grows smoothly without full snapshot
+  /// writes/parses. Camera, pivot and trajectory are preserved.
+  void appendLivePreviewPoints(Uint8List bytes, {required int totalPoints}) {
+    if (_disposed) return;
+    final n = bytes.length ~/ 16;
+    if (n <= 0) return;
+    if (!_livePreview) {
+      if (_displayPoints.isEmpty) {
+        beginLivePreview();
+      } else {
+        // A fallback PCD snapshot already populated the cloud: keep it and
+        // switch to incremental appends (do not reset camera/pivot here).
+        _livePreview = true;
+        _loadSeq++;
+        _result = null;
+        _lastLoadedPath = null;
+        _isLoading = false;
+      }
+    }
+    final width = _settings.pointWidth;
+    final data = ByteData.sublistView(bytes);
+    final incoming = List<Point3D>.generate(n, (i) {
+      final o = i * 16;
+      final x = data.getFloat32(o, Endian.little);
+      final y = data.getFloat32(o + 4, Endian.little);
+      final z = data.getFloat32(o + 8, Endian.little);
+      return Point3D(
+        _toViewerAxes(vm.Vector3(x, y, z)),
+        color: Colors.white,
+        width: width,
+      );
+    }, growable: false);
+
+    final budget = math.min(_settings.displayBudget, kLivePreviewDisplayBudget);
+    var existing = _displayPoints;
+    var fresh = incoming;
+    // Keep the newest points in full; halve the older display set until the
+    // combined size fits the budget. If the incoming chunk itself is larger
+    // than the remaining room, stride-sample it to exactly fill the budget.
+    while (existing.length > 1 && existing.length + fresh.length > budget) {
+      final thinned = <Point3D>[];
+      for (var i = 0; i < existing.length; i += 2) {
+        thinned.add(existing[i]);
+      }
+      existing = thinned;
+    }
+    var room = budget - existing.length;
+    if (room <= 0) {
+      existing = <Point3D>[];
+      room = budget;
+    }
+    if (fresh.length > room) {
+      final source = fresh;
+      fresh = <Point3D>[
+        for (var i = 0; i < room; i++)
+          source[math.min(
+            source.length - 1,
+            (i * source.length / room).floor(),
+          )],
+      ];
+    }
+    _displayPoints = <Point3D>[...existing, ...fresh];
+    _previewSourceCount = totalPoints > 0
+        ? totalPoints
+        : _previewSourceCount + n;
+    _rebuildColorLists();
+    _rebuildSceneBounds();
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
+
+  /// Replaces the displayed trajectory from native/SLAM world coordinates
+  /// (x, y, z in metres); converted to viewer axes (x, z, -y) internally.
+  /// Independent of the point cloud: survives [loadSnapshot] and [resetView];
+  /// cleared by [clear] / [beginLivePreview].
+  void setTrajectory(List<vm.Vector3> worldPoints) {
+    if (_disposed) return;
+    _trajectory
+      ..clear()
+      ..addAll(worldPoints.map(_toViewerAxes));
+    _safeNotify(scene: true);
+  }
+
+  void clearTrajectory() {
+    if (_trajectory.isEmpty) return;
+    _trajectory.clear();
     _safeNotify(scene: true);
   }
 
@@ -788,6 +946,29 @@ class PointCloudViewerController extends ChangeNotifier {
     final renderPoints = _activePoints;
     final center = _pivotCenter;
     final figures = <Model3D>[Group3D(renderPoints)];
+    if (_trajectory.length >= 2) {
+      // Trajectory overlay (the original PointTrail algorithm showed a path).
+      // Warm gold polyline + a brighter marker at the newest pose; drawn under
+      // the axes/pivot so it does not hide orientation cues.
+      const pathColor = Color(0xFFFFB300);
+      for (var i = 1; i < _trajectory.length; i++) {
+        figures.add(
+          Line3D(
+            vm.Vector3.copy(_trajectory[i - 1]),
+            vm.Vector3.copy(_trajectory[i]),
+            color: pathColor,
+            width: 2.6,
+          ),
+        );
+      }
+      figures.add(
+        Point3D(
+          vm.Vector3.copy(_trajectory.last),
+          color: const Color(0xFFFFE082),
+          width: 5.0,
+        ),
+      );
+    }
     if (_settings.showAxes) {
       final axisLength = _axisLength();
       figures.addAll(<Model3D>[
