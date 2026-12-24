@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../theme.dart';
 
-/// Mint filled primary action button. Disabled when [onPressed] is `null`.
+/// Capture-style green filled primary action button. Disabled when
+/// [onPressed] is `null`.
 class PtPrimaryButton extends StatelessWidget {
   const PtPrimaryButton({
     super.key,
@@ -29,7 +30,11 @@ class PtPrimaryButton extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
           if (icon != null) ...<Widget>[
-            Icon(icon, size: 18, color: PtColors.accentInk),
+            Icon(
+              icon,
+              size: 18,
+              color: enabled ? Colors.white : PtColors.faint,
+            ),
             const SizedBox(width: 8),
           ],
           Flexible(
@@ -37,7 +42,9 @@ class PtPrimaryButton extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: PtText.button.copyWith(color: PtColors.accentInk),
+              style: PtText.button.copyWith(
+                color: enabled ? Colors.white : PtColors.faint,
+              ),
             ),
           ),
         ],
@@ -49,9 +56,9 @@ class PtPrimaryButton extends StatelessWidget {
       label: label,
       child: ExcludeSemantics(
         child: Opacity(
-          opacity: enabled ? 1 : 0.36,
+          opacity: 1,
           child: Material(
-            color: PtColors.accent,
+            color: enabled ? PtColors.success : const Color(0xFFE2E8F0),
             borderRadius: BorderRadius.circular(PtRadii.button),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
@@ -104,18 +111,18 @@ class PtSecondaryButton extends StatelessWidget {
     final enabled = onPressed != null;
     final (Color fg, Color bg, Color border) = switch (tone) {
       PtButtonTone.neutral => (
-        PtColors.text,
-        PtColors.surfaceRaised,
-        PtColors.border,
+        PtColors.textSoft,
+        PtColors.surface,
+        PtColors.borderStrong,
       ),
       PtButtonTone.accent => (
         PtColors.accent,
         PtColors.accentSurface,
-        PtColors.borderStrong,
+        const Color(0xFFBBD9F5),
       ),
       PtButtonTone.danger => (
-        PtColors.warning,
-        const Color(0xFF2A2019),
+        PtColors.warningBright,
+        PtColors.warningSurface,
         PtColors.warningBorder,
       ),
     };
@@ -204,20 +211,16 @@ class PtSmallButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
     final (Color fg, Color bg, Color border) = switch (tone) {
-      PtButtonTone.accent => (
-        PtColors.accentInk,
-        PtColors.accent,
-        PtColors.accent,
-      ),
+      PtButtonTone.accent => (Colors.white, PtColors.accent, PtColors.accent),
       PtButtonTone.danger => (
-        PtColors.warning,
-        const Color(0xFF2A2019),
+        PtColors.warningBright,
+        PtColors.warningSurface,
         PtColors.warningBorder,
       ),
       PtButtonTone.neutral => (
         PtColors.textSoft,
-        PtColors.surfaceRaised,
-        PtColors.border,
+        PtColors.surface,
+        PtColors.borderStrong,
       ),
     };
     return Semantics(

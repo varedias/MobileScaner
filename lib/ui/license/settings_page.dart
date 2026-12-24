@@ -5,24 +5,18 @@ import 'package:flutter/material.dart';
 import '../../core/formatters.dart';
 import '../../license/license_service.dart';
 import '../../license/license_state.dart';
-import '../../theme.dart';
-import '../widgets/brand_mark.dart';
-import '../widgets/pt_buttons.dart';
+import '../files/capture_style.dart';
+import '../files/page_header.dart';
 
-/// 「设置」Tab：注册状态 / 关于与存储信息。
+/// 「设置」Tab：Capture 浅色简洁页（仅标签 / 数值 / 按钮，无说明段落）。
 ///
-/// 页面内容（全部本地，无服务器 / 账号 / 登录 / 上传配置）：
-///  * 注册状态卡片：已激活 / 未激活 / 已过期，脱敏注册码（前 4…后 4）、
-///    激活时间、有效期（Capture 目前为永久授权）；
-///  * 「注销注册码」：二次确认后 `await licenseService.deactivate()`，再
-///    `await onDeactivated()`（根组件据此切回激活页）；失败时提示且不回调；
-///  * 关于：应用名 `MobileScaner · PointTrail`、版本 / Build、存储目录、
-///    架构简述（实时建图 / 保存录包 .zz / PCD 库 / 注册码）；
-///  * 纯 [ListView]，SafeArea 顶部，360×800 与 1.3× 字体下不溢出。
-///
-/// 说明：构造参数沿用约定的 `build`（构建号）命名。由于 `StatelessWidget`
-/// 自带 `build(BuildContext)` 方法，字段不能与之同名，因此本页继承
-/// [StatefulWidget]（对外构造签名与无状态实现完全一致）。
+///  * 页头：`设置`；
+///  * 卡片 `注册码`：状态（已激活 / 未激活 / 已过期）、脱敏注册码（前 4…后 4）、
+///    激活时间、有效期（永久有效）；已激活时提供「注销注册码」：二次确认 →
+///    `await licenseService.deactivate()` → `await onDeactivated()`；
+///  * 卡片 `关于`：应用名、版本 / Build、存储目录（长路径换行）；
+///  * 横屏宽屏两卡并排（≥ 720），窄屏纵向；内容整体可滚动，800×360 与
+///    1.3× 字体不溢出。无服务器 / 账号 / 登录 / 上传配置，无架构说明文案。
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -43,10 +37,13 @@ class SettingsPage extends StatefulWidget {
   /// 注销完成后的回调（根组件据此回到注册码激活页）。
   final Future<void> Function() onDeactivated;
 
-  /// 应用版本号，例如 `0.15.0`。
+  /// 应用版本号，例如 `0.16.0`。
   final String version;
 
-  /// 构建号，例如 `24`。
+  /// 构建号，例如 `25`。
+  ///
+  /// 说明：构造参数沿用约定的 `build` 命名；`StatefulWidget` 本身没有
+  /// `build` 方法，因此字段可与之同名（`StatelessWidget` 会冲突）。
   final int build;
 
   /// 本地文件库目录（`task.outputDirectory`）；尚未初始化时为 `null`。
@@ -60,50 +57,51 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final directory = widget.storageDirectory?.trim() ?? '';
+    final licenseCard = _LicenseCard(
+      licenseService: widget.licenseService,
+      license: widget.license,
+      onDeactivated: widget.onDeactivated,
+    );
+    final aboutCard = _AboutCard(
+      version: widget.version,
+      buildNumber: widget.build,
+      storageDirectory: directory,
+    );
     return ColoredBox(
       key: const ValueKey<String>('settings-page'),
-      color: PtColors.bg,
+      color: CaptureColors.bg,
       child: SafeArea(
         bottom: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            const _SettingsHeader(),
+            const PageHeader(title: '设置'),
             Expanded(
-              child: ListView(
-                key: const ValueKey<String>('settings-list'),
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 30),
-                children: <Widget>[
-                  const _SectionLabel('注册与授权'),
-                  _LicenseCard(
-                    licenseService: widget.licenseService,
-                    license: widget.license,
-                    onDeactivated: widget.onDeactivated,
-                  ),
-                  const SizedBox(height: 20),
-                  const _SectionLabel('关于'),
-                  _AboutCard(
-                    version: widget.version,
-                    buildNumber: widget.build,
-                    storageDirectory: directory,
-                  ),
-                  const SizedBox(height: 12),
-                  const _ArchitectureNote(),
-                  const SizedBox(height: 18),
-                  const Center(
-                    child: Text(
-                      '离线运行 · 不连接服务器 · 不上传任何数据',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                        height: 1.45,
-                        letterSpacing: 0.2,
-                        color: PtColors.faint,
-                      ),
-                    ),
-                  ),
-                ],
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 720;
+                  return SingleChildScrollView(
+                    key: const ValueKey<String>('settings-list'),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    child: wide
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Expanded(child: licenseCard),
+                              const SizedBox(width: 14),
+                              Expanded(child: aboutCard),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              licenseCard,
+                              const SizedBox(height: 12),
+                              aboutCard,
+                            ],
+                          ),
+                  );
+                },
               ),
             ),
           ],
@@ -113,58 +111,36 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-/// 页头：`设置` + 简短说明。
-class _SettingsHeader extends StatelessWidget {
-  const _SettingsHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            '设置',
-            key: const ValueKey<String>('page-title'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PtText.heroTitle.copyWith(
-              fontSize: 25,
-              letterSpacing: -0.2,
-              height: 1.2,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            '关于、存储与注册码',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PtText.muted.copyWith(fontSize: 12.5),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 分组小标题。
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text);
+/// 状态徽标配色。
+class _StatusStyle {
+  const _StatusStyle(this.text, this.icon, this.fg, this.bg);
 
   final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-      child: Text(text, style: PtText.section.copyWith(letterSpacing: 0.6)),
-    );
-  }
+  final IconData icon;
+  final Color fg;
+  final Color bg;
 }
 
-/// 注册状态卡片：状态、脱敏注册码、激活时间、有效期与注销入口。
+const _StatusStyle _activeStyle = _StatusStyle(
+  '已激活',
+  Icons.check_circle_rounded,
+  Color(0xFF15803D),
+  Color(0xFFE7F6EC),
+);
+const _StatusStyle _inactiveStyle = _StatusStyle(
+  '未激活',
+  Icons.key_off_rounded,
+  CaptureColors.muted,
+  Color(0xFFF1F5F9),
+);
+const _StatusStyle _expiredStyle = _StatusStyle(
+  '已过期',
+  Icons.error_outline_rounded,
+  CaptureColors.warning,
+  CaptureColors.warningSurface,
+);
+
+/// 注册码卡片。
 class _LicenseCard extends StatelessWidget {
   const _LicenseCard({
     required this.licenseService,
@@ -180,22 +156,11 @@ class _LicenseCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final expired = license.isActivated && license.isExpired;
     final active = license.isActivated && !license.isExpired;
-    final statusText = active ? '已激活' : (expired ? '已过期' : '未激活');
-    final statusColor = active
-        ? PtColors.accent
-        : (expired ? PtColors.warning : PtColors.muted);
-    final statusBg = active
-        ? PtColors.accentSurface
-        : (expired ? PtColors.warningSurface : PtColors.surfaceRaised);
-    final statusBorder = active
-        ? const Color(0xFF2E6B66)
-        : (expired ? PtColors.warningBorder : PtColors.border);
-    final statusIcon = active
-        ? Icons.verified_user_rounded
-        : (expired ? Icons.hourglass_disabled_rounded : Icons.key_off_rounded);
-    final statusLine = active
-        ? '已通过离线注册码校验 · 永久授权'
-        : (expired ? '授权已过期，请重新激活' : '尚未激活，请输入注册码');
+    final style = active
+        ? _activeStyle
+        : expired
+        ? _expiredStyle
+        : _inactiveStyle;
     final activatedAt = license.activatedAt;
     final expiresAt = license.expiresAt;
     final maskedKey = license.isActivated
@@ -207,20 +172,8 @@ class _LicenseCard extends StatelessWidget {
 
     return Container(
       key: const ValueKey<String>('settings-license-card'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: active
-              ? const <Color>[Color(0xFF122B33), Color(0xFF0C1925)]
-              : const <Color>[Color(0xFF102130), Color(0xFF0C1925)],
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: active ? const Color(0xFF27545B) : PtColors.border,
-        ),
-      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: captureCardDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -228,39 +181,37 @@ class _LicenseCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: <Widget>[
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: statusBg,
-                  borderRadius: BorderRadius.circular(13),
-                  border: Border.all(color: statusBorder),
+              const Expanded(
+                child: Text(
+                  '注册码',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                    color: CaptureColors.text,
+                  ),
                 ),
-                child: Icon(statusIcon, size: 22, color: statusColor),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: style.bg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
+                    Icon(style.icon, size: 15, color: style.fg),
+                    const SizedBox(width: 4),
                     Text(
-                      statusText,
+                      style.text,
                       key: const ValueKey<String>('settings-license-status'),
-                      style: PtText.bodyStrong.copyWith(
-                        fontSize: 17.5,
-                        height: 1.25,
-                        color: statusColor,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      statusLine,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        height: 1.4,
-                        color: PtColors.muted,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                        color: style.fg,
                       ),
                     ),
                   ],
@@ -268,9 +219,9 @@ class _LicenseCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          const _Hairline(),
           const SizedBox(height: 10),
+          const _Hairline(),
+          const SizedBox(height: 4),
           _InfoRow(
             label: '注册码',
             value: maskedKey,
@@ -293,27 +244,6 @@ class _LicenseCard extends StatelessWidget {
               licenseService: licenseService,
               onDeactivated: onDeactivated,
             ),
-            const SizedBox(height: 8),
-            const Text(
-              '注销会清除本机保存的注册码与激活时间，已保存的录包和点云成果不受影响。',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w400,
-                height: 1.5,
-                color: PtColors.faint,
-              ),
-            ),
-          ] else ...<Widget>[
-            const SizedBox(height: 6),
-            const Text(
-              '激活后可在本页查看脱敏注册码与激活时间；注册码仅保存在本机。',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w400,
-                height: 1.5,
-                color: PtColors.faint,
-              ),
-            ),
           ],
         ],
       ),
@@ -321,7 +251,7 @@ class _LicenseCard extends StatelessWidget {
   }
 }
 
-/// 「注销注册码」按钮：负责确认对话框、忙碌态、调用 service 与回调。
+/// 「注销注册码」按钮：确认对话框、忙碌态、调用 service 与回调。
 class _DeactivateButton extends StatefulWidget {
   const _DeactivateButton({
     required this.licenseService,
@@ -342,24 +272,30 @@ class _DeactivateButtonState extends State<_DeactivateButton> {
     if (_busy) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      barrierColor: const Color(0x42000000),
+      builder: (dialogContext) => captureDialog(
         key: const ValueKey<String>('license-deactivate-dialog'),
-        scrollable: true,
-        title: const Text('注销注册码？'),
-        content: Text(
-          '注销后需要重新输入注册码才能继续使用。\n\n本机保存的注册码与激活时间会被清除；已保存的录包和点云成果不受影响。',
-          style: PtText.body.copyWith(fontSize: 14, height: 1.55),
+        title: '注销注册码？',
+        content: const Text(
+          '注销后需重新输入注册码。',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w400,
+            height: 1.55,
+            color: CaptureColors.textSoft,
+          ),
         ),
         actions: <Widget>[
           TextButton(
             key: const ValueKey<String>('license-cancel-deactivate'),
             onPressed: () => Navigator.of(dialogContext).pop(false),
+            style: captureDialogButtonStyle(color: CaptureColors.muted),
             child: const Text('取消'),
           ),
           TextButton(
             key: const ValueKey<String>('license-confirm-deactivate'),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: PtColors.danger),
+            style: captureDialogButtonStyle(color: CaptureColors.danger),
             child: const Text('确认注销'),
           ),
         ],
@@ -372,50 +308,39 @@ class _DeactivateButtonState extends State<_DeactivateButton> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _snack('注销失败，请稍后重试');
+      showCaptureSnack(context, '注销失败，请稍后重试');
       return;
     }
     if (!mounted) return;
-    _snack('已注销注册码，请重新激活');
+    showCaptureSnack(context, '已注销注册码，请重新激活');
     try {
       await widget.onDeactivated();
     } catch (_) {
       if (mounted) {
         setState(() => _busy = false);
-        _snack('刷新激活状态失败，请重启应用');
+        showCaptureSnack(context, '状态刷新失败');
       }
       return;
     }
     if (mounted) setState(() => _busy = false);
   }
 
-  void _snack(String text) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
-        duration: const Duration(seconds: 3),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    return PtSecondaryButton(
+    return CapturePillButton(
       key: const ValueKey<String>('settings-deactivate'),
       label: _busy ? '正在注销…' : '注销注册码',
       icon: Icons.logout_rounded,
-      tone: PtButtonTone.danger,
-      height: 46,
+      tone: CaptureButtonTone.danger,
+      expand: true,
+      height: 42,
+      busy: _busy,
       onPressed: _busy ? null : () => unawaited(_confirmAndDeactivate()),
     );
   }
 }
 
-/// 关于卡片：品牌、应用名、版本 / Build、存储目录。
+/// 关于卡片：应用名、版本 / Build、存储目录（仅事实值）。
 class _AboutCard extends StatelessWidget {
   const _AboutCard({
     required this.version,
@@ -435,52 +360,29 @@ class _AboutCard extends StatelessWidget {
         '${version.trim().isEmpty ? '—' : version.trim()}（Build $buildNumber）';
     return Container(
       key: const ValueKey<String>('settings-about-card'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-      decoration: BoxDecoration(
-        color: PtColors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: PtColors.border),
-      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: captureCardDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              const BrandMark(size: 38, showGlow: false),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      'MobileScaner · PointTrail',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PtText.bodyStrong.copyWith(fontSize: 15.5),
-                    ),
-                    const SizedBox(height: 3),
-                    const Text(
-                      'Mid-360 实时采集建图',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        height: 1.35,
-                        color: PtColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          const Text(
+            '关于',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: CaptureColors.text,
+            ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           const _Hairline(),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
+          const _InfoRow(
+            label: '应用',
+            value: 'MobileScaner · PointTrail',
+            valueKey: ValueKey<String>('settings-app-name'),
+          ),
           _InfoRow(
             label: '版本',
             value: versionText,
@@ -488,9 +390,7 @@ class _AboutCard extends StatelessWidget {
           ),
           _InfoRow(
             label: '存储目录',
-            value: storageDirectory.isEmpty
-                ? '尚未初始化（完成首次启动后显示）'
-                : storageDirectory,
+            value: storageDirectory.isEmpty ? '尚未初始化' : storageDirectory,
             valueKey: const ValueKey<String>('settings-storage'),
             mono: storageDirectory.isNotEmpty,
           ),
@@ -500,130 +400,7 @@ class _AboutCard extends StatelessWidget {
   }
 }
 
-/// 架构简述：实时建图 / 保存录包 .zz / PCD 库 / 注册码。
-class _ArchitectureNote extends StatelessWidget {
-  const _ArchitectureNote();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: const ValueKey<String>('settings-architecture-card'),
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0B1721),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: PtColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Icon(Icons.hub_outlined, size: 15, color: PtColors.accent),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '应用架构',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PtText.section.copyWith(letterSpacing: 0.6),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          const _ArchBullet(
-            icon: Icons.sensors_rounded,
-            title: '实时建图',
-            description: 'Mid-360 采集 → SLAM 引擎 → PCD 成果；实时预览与地图库共用同一个 PCD 查看器。',
-          ),
-          const _ArchBullet(
-            icon: Icons.inventory_2_outlined,
-            title: '保存录包 .zz',
-            description: '录包与点云成果一起保存在本机「文件」中，可导入、分享、重命名与删除。',
-          ),
-          const _ArchBullet(
-            icon: Icons.terrain_rounded,
-            title: 'PCD 库',
-            description: '在「地图」中浏览本地点云成果，查看点数、大小与修改时间，并可进入查看器。',
-          ),
-          const _ArchBullet(
-            icon: Icons.verified_user_outlined,
-            title: '注册码',
-            description: '离线校验并保存在本机，无需账号、登录或服务器。',
-            last: true,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 架构说明中的单条：图标 + 标题 + 说明（自动换行）。
-class _ArchBullet extends StatelessWidget {
-  const _ArchBullet({
-    required this.icon,
-    required this.title,
-    required this.description,
-    this.last = false,
-  });
-
-  final IconData icon;
-  final String title;
-  final String description;
-  final bool last;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(bottom: last ? 0 : 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: PtColors.accentSurface,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: const Color(0xFF21454A)),
-            ),
-            child: Icon(icon, size: 15, color: PtColors.accent),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  title,
-                  style: PtText.bodyStrong.copyWith(
-                    fontSize: 13.5,
-                    height: 1.3,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  description,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w400,
-                    height: 1.5,
-                    color: PtColors.muted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 标签 + 值信息行：标签固定宽度，值自动换行（长路径 / 时间不会溢出）。
+/// 标签 + 值信息行：标签固定宽度，值自动换行（长路径 / 时间不溢出）。
 class _InfoRow extends StatelessWidget {
   const _InfoRow({
     required this.label,
@@ -645,14 +422,14 @@ class _InfoRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
-            width: 76,
+            width: 72,
             child: Text(
               label,
               style: const TextStyle(
-                fontSize: 12.5,
+                fontSize: 13,
                 fontWeight: FontWeight.w500,
                 height: 1.45,
-                color: PtColors.muted,
+                color: CaptureColors.muted,
               ),
             ),
           ),
@@ -662,11 +439,19 @@ class _InfoRow extends StatelessWidget {
               key: valueKey,
               softWrap: true,
               style: mono
-                  ? PtText.mono.copyWith(fontSize: 12, height: 1.45)
-                  : PtText.body.copyWith(
-                      fontSize: 13,
+                  ? const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      height: 1.45,
+                      color: CaptureColors.textSoft,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    )
+                  : const TextStyle(
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       height: 1.45,
+                      color: CaptureColors.text,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                     ),
             ),
           ),
@@ -682,6 +467,6 @@ class _Hairline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(height: 1, color: PtColors.border);
+    return Container(height: 1, color: CaptureColors.border);
   }
 }

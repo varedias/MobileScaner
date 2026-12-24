@@ -5,12 +5,9 @@ import '../../task/mapping_task_controller.dart';
 import '../../theme.dart';
 import 'live_widgets.dart';
 
-/// Idle card of the live page: choose live mapping or save-archive, pick the
-/// SLAM engine (live only), then start the task.
-///
-/// It is intentionally the only content over the black viewer backdrop while
-/// idle — there is no PCAP import here (the map library / files pages handle
-/// saved PCAP / `.zz` / `.pcd` inputs).
+/// Idle left control card (Capture-style white card): status + 状态, mode
+/// segmented control (实时建图 / 保存录包), engine chip (live only), green
+/// 开始建图/开始录包, outlined 导入测试. No explanatory prose.
 class LiveStartCard extends StatelessWidget {
   const LiveStartCard({
     super.key,
@@ -18,176 +15,104 @@ class LiveStartCard extends StatelessWidget {
     required this.onModeSelected,
     required this.onStart,
     required this.onEngineTap,
-    this.compact = false,
+    required this.onImportTest,
+    required this.onStatusTap,
+    this.importing = false,
   });
 
   final MappingTaskController task;
   final ValueChanged<CaptureOutputMode> onModeSelected;
   final VoidCallback onStart;
   final VoidCallback onEngineTap;
-
-  /// Short (landscape) layout: slightly tighter paddings/gaps.
-  final bool compact;
+  final VoidCallback onImportTest;
+  final VoidCallback onStatusTap;
+  final bool importing;
 
   @override
   Widget build(BuildContext context) {
     final live = task.mode == CaptureOutputMode.liveMapping;
-    final title = live ? '实时采集建图' : '保存录包';
-    final description = live
-        ? '雷达数据直接进入 SLAM，配准点云实时显示在这里；结束后保存 '
-              'L_<采集开始时间>_H.pcd（地图库）。'
-        : '仅保存为 .zz 录包（classic PCAP），不启动 SLAM；结束后保存 '
-              'L_<采集开始时间>_H.zz（文件库）。';
-    final canStart = task.canStart && !task.bootstrapping;
+    final canStart = task.canStart && !task.bootstrapping && !importing;
 
     return Container(
       key: const ValueKey<String>('live-start-card'),
-      constraints: const BoxConstraints(maxWidth: 400),
-      decoration: liveGlassDecoration(radius: 22, strong: true),
-      padding: EdgeInsets.fromLTRB(
-        18,
-        compact ? 14 : 16,
-        18,
-        compact ? 14 : 16,
-      ),
+      decoration: liveCardDecoration(),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Row(
             children: <Widget>[
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF17343E),
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: const Color(0xFF234653)),
-                ),
-                child: Icon(
-                  live
-                      ? Icons.radar_rounded
-                      : Icons.fiber_manual_record_rounded,
-                  size: 20,
-                  color: PtColors.accent,
+              Flexible(
+                child: LiveStatusPill(
+                  label: task.statusLabel,
+                  tone: LiveTone.neutral,
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  key: const ValueKey<String>('live-start-title'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.w700,
-                    height: 1.2,
-                    letterSpacing: -0.2,
-                    color: PtColors.text,
-                  ),
-                ),
+              const Spacer(),
+              const SizedBox(width: 6),
+              LivePillButton(
+                key: const ValueKey<String>('live-status-button'),
+                label: '状态',
+                icon: Icons.article_outlined,
+                semanticLabel: '打开任务状态面板',
+                onTap: onStatusTap,
               ),
             ],
           ),
-          SizedBox(height: compact ? 10 : 12),
+          const SizedBox(height: 10),
           LiveModeSwitch(
             mode: task.mode,
-            enabled: !task.isActive,
+            enabled: !task.isActive && !importing,
             onSelected: onModeSelected,
           ),
-          SizedBox(height: compact ? 8 : 10),
-          Text(
-            description,
-            key: const ValueKey<String>('live-start-description'),
-            style: const TextStyle(
-              fontSize: 12.5,
-              height: 1.5,
-              fontWeight: FontWeight.w500,
-              color: PtColors.textSoft,
-            ),
-          ),
-          if (live) ...<Widget>[
-            SizedBox(height: compact ? 8 : 10),
+          const SizedBox(height: 10),
+          if (live)
             Row(
               children: <Widget>[
-                const Text(
-                  'SLAM 引擎',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                    color: PtColors.muted,
-                  ),
-                ),
-                const SizedBox(width: 8),
                 Expanded(
                   child: Align(
-                    alignment: Alignment.centerRight,
+                    alignment: Alignment.centerLeft,
                     heightFactor: 1.0,
                     child: EngineChipButton(
                       name: task.engineName,
                       matchLabel: task.matchLabel,
-                      enabled: !task.isActive,
+                      enabled: !task.isActive && !importing,
                       onTap: onEngineTap,
                     ),
                   ),
                 ),
               ],
-            ),
-          ] else ...<Widget>[
-            const SizedBox(height: 8),
+            )
+          else
             const Row(
               children: <Widget>[
-                Icon(Icons.block_rounded, size: 13, color: PtColors.faint),
-                SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    'SLAM 不启动 · 仅采集落盘为录包',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: PtColors.muted,
-                    ),
-                  ),
+                LiveModeBadge(
+                  label: '保存录包',
+                  icon: Icons.fiber_manual_record_rounded,
                 ),
               ],
             ),
-          ],
-          SizedBox(height: compact ? 8 : 10),
-          const Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Padding(
-                padding: EdgeInsets.only(top: 1.5),
-                child: Icon(
-                  Icons.info_outline_rounded,
-                  size: 13,
-                  color: PtColors.faint,
-                ),
-              ),
-              SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  '采集带缓冲，允许少量丢包；丢包 / 无效计数见「状态」面板。',
-                  key: ValueKey<String>('live-start-note'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.4,
-                    color: PtColors.faint,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: compact ? 10 : 12),
+          const SizedBox(height: 10),
           LiveActionButton(
             key: const ValueKey<String>('live-start'),
             label: live ? '开始建图' : '开始录包',
             icon: live
                 ? Icons.play_arrow_rounded
                 : Icons.fiber_manual_record_rounded,
-            height: compact ? 46 : 50,
+            height: 44,
             onPressed: canStart ? onStart : null,
+          ),
+          const SizedBox(height: 8),
+          LiveActionButton(
+            key: const ValueKey<String>('live-import-test'),
+            label: importing ? '导入中…' : '导入测试',
+            icon: Icons.file_open_outlined,
+            outline: true,
+            height: 38,
+            onPressed: (importing || task.isActive || !task.bootstrapped)
+                ? null
+                : onImportTest,
           ),
         ],
       ),
@@ -196,6 +121,8 @@ class LiveStartCard extends StatelessWidget {
 }
 
 /// Two-option segmented control: 实时建图 (default) / 保存录包.
+/// Capture-style: white bordered track, light-blue fill + bold blue text for
+/// the active option.
 class LiveModeSwitch extends StatelessWidget {
   const LiveModeSwitch({
     super.key,
@@ -211,11 +138,11 @@ class LiveModeSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Opacity(
-      opacity: enabled ? 1 : 0.55,
+      opacity: enabled ? 1 : 0.6,
       child: Container(
         decoration: BoxDecoration(
-          color: const Color(0xFF0A1620),
-          borderRadius: BorderRadius.circular(13),
+          color: const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: PtColors.border),
         ),
         padding: const EdgeInsets.all(3),
@@ -225,7 +152,6 @@ class LiveModeSwitch extends StatelessWidget {
               child: _ModeSegment(
                 buttonKey: const ValueKey<String>('live-mode-live'),
                 label: CaptureOutputMode.liveMapping.label,
-                icon: Icons.radar_rounded,
                 selected: mode == CaptureOutputMode.liveMapping,
                 enabled: enabled,
                 onTap: () => onSelected(CaptureOutputMode.liveMapping),
@@ -236,7 +162,6 @@ class LiveModeSwitch extends StatelessWidget {
               child: _ModeSegment(
                 buttonKey: const ValueKey<String>('live-mode-archive'),
                 label: CaptureOutputMode.saveArchive.label,
-                icon: Icons.fiber_manual_record_rounded,
                 selected: mode == CaptureOutputMode.saveArchive,
                 enabled: enabled,
                 onTap: () => onSelected(CaptureOutputMode.saveArchive),
@@ -253,7 +178,6 @@ class _ModeSegment extends StatelessWidget {
   const _ModeSegment({
     required this.buttonKey,
     required this.label,
-    required this.icon,
     required this.selected,
     required this.enabled,
     required this.onTap,
@@ -261,14 +185,13 @@ class _ModeSegment extends StatelessWidget {
 
   final Key buttonKey;
   final String label;
-  final IconData icon;
   final bool selected;
   final bool enabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final fg = selected ? PtColors.accent : PtColors.muted;
+    final fg = selected ? PtColors.accent : PtColors.textSoft;
     return Semantics(
       button: true,
       selected: selected,
@@ -276,11 +199,11 @@ class _ModeSegment extends StatelessWidget {
       label: label,
       child: ExcludeSemantics(
         child: Material(
-          color: selected ? const Color(0xFF16363B) : Colors.transparent,
+          color: selected ? PtColors.accentSurface : Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(8),
             side: BorderSide(
-              color: selected ? const Color(0xFF2F6B66) : Colors.transparent,
+              color: selected ? const Color(0xFFBBD9F5) : Colors.transparent,
             ),
           ),
           clipBehavior: Clip.antiAlias,
@@ -288,28 +211,21 @@ class _ModeSegment extends StatelessWidget {
             key: buttonKey,
             onTap: enabled ? onTap : null,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 38),
+              constraints: const BoxConstraints(minHeight: 32),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Icon(icon, size: 14, color: fg),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          height: 1.2,
-                          color: fg,
-                        ),
-                      ),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                child: Center(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      height: 1.2,
+                      color: fg,
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -320,8 +236,8 @@ class _ModeSegment extends StatelessWidget {
   }
 }
 
-/// Shown while the task controller bootstraps (loading) or after a bootstrap
-/// error (with a retry button).
+/// White card shown while the task controller bootstraps (loading) or after a
+/// bootstrap error (short message + 重试). No explanatory prose.
 class LiveBootstrapCard extends StatelessWidget {
   const LiveBootstrapCard({
     super.key,
@@ -339,9 +255,8 @@ class LiveBootstrapCard extends StatelessWidget {
     final busy = task.bootstrapping;
     return Container(
       key: const ValueKey<String>('live-bootstrap-card'),
-      constraints: const BoxConstraints(maxWidth: 380),
-      decoration: liveGlassDecoration(radius: 22, strong: true),
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+      decoration: liveCardDecoration(),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -349,32 +264,29 @@ class LiveBootstrapCard extends StatelessWidget {
           Row(
             children: <Widget>[
               Container(
-                width: 40,
-                height: 40,
+                width: 32,
+                height: 32,
                 decoration: BoxDecoration(
                   color: hasError
                       ? PtColors.warningSurface
-                      : const Color(0xFF17343E),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: hasError
-                        ? PtColors.warningBorder
-                        : const Color(0xFF234653),
-                  ),
+                      : PtColors.accentSurface,
+                  borderRadius: BorderRadius.circular(9),
                 ),
                 child: Icon(
                   hasError ? Icons.cloud_off_rounded : Icons.sensors_rounded,
-                  size: 21,
+                  size: 18,
                   color: hasError ? PtColors.warning : PtColors.accent,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  hasError ? '实时建图服务未就绪' : '正在启动实时建图服务…',
+                  hasError ? '建图服务未就绪' : '正在初始化…',
                   key: const ValueKey<String>('live-bootstrap-title'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 18,
+                    fontSize: 15,
                     fontWeight: FontWeight.w700,
                     height: 1.25,
                     color: PtColors.text,
@@ -386,44 +298,32 @@ class LiveBootstrapCard extends StatelessWidget {
           const SizedBox(height: 10),
           if (hasError) ...<Widget>[
             Text(
-              error,
+              error.trim(),
               key: const ValueKey<String>('live-bootstrap-error'),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 12.5,
-                height: 1.5,
-                fontWeight: FontWeight.w500,
-                color: PtColors.warningBright,
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              '请确认原生引擎已就绪；若刚安装应用，请检查存储 / 网络权限后重试。',
-              style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12,
                 height: 1.4,
-                color: PtColors.faint,
+                fontWeight: FontWeight.w500,
+                color: PtColors.danger,
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             LiveActionButton(
               key: const ValueKey<String>('live-bootstrap-retry'),
               label: '重试',
               icon: Icons.refresh_rounded,
+              height: 40,
               onPressed: busy ? null : onRetry,
             ),
           ] else ...<Widget>[
-            const SizedBox(height: 2),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: const LinearProgressIndicator(
+            const ClipRRect(
+              borderRadius: BorderRadius.all(Radius.circular(2)),
+              child: LinearProgressIndicator(
                 minHeight: 3,
                 semanticsLabel: '正在初始化',
               ),
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              '正在读取引擎列表与输出目录…',
-              style: TextStyle(fontSize: 12, color: PtColors.muted),
             ),
           ],
         ],

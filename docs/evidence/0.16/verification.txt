@@ -1,0 +1,121 @@
+MobileScaner 0.16.0+25 — Capture-style landscape UI + import-test replay
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader.
+Reference: Capture release APK (com.livox.mid360_capture) installed on the same emulator and
+screenshotted for the redesign → docs/evidence/0.16/capture-reference/*.png.
+
+== Final APK ==
+releases/mobilescaner-0.16.0-debug.apk
+size 152,043,041 B · SHA-256 283A7C024E17ADDE7D4EC83134243D66D26EA2DE9D3DAB5DE0562DF860A32110
+package com.pointtrail.flutter · versionCode 25 · versionName 0.16.0 · label MobileScaner
+native-code arm64-v8a + x86_64
+Final checks: `dart format` 70 files 0 changed · `flutter analyze` No issues found ·
+`flutter test` 200 tests passed (acq 20 / live 21 / files+license 89 / engine 8 / task 18 / viewer 44).
+(full log build/test-full-0.16.log; live 21 re-run after the last status-text tweak: green; full analyze clean.)
+
+== What changed (user feedback round) ==
+1. Capture-style light UI: white cards, #005B8F primary, #00A3A3 secondary, #DCEBFB active tab,
+   green primary start button (#16A34A), amber stop, light grey-blue page; Capture top tab bar
+   (建图/文件/地图/设置) replacing the dark bottom nav.
+2. Landscape-only: main.dart locks landscapeLeft/Right; all pages/tests designed at 2400×1080
+   (914×411 logical) + 800×360 (1.3×) — no portrait.
+3. Removed explanatory/description text: start card notes, capture buffer notes, naming hints,
+   settings architecture paragraphs, activation security prose, result footnotes, viewer setting
+   blurbs, file-manager subtitles, empty-state long descriptions — only labels/values/buttons and
+   short errors/toasts remain.
+4. New import-test replay (测试阶段):
+   - Live idle/terminal: `导入测试` (key live-import-test) → system file picker → .zz/.pcap copied
+     into the library (FileManagerService import, conflict rename) → replay starts.
+   - File manager: `.zz` / `.pcap` 3-dot menu and archive sheet now include `回放测试`
+     (callback `onReplayFile` from AppShell; refuses while a task is active).
+   - Backend: Java `LoopbackPcapReplay` + restored `PcapReader` reads classic PCAP, sends raw
+     Mid-360 payloads to 127.0.0.1:56301/56401 at 0.5× capture timing; the normal Dart capture
+     receiver → SLAM → shared viewer → PCD path is used unchanged; auto-stops at end of recording
+     and saves the full PCD. Works for Capture-style PCAPs (src 56300/56400) and app-archive `.zz`
+     (dst 56301/56401). HUD shows `回放测试 · <file>` + `sent / total 包` + progress bar; status
+     pill `回放建图中`; status panel adds `模式=回放测试` + `回放文件`; retry/再次建图 replays the
+     same file (`task.retryReplay()/lastReplayPath`).
+   - Replay API: MappingBridge.startReplay/cancelReplay, MappingStatus.replay (ReplayStatus),
+     MappingTaskController.startReplay/retryReplay/importAndStartReplay/isReplay/replayFileName/
+     replayStatus; 0.5× default (`replaySpeed`).
+5. PCD post viewer rebuilt to Capture's reference layout: white header (back, filename, 适配/显示/
+   分享 icons), white 数据概览 card (`原始: N · 显示: M`, expand for 渲染/大小/格式/旋转中心/颜色),
+   black canvas, compact white legend, floating 适配/显示 pills; same shared PointCloudViewer +
+   ViewerSettingsPanel (all features kept: density 2.5–20万, colour modes, background, axes,
+   selection, pivot reset, restore defaults).
+6. Files/Maps/Settings/Activation restyled & simplified (see screenshots 07–10); all services/
+   flows kept (import/share/rename/delete/open, license activation/deactivation, POINTS/size/time).
+
+== Emulator validation on the final APK (2400×1080 landscape) ==
+Home (01): Capture top tabs; left white control card (待机/状态, 实时建图|保存录包, FAST-LIO2·有效匹配,
+green 开始建图, outlined 导入测试); right black PointCloudViewer canvas; no prose.
+Replay via picker (02, 03, 04): live → 导入测试 → DocumentsUI (Downloads, external picker opens
+  portrait on this emulator; returns to landscape) → picked mid360_sample.pcap / mid360_archive.zz
+  → copied into library → replay started.
+  - Final build, imported `mid360_archive.zz` (app archive 51,666 sensor records): replay sent
+    51,666 / 51,666 at 0.5×; task L_20261224_075105_H; auto-stopped at end (cancelReplay →
+    stopMapping → saved=true); result compact card: 284,915 points · 748 matches · 46.7 ms ·
+    用时 00:47; telemetry pointReceived 46,856 (99.5% of 47,096) + IMU 4,560 (99.8%), tracked=true,
+    invalid=0; PCD 4,558,799 B = 284,915×16+159, POINTS 284915, SHA-256
+    779f2ee23e773c40852ce5184464ec8c3fdaddb38fb988daee18e26721744382.
+  - Second final-build replay (`mid360_archive (2).zz`): sent 51,666/51,666; PCD
+    L_20261224_075558_H.pcd 4,535,983 B; pointReceived 46,906 (99.6%), IMU 4,551, tracked=true,
+    invalid=0, inputDropped=1, processed=227, totalPoints 283,489, matches 756, 72.8 ms.
+  - Earlier final-round build via picker `mid360_sample.pcap` (Capture-style PCAP, src 56300/56400):
+    replay sent 52,178/52,178; auto-stop saved L_20261224_074628_H.pcd 4,602,975 B; pointReceived
+    47,072 (98.9% of 47,608) + IMU 4,570 (100%), tracked=true; SHA-256 8627764c…32d23f5.
+  - Replay from library file menu (`回放测试` on L_20261224_070414_H.zz) on build 0.16a: 51,666/51,666
+    sent; auto-saved L_20261224_074421_H.pcd 4,260,655 B, 266,281 pts, 719 matches, 127.6 ms,
+    tracked=true (screenshot history v016-09 in build/; final card shown in 03).
+  - Status overlay during replay (04): 回放建图中 / 模式 回放测试 / 回放文件 mid360_archive (2).zz /
+    进行中 task; light Capture-style right-docked panel; all rows functional, no prose.
+Viewer (05): Capture-like header/overview/canvas; 原始 289,478 · 显示 24,124 (default 2.5万 budget);
+  legend 0.82–42.46 m; floating 适配/显示; back returns to 地图.
+Viewer display overlay (06): light right panel, 点大小 1.2 px, 距离着色/高度着色/单色, 背景 纯黑/深蓝,
+  坐标轴, 显示点数…, all settings retained; no blurbs.
+Files (07): header 文件 + 导入/刷新 icons, filters 全部/录包/点云, white rounded cards with
+  POINTS/size/time and 3-dot menus (分享/回放测试/重命名/删除); 回放测试 visible for .zz/.pcap
+  (12) and absent for .pcd.
+Maps (08): header 地图 + summary `2 个成果 · 8.49 MB`; Capture-like cards; open → post viewer.
+Settings (09): two white cards 注册码 (已激活, 2468…9D58, 激活时间, 永久有效, 注销注册码) and 关于
+  (MobileScaner · PointTrail, 0.16.0（Build 25）, storage dir); no architecture prose.
+Activation (10): deactivated on device → light blue-grey Capture-style screen: blue key, 请输入注册码,
+  XXX-XXX-XXX-XXX hint, big white input, 粘贴/清空, blue 激活并进入 (SnackBar `已注销注册码，请重新激活`
+  during transition); typed 246813579D58 → formatted 246-813-579-D58 → reactivated and returned to
+  the shell with library intact.
+Import picker (11): Android DocumentsUI shown in portrait (system app, ignores app orientation);
+  after selection the app returns to landscape and starts replay — external picker limitation only.
+Memory / stability: no OOM/ANR/app crash on final build during picker, replay, viewer, deactivate/
+  reactivate; screenshots 01–10 all 2400×1080.
+Not re-run on final build: live sensor capture at full rate (0.5× live was validated in 0.15; replay
+  uses the same receiver→SLAM→viewer→PCD path and was validated here); share/rename/delete manual
+  device clicks (widget tests cover; share was manually validated in 0.15; file picker now manually
+  validated); real phone/real radar (still pending).
+
+== Test suites (final: 200) ==
+- test/live_mapping_page_test.dart (21): new landscape/Capture light UI, no-prose assertions,
+  compact result card (direct taps at 914×411 & 1280×720), import-test picker injection + replay
+  end-to-end (import → capturing → progress → auto-finish → 建图完成 → 再次建图 replays → manual
+  stop cancels), archive mode, engine chooser, status/display overlays, failures/retries,
+  1.3× at 800×360 & 1280×720.
+- test/files (58) + test/license (31) = 89: file manager including new 回放测试 callback (hidden
+  without callback / only .zz/.pcap / correct path / menu+sheet close / error toast), PCD viewer
+  Capture layout + all features, PCD library, activation, settings, services; 800×360 + 1.3×.
+- test/task/mapping_task_controller_test.dart (18): includes 5 new replay tests (start through live
+  pipeline + auto-save PCD; error + retryReplay; reject missing/non-recording; importAndStartReplay
+  copies .zz/.pcap + skips others; unsupported-only pick).
+- test/engine/mapping_bridge_test.dart (8): startReplay args/speed, cancelReplay, replay status
+  parsing & defaults.
+- test/acquisition (20) + viewer suites (44) unchanged.
+- flutter analyze: No issues found (whole project); dart format: 70 files, 0 changed.
+
+== Files touched this round ==
+lib: theme.dart, main.dart, app/app.dart, app/app_shell.dart, ui/live/* (8), ui/viewer_settings_page.dart,
+  ui/widgets/* (5), ui/files/* (7 incl. capture_style.dart), ui/library/* (2), ui/license/* (2);
+  task/mapping_task_controller.dart, engine/engine_models.dart, engine/mapping_bridge.dart.
+android: MappingBridge.java (startReplay/cancelReplay/replay status), new LoopbackPcapReplay.java,
+  restored PcapReader.java.
+tests: live_mapping_page_test.dart, files/*, license/*, task/..., engine/..., support/fake_mapping_bridge.dart.
+version: pubspec 0.16.0+25, android build.gradle.kts 25 / 0.16.0.
+docs: README.md, docs/FUSION_ARCHITECTURE.md, docs/evidence/0.16/ (this file, README, screenshots,
+  capture-reference/, final PCD). Git: local commit only — NOT pushed.

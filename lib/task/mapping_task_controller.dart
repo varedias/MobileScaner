@@ -8,6 +8,7 @@ import '../acquisition/capture_acquisition.dart';
 import '../core/task_naming.dart';
 import '../engine/engine_models.dart';
 import '../engine/mapping_bridge.dart';
+import '../files/file_manager_service.dart';
 import '../viewer/pcd_file_parser.dart';
 import '../viewer/point_cloud_viewer.dart';
 import 'task_phase.dart';
@@ -36,6 +37,7 @@ class MappingTaskController extends ChangeNotifier {
     this.tickInterval = const Duration(milliseconds: 1000),
     this.settleDelay = const Duration(milliseconds: 250),
     this.speedWindow = const Duration(seconds: 4),
+    this.replaySpeed = 0.5,
   }) : _bridge = bridge,
        _acquisition = acquisition,
        _now = now ?? DateTime.now,
@@ -55,6 +57,10 @@ class MappingTaskController extends ChangeNotifier {
   /// the UDP receiver has been stopped and before the native pipeline is stopped.
   final Duration settleDelay;
   final Duration speedWindow;
+
+  /// Playback speed for the import-test replay (0.5× = half real-time; keeps
+  /// the emulated / slower test devices comfortably inside SLAM's budget).
+  final double replaySpeed;
 
   final PointCloudViewerController _viewer;
   final bool _ownsViewer;
@@ -82,8 +88,16 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.15.0';
-  int _build = 24;
+  String _version = '0.16.0';
+  int _build = 25;
+
+  // --- import-test replay state -------------------------------------------------------------
+  String? _lastReplayPath;
+  String? _pendingReplayPath;
+  String? _replayPath;
+  String? _replayFileName;
+  bool _isReplay = false;
+  ReplayStatus _replayStatus = ReplayStatus.idle;
 
   bool get bootstrapped => _bootstrapped;
   bool get bootstrapping => _bootstrapping;
@@ -142,9 +156,10 @@ class MappingTaskController extends ChangeNotifier {
       _bootstrapped && !isActive && !_bootstrapping && !_bootstrapping;
   bool get canStop => _phase == TaskPhase.capturing;
 
-  /// Short label for the status pill: "实时建图中" / "录包中" / phase label.
+  /// Short label for the status pill: "实时建图中" / "回放建图中" / "录包中".
   String get statusLabel {
     if (_phase == TaskPhase.capturing || _phase == TaskPhase.stopping) {
+      if (_isReplay) return '回放建图中';
       return _mode == CaptureOutputMode.liveMapping ? '实时建图中' : '录包中';
     }
     if (_phase == TaskPhase.completed) {
@@ -152,6 +167,22 @@ class MappingTaskController extends ChangeNotifier {
     }
     return _phase.label;
   }
+
+  /// True while the current/last task was fed by an imported PCAP replay.
+  bool get isReplay => _isReplay;
+
+  /// File name of the recording being replayed (null for live/archive tasks).
+  String? get replayFileName => _replayFileName;
+
+  /// Path of the recording being replayed (null for live/archive tasks).
+  String? get replayPath => _replayPath;
+
+  /// Last replay path used in this app session (kept for "retry" after a
+  /// failed replay, even after [clearResult]).
+  String? get lastReplayPath => _lastReplayPath;
+
+  /// Latest replay progress / finish state polled from the bridge.
+  ReplayStatus get replayStatus => _replayStatus;
 
   DateTime? get startedAt => _startedAt;
   DateTime? get endedAt => _endedAt;
@@ -193,6 +224,7 @@ class MappingTaskController extends ChangeNotifier {
   /// as soon as the native runtime accepts real packets.
   bool get waitingForRadar =>
       _phase == TaskPhase.capturing &&
+      !_isReplay &&
       _mode == CaptureOutputMode.liveMapping &&
       _telemetry.pointAccepted == 0 &&
       _telemetry.totalPoints == 0;
@@ -294,8 +326,24 @@ class MappingTaskController extends ChangeNotifier {
   }
 
   /// Starts a task with the current [mode]. Live mapping is the default.
+  ///
+  /// When a replay was queued with [startReplay] the task runs in live-mapping
+  /// mode (same SLAM / viewer / PCD save path) but consumes the imported PCAP
+  /// instead of a real sensor.
   Future<void> startTask() async {
     if (!_bootstrapped || isActive || _bootstrapping) return;
+    final replayPath = _pendingReplayPath;
+    _pendingReplayPath = null;
+    final replay = replayPath != null;
+    _isReplay = replay;
+    _replayPath = replayPath;
+    _replayFileName = replay ? _fileName(replayPath) : null;
+    _replayStatus = ReplayStatus.idle;
+    if (replay) {
+      _mode = CaptureOutputMode.liveMapping;
+    } else {
+      _lastReplayPath = null;
+    }
     final startedAt = _now();
     final base = taskBaseName(startedAt);
     _mode = _mode; // keep current selection
@@ -349,6 +397,11 @@ class MappingTaskController extends ChangeNotifier {
             forwardImuPort: _bootstrap!.defaultImuPort,
           ),
         );
+        if (replayPath != null) {
+          // The radar receiver is listening and SLAM is active: feed the
+          // imported recording back through the device's radar loopback.
+          await _bridge.startReplay(path: replayPath, speed: replaySpeed);
+        }
       } else {
         _archivePath = _join(dir, archiveFileName(startedAt));
         _subscribeAcquisition();
@@ -362,7 +415,11 @@ class MappingTaskController extends ChangeNotifier {
       _phase = TaskPhase.capturing;
       _startTimers();
       notifyListeners();
-      _emit(_mode == CaptureOutputMode.liveMapping ? '开始实时建图' : '开始保存录包');
+      _emit(
+        replay
+            ? '开始回放测试'
+            : (_mode == CaptureOutputMode.liveMapping ? '开始实时建图' : '开始保存录包'),
+      );
       final pending = _pendingAcquisitionError;
       _pendingAcquisitionError = null;
       if (pending != null) {
@@ -380,12 +437,84 @@ class MappingTaskController extends ChangeNotifier {
         } catch (_) {}
         _bridgeCleanupNeeded = false;
       }
+      _isReplay = false;
+      _replayPath = null;
+      _replayFileName = null;
+      _replayStatus = ReplayStatus.idle;
       _phase = TaskPhase.failed;
       _error = '启动失败：${_describe(error)}';
       _endedAt = _now();
       notifyListeners();
       _emit(_error!);
     }
+  }
+
+  /// Starts a live-mapping task fed by an imported classic PCAP recording.
+  ///
+  /// The recording is replayed into the radar loopback at [replaySpeed]; the
+  /// task then runs exactly like a live one (real-time viewer, stop & save PCD,
+  /// auto-stop at end of recording). Returns false when it cannot start.
+  Future<bool> startReplay(String pcapPath) async {
+    if (!_bootstrapped || isActive || _bootstrapping) return false;
+    final path = pcapPath.trim();
+    final lower = path.toLowerCase();
+    if (path.isEmpty || !(lower.endsWith('.zz') || lower.endsWith('.pcap'))) {
+      _emit('仅支持 .zz / .pcap 回放测试文件');
+      return false;
+    }
+    try {
+      if (!await File(path).exists()) {
+        _emit('回放文件不存在');
+        return false;
+      }
+    } catch (_) {
+      _emit('无法读取回放文件');
+      return false;
+    }
+    _lastReplayPath = path;
+    _pendingReplayPath = path;
+    await startTask();
+    return true;
+  }
+
+  /// Retries the last replay (used by the failure result's retry button).
+  Future<void> retryReplay() async {
+    final path = _lastReplayPath;
+    if (path == null || isActive) return;
+    await startReplay(path);
+  }
+
+  /// Copies the picked `.zz` / `.pcap` file(s) into the file library and starts
+  /// replaying the first imported one. Non-recording picks are skipped.
+  Future<FileImportResult> importAndStartReplay(
+    List<String> sourcePaths,
+  ) async {
+    final dir = _outputDirectory;
+    bool isRecording(String p) {
+      final lower = p.trim().toLowerCase();
+      return lower.endsWith('.zz') || lower.endsWith('.pcap');
+    }
+
+    final candidates = sourcePaths.where(isRecording).toList(growable: false);
+    final nonRecording = sourcePaths.length - candidates.length;
+    if (dir == null || candidates.isEmpty) {
+      return FileImportResult(
+        importedCount: 0,
+        skippedCount: sourcePaths.isEmpty ? 0 : sourcePaths.length,
+        failedPaths: const <String>[],
+      );
+    }
+    final result = await FileManagerService(dir).importFiles(candidates);
+    if (result.importedNames.isNotEmpty) {
+      await startReplay(_join(dir, result.importedNames.first));
+    }
+    if (nonRecording == 0) return result;
+    return FileImportResult(
+      importedCount: result.importedCount,
+      skippedCount: result.skippedCount + nonRecording,
+      failedPaths: result.failedPaths,
+      importedNames: result.importedNames,
+    );
   }
 
   /// Normal stop: flush capture, stop SLAM, save the final file, refresh viewer.
@@ -401,6 +530,12 @@ class MappingTaskController extends ChangeNotifier {
     notifyListeners();
 
     String? error = failure;
+    if (_isReplay) {
+      // Stop feeding the loopback before draining the capture receiver.
+      try {
+        await _bridge.cancelReplay();
+      } catch (_) {}
+    }
     try {
       final finalStats = await _acquisition.stop();
       _stats = finalStats;
@@ -423,7 +558,9 @@ class MappingTaskController extends ChangeNotifier {
             await _viewer.loadSnapshot(saved);
           } catch (_) {}
         } else {
-          error ??= '建图结束，但未生成 PCD（可能未收到有效的雷达数据）';
+          error ??= _isReplay
+              ? '回放结束，但未生成 PCD（可能没有有效点云）'
+              : '建图结束，但未生成 PCD（可能未收到有效的雷达数据）';
         }
       } catch (e) {
         error ??= '停止算法失败：${_describe(e)}';
@@ -491,6 +628,10 @@ class MappingTaskController extends ChangeNotifier {
     _outputPath = null;
     _pcdPath = null;
     _archivePath = null;
+    _isReplay = false;
+    _replayPath = null;
+    _replayFileName = null;
+    _replayStatus = ReplayStatus.idle;
     notifyListeners();
   }
 
@@ -570,7 +711,21 @@ class MappingTaskController extends ChangeNotifier {
       final status = await _bridge.status();
       if (!_disposed && _phase == TaskPhase.capturing) {
         _telemetry = status.telemetry;
-        notifyListeners();
+        if (_isReplay) {
+          _replayStatus = status.replay;
+          notifyListeners();
+          if (status.replay.hasError) {
+            unawaited(finishActiveTask(failure: '回放失败：${status.replay.error}'));
+            return;
+          }
+          if (status.replay.finished) {
+            // End of recording → normal stop/save flow (saves the final PCD).
+            unawaited(finishActiveTask());
+            return;
+          }
+        } else {
+          notifyListeners();
+        }
       }
     } catch (_) {
       // Poll failures are transient; the next tick retries. The task only fails
@@ -655,6 +810,9 @@ class MappingTaskController extends ChangeNotifier {
     _unsubscribeAcquisition();
     if (_bridgeCleanupNeeded) {
       _bridgeCleanupNeeded = false;
+      if (_isReplay) {
+        unawaited(_bridge.cancelReplay().then<void>((_) {}, onError: (_) {}));
+      }
       unawaited(
         _bridge.stopMapping(pcdPath: null).then<void>((_) {}, onError: (_) {}),
       );

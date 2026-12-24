@@ -49,8 +49,9 @@ class TaskStatusPanel extends StatelessWidget {
               Flexible(
                 child: LiveStatusPill(
                   label: task.statusLabel,
-                  active: task.isActive,
-                  warn: failed,
+                  tone: failed
+                      ? LiveTone.warn
+                      : (task.isActive ? LiveTone.active : LiveTone.success),
                 ),
               ),
               const Spacer(),
@@ -87,9 +88,15 @@ class TaskStatusPanel extends StatelessWidget {
             ),
             LiveInfoRow(
               label: '模式',
-              value: task.mode.label,
+              value: task.isReplay ? '回放测试' : task.mode.label,
               valueKey: const ValueKey<String>('live-status-mode'),
             ),
+            if (task.isReplay)
+              LiveInfoRow(
+                label: '回放文件',
+                value: task.replayFileName ?? '—',
+                valueKey: const ValueKey<String>('live-status-replay-file'),
+              ),
             LiveInfoRow(
               label: '任务名',
               value: task.baseName ?? '—',
@@ -262,11 +269,6 @@ class TaskStatusPanel extends StatelessWidget {
               label: '输出目录',
               value: task.outputDirectory ?? '—',
               valueKey: const ValueKey<String>('live-status-output-dir'),
-            ),
-            const SizedBox(height: 6),
-            const PanelNote(
-              text: '允许少量丢包；丢包 / 无效计数见上。',
-              icon: Icons.info_outline_rounded,
             ),
           ],
         ),

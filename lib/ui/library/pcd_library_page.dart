@@ -6,23 +6,21 @@ import '../../core/formatters.dart';
 import '../../files/file_manager_service.dart';
 import '../../files/recorded_file.dart';
 import '../../task/mapping_task_controller.dart';
-import '../../theme.dart';
+import '../files/capture_style.dart';
 import '../files/file_dialogs.dart';
 import '../files/file_state_views.dart';
 import '../files/page_header.dart';
 import '../files/recorded_file_card.dart';
-import '../widgets/pt_buttons.dart';
 import 'pcd_viewer_page.dart';
 
-/// 「地图」Tab：本地点云成果（`.pcd`）库。
+/// 「地图」Tab：本地点云成果（`.pcd`）库（Capture 浅色列表风格）。
 ///
-/// 数据来源：`task.outputDirectory` 下的 PCD 文件，通过 [FileManagerService]
-/// 读取；监听 [MappingTaskController.filesRevision] —— 建图任务写出新成果时
-/// 自动刷新，其它状态 tick 不会触发重复扫描。页面每次出现 / 下拉 / 点击刷新
-/// 也会重新读取，并根据 PCD 文件头展示 `POINTS` 数量。
-///
-/// 卡片操作：点击进入 [PcdViewerPage]；「更多」菜单支持分享、重命名、删除
-/// （删除有二次确认）。所有操作只涉及本机文件，不包含上传 / 登录 / 服务器。
+/// 结构（无说明文案，仅标签 / 数值 / 按钮）：
+///  * 白色页头：`地图` + 紧凑摘要（`N 个成果 · 共 X`）+ 刷新；
+///  * 白色圆角卡片：点阵图标、文件名、`POINTS n` · 大小 · 修改时间、3 点菜单
+///    （分享 / 重命名 / 删除，删除二次确认）；点卡片进入 [PcdViewerPage]；
+///  * 空状态：`暂无 PCD 文件`；加载中转圈；失败时 `加载失败` + 重试；
+///  * 监听 [MappingTaskController.filesRevision] 自动刷新（普通 tick 不重扫）。
 class PcdLibraryPage extends StatefulWidget {
   const PcdLibraryPage({super.key, required this.task});
 
@@ -39,7 +37,6 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
   bool _refreshing = false;
   String? _error;
 
-  /// 最近一次扫描时任务的输出目录与文件版本号（用于避免无关重建触发刷新）。
   String? _directory;
   int _revision = 0;
   int _loadSeq = 0;
@@ -86,7 +83,7 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
   // 数据
   // ---------------------------------------------------------------------------
 
-  /// 重新扫描地图库（首屏 / 刷新按钮 / 下拉 / 版本变化 / 查看器返回）。
+  /// 重新扫描地图库（首屏 / 刷新 / 下拉 / 版本变化 / 查看器返回）。
   Future<void> _reload() async {
     final seq = ++_loadSeq;
     final directory = widget.task.outputDirectory;
@@ -130,7 +127,7 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
       setState(() {
         _loading = false;
         _refreshing = false;
-        _error = '读取地图库失败：${describeFileError(error)}';
+        _error = describeFileError(error);
       });
     }
   }
@@ -148,7 +145,6 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
         builder: (_) => PcdViewerPage(filePath: file.path, fileName: file.name),
       ),
     );
-    // 返回后刷新一次（文件可能在别处被改动；当前查看器本身不删除文件）。
     if (mounted) await _reload();
   }
 
@@ -156,6 +152,8 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
     switch (action) {
       case RecordedFileAction.share:
         await _share(file);
+      case RecordedFileAction.replay:
+        break;
       case RecordedFileAction.rename:
         await _rename(file);
       case RecordedFileAction.delete:
@@ -166,8 +164,8 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
   Future<void> _share(RecordedFile file) async {
     try {
       await shareRecordedFile(file);
-    } catch (error) {
-      if (mounted) _snack('分享失败：${describeFileError(error)}');
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '分享失败');
     }
   }
 
@@ -177,10 +175,10 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
     final renamed = await _service.renameFile(file, newBase);
     if (!mounted) return;
     if (renamed == null) {
-      _snack('重命名失败：名称已存在或文件不可用');
+      showCaptureSnack(context, '重命名失败：名称已存在或文件不可用');
       return;
     }
-    _snack('已重命名为 ${renamed.name}');
+    showCaptureSnack(context, '已重命名为 ${renamed.name}');
     await _reload();
   }
 
@@ -190,24 +188,11 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
     final deleted = await _service.deleteFile(file);
     if (!mounted) return;
     if (!deleted) {
-      _snack('删除失败：文件可能已被移动或删除');
+      showCaptureSnack(context, '删除失败');
       return;
     }
-    _snack('已删除 ${file.name}');
+    showCaptureSnack(context, '已删除 ${file.name}');
     await _reload();
-  }
-
-  void _snack(String text) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
-        duration: const Duration(seconds: 3),
-      ),
-    );
   }
 
   // ---------------------------------------------------------------------------
@@ -223,59 +208,28 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
     final showSummary = !_loading && _error == null;
     return ColoredBox(
       key: const ValueKey<String>('pcd-library-page'),
-      color: PtColors.bg,
+      color: CaptureColors.surface,
       child: SafeArea(
         bottom: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             PageHeader(
-              title: '地图库',
-              subtitle: 'PCD 成果 · 本地点云地图',
-              trailing: PtIconButton(
-                key: const ValueKey<String>('pcd-refresh'),
-                icon: Icons.refresh_rounded,
-                tooltip: '刷新地图库',
-                onPressed: _refreshing ? null : () => unawaited(_reload()),
-                background: PtColors.surfaceRaised,
-                borderColor: PtColors.border,
-              ),
-            ),
-            if (showSummary)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-                child: Row(
-                  children: <Widget>[
-                    const Icon(
-                      Icons.layers_outlined,
-                      size: 14,
-                      color: PtColors.accent,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '${_entries.length} 个成果 · 共 ${formatBytes(totalBytes)}',
-                        key: const ValueKey<String>('pcd-library-summary'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PtText.muted.copyWith(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: PtColors.textSoft,
-                        ),
-                      ),
-                    ),
-                    if (_refreshing) ...<Widget>[
-                      const SizedBox(width: 8),
-                      const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 1.8),
-                      ),
-                    ],
-                  ],
+              title: '地图',
+              summary: showSummary
+                  ? '${_entries.length} 个成果 · 共 ${formatBytes(totalBytes)}'
+                  : null,
+              summaryKey: const ValueKey<String>('pcd-library-summary'),
+              actions: <Widget>[
+                CaptureIconButton(
+                  key: const ValueKey<String>('pcd-refresh'),
+                  icon: Icons.refresh_rounded,
+                  tooltip: '刷新地图',
+                  onPressed: _refreshing ? null : () => unawaited(_reload()),
+                  busy: _refreshing,
                 ),
-              ),
+              ],
+            ),
             Expanded(child: _buildBody()),
           ],
         ),
@@ -285,7 +239,7 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
 
   Widget _buildBody() {
     if (_loading) {
-      return const LibraryLoadingView(message: '正在读取地图库…');
+      return const LibraryLoadingView();
     }
     if (_error != null && _entries.isEmpty) {
       return LibraryErrorView(
@@ -296,27 +250,23 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
       );
     }
     if (_entries.isEmpty) {
-      return LibraryEmptyView(
-        key: const ValueKey<String>('pcd-empty'),
-        icon: Icons.terrain_rounded,
-        title: '还没有 PCD 建图成果',
-        hint: '到「建图」开始实时建图，完成后 PCD 成果会出现在这里。\n也可以到「文件」页从设备导入 .pcd 文件。',
-        actionLabel: '刷新',
-        actionIcon: Icons.refresh_rounded,
-        actionKey: const ValueKey<String>('pcd-empty-refresh'),
-        onAction: () => unawaited(_reload()),
+      return const LibraryEmptyView(
+        key: ValueKey<String>('pcd-empty'),
+        icon: CaptureDotsIcon(size: 40, color: CaptureColors.faint),
+        title: '暂无 PCD 文件',
+        hint: '建图完成后将显示在这里',
       );
     }
     final list = RefreshIndicator(
       onRefresh: _reload,
-      color: PtColors.accent,
-      backgroundColor: PtColors.surfaceRaised,
+      color: CaptureColors.primary,
+      backgroundColor: CaptureColors.surface,
       child: ListView.separated(
         key: const ValueKey<String>('pcd-library-list'),
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
         itemCount: _entries.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           final entry = _entries[index];
           final file = entry.file;

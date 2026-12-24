@@ -91,7 +91,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.15.0');
+      expect(task.version, '0.16.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -421,4 +421,165 @@ void main() {
       expect(viewer.hasData, isFalse);
     },
   );
+
+  group('import-test replay', () {
+    late String pcapPath;
+
+    setUp(() {
+      pcapPath = '${temp.path}/imported_test.zz';
+      File(pcapPath).writeAsBytesSync(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
+    });
+
+    test(
+      'startReplay feeds the recording through the live pipeline and auto-saves PCD at the end',
+      () async {
+        buildTask();
+        await task.bootstrap();
+
+        final ok = await task.startReplay(pcapPath);
+        expect(ok, isTrue);
+        expect(task.isReplay, isTrue);
+        expect(task.replayFileName, 'imported_test.zz');
+        expect(task.replayPath, pcapPath);
+        expect(
+          task.mode,
+          CaptureOutputMode.liveMapping,
+          reason: 'replay always runs the live-mapping pipeline',
+        );
+        expect(acquisition.configs.last.mode, CaptureOutputMode.liveMapping);
+        expect(bridge.startReplayCount, 1);
+        expect(bridge.lastReplayPath, pcapPath);
+        expect(bridge.lastReplaySpeed, 0.5);
+        expect(task.phase, TaskPhase.capturing);
+        expect(task.statusLabel, '回放建图中');
+        expect(
+          task.waitingForRadar,
+          isFalse,
+          reason: 'replay uses its own progress indicator, not the radar hint',
+        );
+
+        // End of recording → controller stops by itself, cancels the feeder and
+        // saves the final PCD through the normal stopMapping path.
+        bridge.replayStatus = const ReplayStatus(
+          running: false,
+          finished: true,
+          sent: 100,
+          total: 100,
+          pointSent: 90,
+          imuSent: 10,
+        );
+        await _waitFor(
+          () => task.phase == TaskPhase.completed,
+          reason: 'replay auto-finish',
+        );
+        expect(task.error, isNull);
+        expect(task.outputPath, endsWith('L_20261224_140831_H.pcd'));
+        expect(bridge.stopCount, 1);
+        expect(bridge.cancelReplayCount, greaterThanOrEqualTo(1));
+        expect(task.isReplay, isTrue);
+        expect(task.statusLabel, '建图完成');
+        expect(task.debugMessages, contains('开始回放测试'));
+
+        task.clearResult();
+        expect(task.phase, TaskPhase.idle);
+        expect(task.isReplay, isFalse);
+        expect(task.replayFileName, isNull);
+        expect(
+          task.lastReplayPath,
+          pcapPath,
+          reason: 'last replay path survives for a retry',
+        );
+      },
+    );
+
+    test(
+      'replay error fails the task and retryReplay starts the same recording again',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        await task.startReplay(pcapPath);
+
+        bridge.replayStatus = const ReplayStatus(
+          error: 'PCAP 中没有 Mid-360 点云/IMU UDP 数据',
+        );
+        await _waitFor(
+          () => task.phase == TaskPhase.failed,
+          reason: 'replay error fails task',
+        );
+        expect(task.error, '回放失败：PCAP 中没有 Mid-360 点云/IMU UDP 数据');
+        expect(bridge.stopCount, 1);
+        expect(bridge.cancelReplayCount, greaterThanOrEqualTo(1));
+
+        await task.retryReplay();
+        await _waitFor(
+          () => task.phase == TaskPhase.capturing,
+          reason: 'retryReplay starts again',
+        );
+        expect(bridge.startReplayCount, 2);
+        expect(bridge.lastReplayPath, pcapPath);
+        expect(task.isReplay, isTrue);
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+      },
+    );
+
+    test(
+      'startReplay rejects missing and non-recording files without starting a task',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        expect(await task.startReplay('${temp.path}/missing.zz'), isFalse);
+        expect(task.phase, TaskPhase.idle);
+        expect(await task.startReplay('${temp.path}/map.pcd'), isFalse);
+        expect(task.phase, TaskPhase.idle);
+        expect(bridge.startCount, 0);
+        expect(bridge.startReplayCount, 0);
+      },
+    );
+
+    test(
+      'importAndStartReplay copies .zz/.pcap into the library, skips other picks and starts replay',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        final srcPcap = '${temp.path}/existing_capture.pcap';
+        File(srcPcap).writeAsBytesSync(<int>[9, 8, 7, 6, 5, 4, 3, 2, 1]);
+        final txt = '${temp.path}/notes.txt';
+        File(txt).writeAsStringSync('not a recording');
+
+        final result = await task.importAndStartReplay(<String>[pcapPath, txt]);
+        expect(result.importedCount, 1);
+        expect(result.skippedCount, 1);
+        expect(result.failedPaths, isEmpty);
+        expect(result.importedNames, <String>['imported_test.zz']);
+        final copied = File('${task.outputDirectory}/imported_test.zz');
+        expect(copied.existsSync(), isTrue);
+        expect(copied.readAsBytesSync(), <int>[1, 2, 3, 4, 5, 6, 7, 8]);
+        expect(bridge.startReplayCount, 1);
+        expect(bridge.lastReplayPath, copied.path);
+        expect(task.isReplay, isTrue);
+        expect(task.replayFileName, 'imported_test.zz');
+        expect(task.phase, TaskPhase.capturing);
+
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+        expect(bridge.cancelReplayCount, greaterThanOrEqualTo(1));
+      },
+    );
+
+    test(
+      'importAndStartReplay with only unsupported picks imports and starts nothing',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        final txt = '${temp.path}/notes.txt';
+        File(txt).writeAsStringSync('x');
+        final result = await task.importAndStartReplay(<String>[txt]);
+        expect(result.importedCount, 0);
+        expect(result.skippedCount, 1);
+        expect(bridge.startReplayCount, 0);
+        expect(task.phase, TaskPhase.idle);
+      },
+    );
+  });
 }

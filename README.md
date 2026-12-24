@@ -1,15 +1,27 @@
 # MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）
 
-> **0.15.0+24** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）
+> **0.16.0+25** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI**
 > Capture 的采集 / 文件管理 / PCD 查看器 / 注册码 + PointTrail 的 C++ SLAM 算法，融合为一个**无服务器、无登录**的实时建图应用。
 
-一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版验证记录见 **[`docs/evidence/0.15/verification.txt`](docs/evidence/0.15/verification.txt)** 与 [`docs/evidence/0.15/README.md`](docs/evidence/0.15/README.md)。
+一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版验证记录见 **[`docs/evidence/0.16/verification.txt`](docs/evidence/0.16/verification.txt)** 与 [`docs/evidence/0.16/README.md`](docs/evidence/0.16/README.md)（含 Capture 参考截图对照），0.15 记录保留在 `docs/evidence/0.15/`。
 
-> 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。0.15 已删除旧回放/导入/工程 UI。
+> 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。
+
+### 0.16.0 更新（按用户反馈）
+
+- **UI 风格改为借鉴 Capture**：白色卡片 + 浅灰蓝底 + 蓝主色 `#005B8F` / 青 `#00A3A3` / 激活标签浅蓝 `#DCEBFB`；**Capture 式顶部标签栏**（建图 / 文件 / 地图 / 设置）取代底部深色导航；绿色开始按钮、橙色停止、白底详情、蓝色浮动按钮；参考截图在 `docs/evidence/0.16/capture-reference/`。
+- **横屏**：`main.dart` 锁定 `landscapeLeft/Right`，所有页面按 2400×1080（914×411 逻辑）与 800×360 重排；不再有竖屏布局。
+- **去掉说明文案**：启动卡、缓冲区/naming/安全提示、设置页架构说明、结果脚注、查看器说明、文件页副标题、空态长句等全部移除，只保留标签、数值、按钮与简短错误/提示；界面保持整洁。
+- **新增导入测试回放**（测试阶段用现有 `.zz/.pcap`）：
+  - 建图页 `导入测试`：系统文件选择器选 `.zz` / `.pcap` → 复制进文件库 → **0.5× 回放** → 走完全相同的采集→SLAM→实时查看→自动停止并保存 `L_..._H.pcd`；
+  - 文件页 `.zz` / `.pcap` 卡片 3 点菜单与录包弹层新增 `回放测试`（任务进行中会拒绝并提示）；
+  - Java `LoopbackPcapReplay` 读取 classic PCAP，把原始 Mid-360 payload 回注 `127.0.0.1:56301/56401`；HUD 显示 `回放测试 · 文件`、`sent / total 包`、进度条，状态浮窗显示 `模式: 回放测试` / `回放文件`；支持 Capture 风格 `.pcap`（源端口 56300/56400）与本应用保存的 `.zz`（目的端口 56301/56401）。
+- **PCD 后查看**改为 Capture 参考布局：白色顶栏（返回 / 文件名 / 适配·显示·分享）、白色 `数据概览`（`原始: N · 显示: M`，可展开渲染/大小/格式/旋转中心/颜色）、黑色画布、左下紧凑图例、右下浮动 `适配` / `显示` 胶囊；功能与共享查看器/设置面板完全保留。
+- 文件页、地图库、设置、激活页改为浅色简洁版（Capture 激活页为参考：浅蓝灰底 + 蓝色钥匙 + `请输入注册码` + 大输入框 + 蓝色按钮，无说明段落）；注册码算法不变（测试码 `246-813-579-D58` 仍有效）。
 
 ## 1. 它现在能做什么
 
-| 模块 | 0.15 实现 |
+| 模块 | 0.16 实现 |
 |---|---|
 | **① 数据采集** | Capture 的 UDP 接收器移植到 `lib/acquisition`：独立 Isolate 监听 `56301/56401`，2 MB SO_RCVBUF、有界入站队列、点云/IMU 起始对齐（≤2 s）、80 ms 小顶堆重排、25 ms 排空、背压保护。**两种出口**：默认「实时建图」把原始 payload 经回环转发给算法；「保存录包」写 classic raw-IP PCAP（`.zz`）。 |
 | **② 算法引擎** | PointTrail C++ SLAM（FAST-LIO2 / Faster-LIO / Point-LIO / VT-LIO）保留在 `native/`。新增 **external ingest** 模式：Java `LiveIngestReceiver` 收采集器回环包 → `NativeBridge.ingest` → 原生解码/20 ms 重排/ScanAssembler/SLAM；不回占雷达端口、不启 Livox SDK 网络栈。采集与算法**先启算法绑回环，再启采集**；停止时**先停采集并排空，再停算法并存 PCD**。 |
@@ -97,27 +109,35 @@ adb install -r ..\build\app\outputs\flutter-apk\app-debug.apk
   ```
   （`cap_short.pcap` 是 `TestData 14-08-29` 的副本；在 app 点开始后运行。主机端 `tools/replay_pcap_to_udp.py` + adb/QEMU UDP 转发在 1× 时丢包严重，仅作早期联调。）
 
-## 5. 本版验证摘要（2026-12-24，AVD API 36.1 x86_64 SwiftShader）
+## 5. 本版验证摘要（2026-12-24，AVD API 36.1 x86_64 SwiftShader，横屏 2400×1080）
 
-- 静态/测试：`flutter analyze` **No issues found**；`dart format` 69 文件 0 改动；`flutter test` **191 passed**（acq 20 / live 21 / files+license 87 / engine 6 / task 13 / viewer 44）。
-- **实时建图**（最终代码，设备内 0.5× 回放 22.85 s 真实录包）：接收点云 47,480/47,608（99.7%）、IMU 4,570/4,570；`tracked=true`、`invalid=0`、`inputDropped=0`、`processed=228`、**289,478 点 / 740 匹配 / 58.5 ms**；最终 PCD **4,631,807 B**（`POINTS 289478`，SHA-256 `7D66…7D084A`）；实时 HUD 287,729 点 / 722 / 46.2 ms（轮询时刻）。0.5× 时实时查看器、图例、适配、显示设置、状态浮窗、结果卡均实测正常。
-- **保存录包**（1.0× 设备内回放）：47,096/47,608 点包（98.9%）、IMU 100%；`.zz` **67,540,008 B / 51,666 条记录**（47,096 点 + 4,570 IMU），文件大小 = 24 + Σ(record 头 16 + IP/UDP 28 + payload)，尾字节 0，与统计完全一致；SHA-256 `c85e2142…DA06A11`。修复了 IOSink 的 `StreamSink is bound to a stream` 与尾部截断（已换 `RandomAccessFile` `_ArchiveSink`）。
-- 其它 UI：启动注册码门（真实输入生成码→激活持久化）、文件/地图库/PCD 后查看（与实时同一个 viewer）、显示设置密度 2.5→5 万重载、任务状态浮窗、无数据失败→重试、分享（Android Sharesheet 弹出 `L_..._H.pcd`）、设置页注销入口（widget 测试覆盖）。
-- 内存：最终运行 `Unknown` ~125 MB（其它时刻 106–113 MB）；0.14 的 stock ditredi 泄漏修复仍有效；无 OOM/ANR。
-- 最终 APK：`releases/mobilescaner-0.15.0-debug.apk` — **152,025,605 B**，SHA-256 `4B1AE07031BA150E4C7E026182728528E5EECFC0BF296EAF0EF40F9465F39FE4`，versionCode 24 / 0.15.0，label **MobileScaner**，arm64-v8a + x86_64。`releases/SHA256SUMS.txt` 已更新。
+> 完整记录：`docs/evidence/0.16/verification.txt`、`docs/evidence/0.16/README.md`；截图 01–13 与 Capture 参考截图对照均在该目录。
+
+- **静态/测试（最终 0.16.0+25）**：`flutter analyze` **No issues found**；`dart format` 70 文件 0 改动；`flutter test` **200 passed**（acq 20 / live 21 / files+license 89 / engine 8 / task 18 / viewer 44）。
+- **导入测试回放（最终 APK，2400×1080）**：
+  - 建图页 `导入测试` → 系统 DocumentsUI（模拟器上系统选择器自身为竖屏，选完回横屏）选 `mid360_archive.zz`（本应用保存的 `.zz`，51,666 条记录）→ 自动导入、0.5× 回放；`sent 51,666 / 51,666`；结束**自动停止并保存** `L_20261224_075105_H.pcd`：**284,915 点 / 748 匹配 / 46.7 ms**、用时 00:47、tracked=true、pointReceived 46,856（99.5%）+ IMU 4,560；PCD **4,558,799 B**（`POINTS 284915`，SHA-256 `779f2e…1744382`）；结果卡为居中紧凑白卡（3 指标一行，`再次建图` + `查看地图` 无需滚动，截图 03），状态浮窗显示 `模式 回放测试` / `回放文件`（04）。
+  - 另一次最终构建回放（`mid360_archive (2).zz`）：51,666/51,666，PCD 4,535,983 B / 283,489 点 / 756 匹配 / 72.8 ms，tracked=true。
+  - `mid360_sample.pcap`（Capture 风格 PCAP，源端口 56300/56400）经选择器导入并回放 52,178/52,178 → 自动保存 `L_20261224_074628_H.pcd` 4,602,975 B（47,072/47,608 点=98.9%，IMU 4,570=100%，tracked=true）。
+  - 文件页 `.zz` 卡片 3 点菜单 → `回放测试` 同样跑通（51,666/51,666 → 自动保存 PCD，266,281 点 / 719 匹配 / 127.6 ms，tracked=true）。
+- **UI（Capture 风格横屏，最终 APK 截图 01–13）**：顶部四 Tab、首页左控制卡+右黑画布、实时回放 HUD（进度条/3 指标/绿-橙按钮）、紧凑结果卡、任务状态浮窗、PCD 后查看（Header + `数据概览` + 黑画布 + 浮动适配/显示）、浅色显示设置浮层、文件页（`回放测试` 仅 `.zz/.pcap`）、地图库、设置（注册码/关于两卡、无架构说明）、激活页（浅蓝灰底+蓝钥匙+大输入框）均实测；**注销注册码 → 激活页 → 重新输入 `246-813-579-D58` → 激活并回到应用** 实测通过，库文件保留。
+- **0.15 延续验证**（同一采集/算法链路，见 `docs/evidence/0.15/`）：实时建图 0.5× 设备内回放 289,478 点 / 740 匹配 / 58.5 ms（PCD 4,631,807 B）；保存录包 1.0× `.zz` 67,540,008 B / 51,666 记录，与统计一致；分享调起 Android Sharesheet；无数据失败→重试；`.zz` 失败清理不完整文件。
+- 内存：最终运行约 106–125 MB（`Unknown`），无 OOM/ANR/崩溃；0.14 ditredi 泄漏修复有效。
+- **最终 APK**：`releases/mobilescaner-0.16.0-debug.apk` — **152,043,041 B**，SHA-256 `283A7C024E17ADDE7D4EC83134243D66D26EA2DE9D3DAB5DE0562DF860A32110`，versionCode 25 / 0.16.0，label **MobileScaner**，arm64-v8a + x86_64。`releases/SHA256SUMS.txt` 已更新。
 
 ### 已知限制（如实）
 
-1. **模拟器 1.0× 实时建图不可用**：完整 10 Hz 数据在 3 GB SwiftShader 模拟器上，Java/SLAM 处理跟不上（1.0×：接收点包 52.6%，184 扫描未跟踪，失败；0.5×：99.7%，289,478 点跟踪）。真机 10 Hz 尚未测；真机/长时间建图需验证，必要时把回环 UDP 换成 TCP 流控/零拷贝 ingest。
-2. 未实现前台 Service/锁屏后台保活；采集中保持屏幕常亮；切 Tab 不中断任务，但系统杀进程会中断（缓存 `.ptmap` 未做自动恢复 UI）。
+1. **模拟器 1.0× 实时建图不可用**：完整 10 Hz 数据在 3 GB SwiftShader 模拟器上，Java/SLAM 处理跟不上（0.15 1.0×：接收点包 52.6%，未跟踪失败；0.5×：99.7%，289,478 点跟踪）。导入回放固定 **0.5×** 就是为了在模拟器/测试机上稳定走通全链路；真机 10 Hz 尚未测，必要时把回环 UDP 换成 TCP 流控/零拷贝 ingest。
+2. 未实现前台 Service/锁屏后台保活；采集中保持屏幕常亮；切 Tab 不中断任务，系统杀进程则中断（缓存 `.ptmap` 未做自动恢复 UI）。
 3. 查看器显示设置不持久化；实时预览 1.5 s 快照，最终 PCD 完整。
-4. 未在真实雷达/真机上重测；模拟器联调用真实录包 payload 回放（工具在 `tools/`）。
-5. 文件导入（file_picker）只在 widget 测试用注入 picker 验证；设备上实际系统文件选择器 + 导入未手工点通；分享已在设备上验证。重命名/删除已由 widget 测试覆盖，未在模拟器逐项点。
-6. 服务端/登录/用户系统已移除；注册码逻辑沿用 Capture（`_secretKey` 在源码中，后续可再改）。
-7. 旧 0.14 回放/导入能力已从 UI 删除；`native/` 里旧回放/SDK 代码仍在（未删），新流程只用 external ingest。
+4. 未在真实雷达/真机上重测；模拟器联调用真实录包 payload 回放（`tools/replay_pcap_to_udp.c` 设备内回放或应用内导入测试回放）。
+5. **系统文件选择器（DocumentsUI）在模拟器上以竖屏打开**，选完返回应用横屏；这是系统外部界面，不受应用方向锁控制。系统选择器 + 导入 + 回放在设备上已手工跑通（`.pcap`/`.zz`）；分享已在 0.15 手工验证；重命名/删除由 widget 测试覆盖。
+6. 回放测试为 **0.5×**（约 46 s 走完 22.85 s 录包）；不支持 pcapng / 非 Mid-360 端口数据（提示无有效数据）；回放时状态面板 `模式` 显示 `回放测试`。
+7. 服务端/登录/用户系统已移除；注册码逻辑沿用 Capture（`_secretKey` 在源码中，后续可再改）。
+8. `native/` 里旧回放/SDK 代码仍在（未删），新流程只用 external ingest；旧 0.14 独立回放 UI 已移除，由本轮「导入测试」回放取代。
 
 ## 6. Git / 上传状态（重要）
 
 - 本地分支：`feature/live-capture-fusion`；**未推送**。`origin/main` 仍为 0.14.0 初始导入 `0304622`（见 [`docs/REPOSITORY.md`](docs/REPOSITORY.md)）。
 - 按用户要求：**任何推送都必须经用户明确同意**；本轮没有 `git push`、没有 Release、没有 CI/hook 自动上传。本地提交仅用于保存工作进度。
-- 本分支未提交 `build/`、`releases/` 大 APK（`releases/mobilescaner-0.15.0-debug.apk` 在本地磁盘，被 `.gitignore` 忽略）、`docs/evidence/0.15/*.zz`、`tools/replay_udp.exe`（x86_64 测试二进制）及 `G:\NewCapture` 下其它目录。
+- 本分支未提交 `build/`、`releases/` 大 APK（`releases/mobilescaner-0.16.0-debug.apk` 在本地磁盘，被 `.gitignore` 忽略）、`docs/evidence/0.1*/*.zz`、`tools/replay_udp.exe`（x86_64 测试二进制）及 `G:\NewCapture` 下其它目录。
+- 本轮（0.16）同样仅本地提交，**没有 push**；提交信息见 `git log`（本地分支 `feature/live-capture-fusion`）。

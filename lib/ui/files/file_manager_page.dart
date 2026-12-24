@@ -7,10 +7,8 @@ import '../../core/formatters.dart';
 import '../../files/file_manager_service.dart';
 import '../../files/recorded_file.dart';
 import '../../task/mapping_task_controller.dart';
-import '../../theme.dart';
 import '../library/pcd_viewer_page.dart';
-import '../widgets/panel_widgets.dart';
-import '../widgets/pt_buttons.dart';
+import 'capture_style.dart';
 import 'file_dialogs.dart';
 import 'file_state_views.dart';
 import 'page_header.dart';
@@ -20,31 +18,42 @@ import 'recorded_file_card.dart';
 ///
 /// 返回所选文件的本地路径列表；用户取消返回 `null`；返回空列表表示
 /// “选中了文件但没有可用路径”，页面会提示「未能获取文件路径」。
-/// 省略时使用系统文件选择器（`FilePicker.platform.pickFiles`）。
 typedef FilePathPicker = Future<List<String>?> Function();
+
+/// 回放测试回调：参数为 `.zz` / `.pcap` 文件的本地路径。
+///
+/// 由 AppShell 提供：切换到「建图」并开始回放；为 `null` 时隐藏「回放测试」。
+typedef ReplayFileCallback = Future<void> Function(String path);
 
 /// 「文件」Tab：本机录包（`.zz` / `.pcap`）与点云成果（`.pcd`）管理器。
 ///
-/// 功能（全部本地，无上传 / 登录 / 服务器）：
-///  * 列出 `task.outputDirectory` 下的录包与点云，显示数量 / 总大小；
-///  * 筛选：全部 / 录包 / 点云；下拉或点刷新重新扫描；
-///  * 导入：系统文件选择器多选 → [FileManagerService.importFiles]，
-///    仅接受 `.zz` / `.pcap` / `.pcd`，重名自动加 ` (2)` 后缀，结果用
-///    SnackBar 汇总（成功 / 跳过 / 失败）；
-///  * 点击 `.pcd` → [PcdViewerPage]；点击录包 → 底部信息弹层（分享 / 重命名 /
-///    删除）；
-///  * 卡片「更多」菜单：分享（`share_plus`）、重命名（内联校验）、删除
-///    （二次确认）；
-///  * 监听 [MappingTaskController.filesRevision]：建图任务写出新文件时自动
-///    刷新，其它 tick 不触发重复扫描。
+/// Capture 浅色列表风格（无说明文案）：
+///  * 白色页头：`文件` + 紧凑摘要 + 导入 / 刷新图标；
+///  * 紧凑筛选：全部 / 录包 / 点云；白色圆角卡片（点阵 / 录包图标、文件名、
+///    类别徽标、`POINTS n`、大小、修改时间、3 点菜单）；
+///  * 导入：系统文件选择器多选 → [FileManagerService.importFiles]（仅
+///    `.zz` / `.pcap` / `.pcd`，重名自动 ` (2)`），结果用短 Toast 提示；
+///  * 点 `.pcd` → [PcdViewerPage]；点录包 → 紧凑底部信息弹层（分享 /
+///    回放测试 / 重命名 / 删除）；
+///  * **回放测试**：仅当传入 [onReplayFile] 时，`.zz` / `.pcap` 卡片的 3 点
+///    菜单与信息弹层出现「回放测试」，点击后关闭菜单 / 弹层并 `await` 回调；
+///  * 监听 [MappingTaskController.filesRevision] 自动刷新。
 class FileManagerPage extends StatefulWidget {
-  const FileManagerPage({super.key, required this.task, this.pickFiles});
+  const FileManagerPage({
+    super.key,
+    required this.task,
+    this.pickFiles,
+    this.onReplayFile,
+  });
 
   /// 全局建图任务控制器（只读取 `outputDirectory` / `filesRevision` 并监听变化）。
   final MappingTaskController task;
 
   /// 测试 / 嵌入用文件选择器覆盖；省略时使用 `FilePicker.platform`。
   final FilePathPicker? pickFiles;
+
+  /// 可选的「回放测试」回调；为 `null` 时隐藏该操作。
+  final ReplayFileCallback? onReplayFile;
 
   @override
   State<FileManagerPage> createState() => _FileManagerPageState();
@@ -116,6 +125,8 @@ class _FileManagerPageState extends State<FileManagerPage> {
   FileManagerService get _service =>
       FileManagerService(widget.task.outputDirectory ?? _directory ?? '');
 
+  bool get _canReplay => widget.onReplayFile != null;
+
   // ---------------------------------------------------------------------------
   // 数据
   // ---------------------------------------------------------------------------
@@ -168,7 +179,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
       setState(() {
         _loading = false;
         _refreshing = false;
-        _error = '读取文件列表失败：${describeFileError(error)}';
+        _error = describeFileError(error);
       });
     }
   }
@@ -202,14 +213,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
     try {
       final picker = widget.pickFiles;
       selected = picker != null ? await picker() : await _pickPathsWithPlugin();
-    } catch (error) {
-      if (mounted) _snack('选择文件失败：${describeFileError(error)}');
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '选择文件失败');
       return;
     }
     if (!mounted) return;
     if (selected == null) return; // 用户取消选择
     if (selected.isEmpty) {
-      _snack('未能获取文件路径');
+      showCaptureSnack(context, '未能获取文件路径');
       return;
     }
     setState(() => _importing = true);
@@ -219,18 +230,22 @@ class _FileManagerPageState extends State<FileManagerPage> {
       final imported = result.importedCount;
       final skipped = result.skippedCount;
       final failed = result.failedPaths.length;
+      final String message;
       if (failed > 0) {
-        _snack('导入完成：成功 $imported，跳过 $skipped，失败 $failed');
+        message = skipped > 0
+            ? '导入完成：成功 $imported，失败 $failed，跳过 $skipped'
+            : '导入完成：成功 $imported，失败 $failed';
+      } else if (imported == 0) {
+        message = '没有可导入的文件';
       } else if (skipped > 0) {
-        _snack('导入完成：成功 $imported，跳过 $skipped（仅支持 .zz / .pcap / .pcd）');
-      } else if (imported > 0) {
-        _snack('已导入 $imported 个文件');
+        message = '已导入 $imported 个文件，跳过 $skipped 个';
       } else {
-        _snack('没有可导入的文件');
+        message = '已导入 $imported 个文件';
       }
+      showCaptureSnack(context, message);
       await _reload();
-    } catch (error) {
-      if (mounted) _snack('导入失败：${describeFileError(error)}');
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '导入失败');
     } finally {
       if (mounted) setState(() => _importing = false);
     }
@@ -261,6 +276,8 @@ class _FileManagerPageState extends State<FileManagerPage> {
     switch (action) {
       case RecordedFileAction.share:
         await _share(file);
+      case RecordedFileAction.replay:
+        await _replay(file);
       case RecordedFileAction.rename:
         await _rename(file);
       case RecordedFileAction.delete:
@@ -271,8 +288,19 @@ class _FileManagerPageState extends State<FileManagerPage> {
   Future<void> _share(RecordedFile file) async {
     try {
       await shareRecordedFile(file);
-    } catch (error) {
-      if (mounted) _snack('分享失败：${describeFileError(error)}');
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '分享失败');
+    }
+  }
+
+  /// 回放测试：把录包路径交给宿主（AppShell 切到「建图」并开始回放）。
+  Future<void> _replay(RecordedFile file) async {
+    final callback = widget.onReplayFile;
+    if (callback == null || !file.isArchive) return;
+    try {
+      await callback(file.path);
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '回放失败');
     }
   }
 
@@ -282,10 +310,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final renamed = await _service.renameFile(file, newBase);
     if (!mounted) return;
     if (renamed == null) {
-      _snack('重命名失败：名称已存在或文件不可用');
+      showCaptureSnack(context, '重命名失败：名称已存在或文件不可用');
       return;
     }
-    _snack('已重命名为 ${renamed.name}');
+    showCaptureSnack(context, '已重命名为 ${renamed.name}');
     await _reload();
   }
 
@@ -295,41 +323,29 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final deleted = await _service.deleteFile(file);
     if (!mounted) return;
     if (!deleted) {
-      _snack('删除失败：文件可能已被移动或删除');
+      showCaptureSnack(context, '删除失败');
       return;
     }
-    _snack('已删除 ${file.name}');
+    showCaptureSnack(context, '已删除 ${file.name}');
     await _reload();
   }
 
-  /// 录包的底部信息弹层：名称、类型、大小、修改时间、路径 + 分享 / 重命名 / 删除。
+  /// 录包的底部信息弹层：名称、大小、修改时间、位置 + 分享 / 回放测试 /
+  /// 重命名 / 删除。
   Future<void> _showArchiveSheet(RecordedFile file) async {
     final action = await showModalBottomSheet<RecordedFileAction>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: const Color(0xFF0F1E2A),
+      backgroundColor: CaptureColors.surface,
+      barrierColor: const Color(0x42000000),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        side: BorderSide(color: PtColors.borderStrong),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => _ArchiveInfoSheet(file: file),
+      builder: (_) => _ArchiveInfoSheet(file: file, showReplay: _canReplay),
     );
     if (action == null || !mounted) return;
     await _onAction(file, action);
-  }
-
-  void _snack(String text) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
-        duration: const Duration(seconds: 3),
-      ),
-    );
   }
 
   // ---------------------------------------------------------------------------
@@ -345,88 +361,52 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final showSummary = !_loading && _error == null;
     return ColoredBox(
       key: const ValueKey<String>('file-manager-page'),
-      color: PtColors.bg,
+      color: CaptureColors.surface,
       child: SafeArea(
         bottom: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             PageHeader(
-              title: '文件管理',
-              subtitle: '录包与点云 · 本地存储',
-              trailing: PtIconButton(
-                key: const ValueKey<String>('files-refresh'),
-                icon: Icons.refresh_rounded,
-                tooltip: '刷新文件列表',
-                onPressed: _refreshing ? null : () => unawaited(_reload()),
-                background: PtColors.surfaceRaised,
-                borderColor: PtColors.border,
-              ),
+              title: '文件',
+              summary: showSummary
+                  ? '共 ${_all.length} 个文件 · ${formatBytes(totalBytes)}'
+                  : null,
+              summaryKey: const ValueKey<String>('files-summary'),
+              actions: <Widget>[
+                CaptureIconButton(
+                  key: const ValueKey<String>('files-import'),
+                  icon: Icons.file_download_outlined,
+                  tooltip: '导入文件',
+                  semanticLabel: '导入文件（.zz / .pcap / .pcd）',
+                  onPressed: _importing
+                      ? null
+                      : () => unawaited(_pickAndImport()),
+                  busy: _importing,
+                ),
+                CaptureIconButton(
+                  key: const ValueKey<String>('files-refresh'),
+                  icon: Icons.refresh_rounded,
+                  tooltip: '刷新文件',
+                  onPressed: _refreshing ? null : () => unawaited(_reload()),
+                  busy: _refreshing,
+                ),
+              ],
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
-                  if (showSummary) ...<Widget>[
-                    Row(
-                      children: <Widget>[
-                        const Icon(
-                          Icons.sd_storage_outlined,
-                          size: 14,
-                          color: PtColors.accent,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            '共 ${_all.length} 个文件 · 总大小 ${formatBytes(totalBytes)}',
-                            key: const ValueKey<String>('files-summary'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: PtText.muted.copyWith(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: PtColors.textSoft,
-                            ),
-                          ),
-                        ),
-                        if (_refreshing) ...<Widget>[
-                          const SizedBox(width: 8),
-                          const SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.8),
-                          ),
-                        ],
-                      ],
+                  for (final filter in _FileFilter.values)
+                    _FilterChip(
+                      key: ValueKey<String>('files-filter-${filter.name}'),
+                      label: filter.label,
+                      selected: _filter == filter,
+                      onTap: () => setState(() => _filter = filter),
                     ),
-                    const SizedBox(height: 10),
-                  ],
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: <Widget>[
-                      for (final filter in _FileFilter.values)
-                        PtChoiceChip(
-                          key: ValueKey<String>('files-filter-${filter.name}'),
-                          label: filter.label,
-                          selected: _filter == filter,
-                          semanticLabel: '筛选：${filter.label}',
-                          onTap: () => setState(() => _filter = filter),
-                        ),
-                      PtSmallButton(
-                        key: const ValueKey<String>('files-import'),
-                        label: _importing ? '导入中…' : '导入',
-                        icon: Icons.file_download_outlined,
-                        tone: PtButtonTone.accent,
-                        onPressed: _importing
-                            ? null
-                            : () => unawaited(_pickAndImport()),
-                      ),
-                    ],
-                  ),
                 ],
               ),
             ),
@@ -439,7 +419,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
   Widget _buildBody() {
     if (_loading) {
-      return const LibraryLoadingView(message: '正在读取文件…');
+      return const LibraryLoadingView();
     }
     if (_error != null && _all.isEmpty) {
       return LibraryErrorView(
@@ -452,33 +432,15 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final visible = _visible;
     if (visible.isEmpty) {
       final hasOtherKinds = _filter != _FileFilter.all && _all.isNotEmpty;
-      final (IconData icon, String title, String hint) = switch (_filter) {
-        _FileFilter.all => (
-          Icons.folder_open_rounded,
-          '还没有文件',
-          '到「建图」开始实时建图（.pcd）或保存录包（.zz），生成的成果会出现在这里。\n也可以从设备导入已有的 .zz / .pcap / .pcd 文件。',
-        ),
-        _FileFilter.archive => (
-          Icons.inventory_2_outlined,
-          '还没有录包文件',
-          '在「建图」保存录包后，.zz 文件会出现在这里；也可以从设备导入 .zz / .pcap 文件。',
-        ),
-        _FileFilter.map => (
-          Icons.scatter_plot_rounded,
-          '还没有 PCD 点云',
-          '到「建图」开始实时建图，完成后 .pcd 成果会出现在这里；也可以从设备导入 .pcd 文件。',
-        ),
+      final String emptyTitle = switch (_filter) {
+        _FileFilter.all => '暂无文件',
+        _FileFilter.archive => '暂无录包文件',
+        _FileFilter.map => '暂无 PCD 文件',
       };
       return LibraryEmptyView(
         key: const ValueKey<String>('files-empty'),
-        icon: icon,
-        title: title,
-        hint: hint,
-        actionLabel: _importing ? '导入中…' : '从设备导入',
-        actionIcon: Icons.file_download_outlined,
-        actionKey: const ValueKey<String>('files-empty-import'),
-        onAction: _importing ? null : () => unawaited(_pickAndImport()),
-        secondaryLabel: hasOtherKinds ? '查看全部文件' : null,
+        title: emptyTitle,
+        secondaryLabel: hasOtherKinds ? '查看全部' : null,
         secondaryKey: const ValueKey<String>('files-empty-show-all'),
         onSecondary: hasOtherKinds
             ? () => setState(() => _filter = _FileFilter.all)
@@ -487,14 +449,14 @@ class _FileManagerPageState extends State<FileManagerPage> {
     }
     final list = RefreshIndicator(
       onRefresh: _reload,
-      color: PtColors.accent,
-      backgroundColor: PtColors.surfaceRaised,
+      color: CaptureColors.primary,
+      backgroundColor: CaptureColors.surface,
       child: ListView.separated(
         key: const ValueKey<String>('files-list'),
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
         itemCount: visible.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           final entry = visible[index];
           final file = entry.file;
@@ -502,6 +464,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
             key: ValueKey<String>('file-card-${file.name}'),
             file: file,
             pointCount: entry.pointCount,
+            showReplay: _canReplay,
             onTap: () => unawaited(_onTapFile(file)),
             onAction: (action) => unawaited(_onAction(file, action)),
           );
@@ -531,11 +494,65 @@ class _FileEntry {
   final int? pointCount;
 }
 
-/// 录包详情底部弹层。选择操作后以 [RecordedFileAction] 关闭弹层，由页面执行。
+/// 紧凑 Capture 筛选胶囊（选中：浅蓝底 + 主色粗体；未选中：白底灰字）。
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '筛选：$label',
+      child: ExcludeSemantics(
+        child: Material(
+          color: selected ? CaptureColors.activeFill : CaptureColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(CaptureRadii.chip),
+            side: BorderSide(
+              color: selected ? CaptureColors.activeFill : CaptureColors.border,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  height: 1.2,
+                  color: selected ? CaptureColors.primary : CaptureColors.muted,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 录包详情底部弹层（Capture 浅色、紧凑）。选择操作后以
+/// [RecordedFileAction] 关闭弹层，由页面执行。
 class _ArchiveInfoSheet extends StatelessWidget {
-  const _ArchiveInfoSheet({required this.file});
+  const _ArchiveInfoSheet({required this.file, required this.showReplay});
 
   final RecordedFile file;
+  final bool showReplay;
 
   @override
   Widget build(BuildContext context) {
@@ -543,141 +560,125 @@ class _ArchiveInfoSheet extends StatelessWidget {
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(18, 10, 18, 16 + bottomInset),
+        padding: EdgeInsets.fromLTRB(18, 8, 18, 14 + bottomInset),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Center(
               child: Container(
-                width: 38,
+                width: 36,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: PtColors.borderStrong,
+                  color: CaptureColors.borderStrong,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 Container(
-                  width: 44,
-                  height: 44,
+                  width: 38,
+                  height: 38,
                   decoration: BoxDecoration(
-                    color: PtColors.warningSurface,
-                    borderRadius: BorderRadius.circular(13),
-                    border: Border.all(color: PtColors.warningBorder),
+                    color: CaptureColors.bg,
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: const Icon(
                     Icons.inventory_2_outlined,
-                    size: 22,
-                    color: PtColors.warning,
+                    size: 21,
+                    color: CaptureColors.text,
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        file.name,
-                        key: const ValueKey<String>('archive-sheet-name'),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: PtText.tileTitle.copyWith(
-                          fontSize: 15,
-                          height: 1.3,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        file.detailedLabel,
-                        style: PtText.muted.copyWith(fontSize: 12),
-                      ),
-                    ],
+                  child: Text(
+                    file.name,
+                    key: const ValueKey<String>('archive-sheet-name'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                      color: CaptureColors.text,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 4),
-                PtIconButton(
+                CaptureIconButton(
                   key: const ValueKey<String>('archive-sheet-close'),
                   icon: Icons.close_rounded,
                   tooltip: '关闭',
                   semanticLabel: '关闭录包信息',
                   onPressed: () => Navigator.of(context).pop(),
-                  size: 36,
-                  iconSize: 20,
-                  color: PtColors.textSoft,
+                  size: 38,
+                  iconSize: 21,
+                  color: CaptureColors.muted,
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
             Container(
               key: const ValueKey<String>('archive-info-card'),
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
               decoration: BoxDecoration(
-                color: PtColors.surfaceRaised,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: PtColors.border),
+                color: CaptureColors.bg,
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  _SheetInfoRow(label: '类型', value: file.detailedLabel),
                   _SheetInfoRow(label: '大小', value: file.formattedSize),
                   _SheetInfoRow(label: '修改时间', value: file.detailedTime),
                   _SheetInfoRow(label: '位置', value: file.path, mono: true),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                PtSecondaryButton(
+                CapturePillButton(
                   key: const ValueKey<String>('archive-sheet-share'),
                   label: '分享',
                   icon: Icons.ios_share_rounded,
-                  expand: false,
-                  dense: true,
-                  height: 42,
+                  tone: CaptureButtonTone.surface,
+                  height: 40,
                   onPressed: () =>
                       Navigator.of(context).pop(RecordedFileAction.share),
                 ),
-                PtSecondaryButton(
+                if (showReplay && file.isArchive)
+                  CapturePillButton(
+                    key: const ValueKey<String>('archive-sheet-replay'),
+                    label: '回放测试',
+                    icon: Icons.play_circle_outline_rounded,
+                    height: 40,
+                    onPressed: () =>
+                        Navigator.of(context).pop(RecordedFileAction.replay),
+                  ),
+                CapturePillButton(
                   key: const ValueKey<String>('archive-sheet-rename'),
                   label: '重命名',
                   icon: Icons.drive_file_rename_outline_rounded,
-                  expand: false,
-                  dense: true,
-                  height: 42,
+                  tone: CaptureButtonTone.surface,
+                  height: 40,
                   onPressed: () =>
                       Navigator.of(context).pop(RecordedFileAction.rename),
                 ),
-                PtSecondaryButton(
+                CapturePillButton(
                   key: const ValueKey<String>('archive-sheet-delete'),
                   label: '删除',
                   icon: Icons.delete_outline_rounded,
-                  tone: PtButtonTone.danger,
-                  expand: false,
-                  dense: true,
-                  height: 42,
+                  tone: CaptureButtonTone.danger,
+                  height: 40,
                   onPressed: () =>
                       Navigator.of(context).pop(RecordedFileAction.delete),
                 ),
               ],
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              '录包是采集到的原始数据包；本页只做本地管理（分享 / 重命名 / 删除），不会上传到任何服务器。',
-              style: TextStyle(
-                fontSize: 11.5,
-                height: 1.5,
-                color: PtColors.faint,
-              ),
             ),
           ],
         ),
@@ -701,19 +702,19 @@ class _SheetInfoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
-            width: 72,
+            width: 70,
             child: Text(
               label,
               style: const TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w500,
                 height: 1.45,
-                color: PtColors.muted,
+                color: CaptureColors.muted,
               ),
             ),
           ),
@@ -721,11 +722,19 @@ class _SheetInfoRow extends StatelessWidget {
             child: Text(
               value,
               style: mono
-                  ? PtText.mono.copyWith(fontSize: 11.5, height: 1.5)
-                  : PtText.body.copyWith(
+                  ? const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      height: 1.45,
+                      color: CaptureColors.textSoft,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    )
+                  : const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                       height: 1.45,
+                      color: CaptureColors.text,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                     ),
             ),
           ),

@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -111,8 +111,7 @@ class _MobileScanerAppState extends State<MobileScanerApp> {
       title: 'MobileScaner',
       debugShowCheckedModeBanner: false,
       theme: theme,
-      darkTheme: theme,
-      themeMode: ThemeMode.dark,
+      themeMode: ThemeMode.light,
       home: home,
     );
   }
@@ -130,20 +129,15 @@ class _BootSplash extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             BrandMark(size: 46),
-            SizedBox(height: 14),
+            SizedBox(height: 12),
             Text(
-              'MobileScaner · PointTrail',
+              'MobileScaner',
               style: TextStyle(
-                fontSize: 15,
+                fontSize: 17,
                 fontWeight: FontWeight.w700,
                 color: PtColors.text,
                 letterSpacing: 0.3,
               ),
-            ),
-            SizedBox(height: 6),
-            Text(
-              '正在准备采集与建图环境…',
-              style: TextStyle(fontSize: 12, color: PtColors.muted),
             ),
             SizedBox(height: 16),
             SizedBox(

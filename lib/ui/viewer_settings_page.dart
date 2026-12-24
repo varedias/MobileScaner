@@ -52,13 +52,9 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
     return PanelScrollBody(
       scrollKey: const ValueKey<String>('viewer-settings-scroll'),
       children: <Widget>[
-        const PanelNote(
-          text:
-              '点云由 Capture PCD 查看器渲染：实时快照取自当前 SLAM 配准点云。'
-              '这里的设置只影响预览，导出 PCD 仍为完整点云。',
-        ),
         PanelSection(
           title: '点云显示',
+          topGap: 10,
           children: <Widget>[
             SliderRow(
               label: '点大小',
@@ -112,7 +108,6 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
             SwitchRow(
               key: const ValueKey<String>('viewer-toggle-axes'),
               title: '坐标轴',
-              subtitle: '显示 X（红）/ Y（绿）/ Z（蓝）轴与琥珀色旋转中心标记',
               value: s.showAxes,
               onChanged: c.setShowAxes,
             ),
@@ -121,15 +116,6 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
         PanelSection(
           title: '显示点数',
           children: <Widget>[
-            const Text(
-              '实时快照按此上限从完整点云中均匀抽样；只影响预览流畅度，不改变导出的 PCD。',
-              style: TextStyle(
-                fontSize: 12,
-                height: 1.45,
-                color: PtColors.muted,
-              ),
-            ),
-            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -148,16 +134,6 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
         PanelSection(
           title: '自由选区',
           children: <Widget>[
-            const Text(
-              '开启选区后在点云上单指绘制闭环，松手自动筛选；可再次开始选区重画，'
-              '清除后恢复全量显示。',
-              style: TextStyle(
-                fontSize: 12,
-                height: 1.45,
-                color: PtColors.muted,
-              ),
-            ),
-            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -194,11 +170,9 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
                   vertical: 7,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0x1FFFB74D),
+                  color: PtColors.warningSurface,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: PtColors.warning.withValues(alpha: 0.45),
-                  ),
+                  border: Border.all(color: PtColors.warningBorder),
                 ),
                 child: Row(
                   children: <Widget>[
@@ -253,15 +227,6 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            const Text(
-              '默认：点大小 1.2、距离着色、纯黑背景、坐标轴开、显示 2.5 万点、选区关闭。',
-              style: TextStyle(
-                fontSize: 11.5,
-                height: 1.45,
-                color: PtColors.faint,
-              ),
-            ),
           ],
         ),
         PanelSection(
@@ -292,44 +257,21 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
               valueKey: const ValueKey<String>('viewer-info-pivot'),
               value: pivotLabel,
             ),
-            const SizedBox(height: 8),
-            Row(
-              children: <Widget>[
-                if (c.isLoading) ...<Widget>[
-                  const SizedBox(
+            if (c.isLoading) ...<Widget>[
+              const SizedBox(height: 8),
+              const Row(
+                children: <Widget>[
+                  SizedBox(
                     width: 11,
                     height: 11,
                     child: CircularProgressIndicator(strokeWidth: 1.8),
                   ),
-                  const SizedBox(width: 6),
-                  const Text(
+                  SizedBox(width: 6),
+                  Text(
                     '正在更新点云…',
                     style: TextStyle(fontSize: 11.5, color: PtColors.accent),
                   ),
-                  const SizedBox(width: 8),
                 ],
-                const Expanded(
-                  child: Text(
-                    '由 Capture PCD 查看器渲染 · 显示为抽样，导出 PCD 仍为完整点云',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.45,
-                      color: PtColors.faint,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (c.hasColorSource || c.dataType.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 6),
-              Text(
-                '快照格式：${c.dataType.isEmpty ? 'pcd' : c.dataType}'
-                '${c.hasColorSource ? ' · 含 RGB' : ''} · 无轨迹叠加',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  height: 1.4,
-                  color: PtColors.faint,
-                ),
               ),
             ],
           ],
@@ -409,7 +351,7 @@ class _InfoRow extends StatelessWidget {
               margin: const EdgeInsets.only(right: 7),
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0x1FFFB74D),
+                color: PtColors.warningSurface,
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(

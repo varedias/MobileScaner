@@ -202,3 +202,46 @@ tools/
 - **未手工验证**：真机/真实雷达；前台 Service/锁屏后台；file_picker 真实系统选择器导入（widget 测试注入 picker 覆盖导入逻辑）；重命名/删除在设备上的实际点击（widget 测试覆盖）；双击选旋转中心与双指手势在最终页上的手工操作（0.14/组件测试覆盖，逻辑未改）；横屏真机（1.3× widget 测试覆盖 800×360）。
 - 其余限制同 §1–§9：查看器设置不持久化、任务中断不自动恢复 `.ptmap`、无轨迹叠加、实时查看 1.5 s 快照、旧回放 UI 已移除、Capture 的 IP 自动配置未迁入（雷达需按 Capture 方式推流到手机 56301/56401）。
 - **Git**：`feature/live-capture-fusion` 本地分支，仅本地提交；**没有推送**（用户明确要求推送须经其同意）；`origin/main` 仍是 0.14.0 初始导入 `0304622`。
+
+---
+
+## 11. 0.16.0：Capture 风格横屏 UI、去说明文案、导入测试回放（2026-12-24）
+
+依据用户反馈完成，证据见 `docs/evidence/0.16/`（含 Capture release 参考截图 `capture-reference/`）。
+
+### 11.1 UI
+- **浅色 Capture 风格**：`lib/theme.dart` 把 `PtColors` 令牌整体映射为 Capture 调色板（背景 `#F3F6FA`/白卡、主色 `#005B8F`、青 `#00A3A3`、激活标签 `#DCEBFB`、绿色开始 `#16A34A`、橙色停止、边框 `#E5E7EB`）；原有 token/类名/构造参数/keys 保持兼容。
+- **横屏锁定**：`main.dart` `SystemChrome.setPreferredOrientations([landscapeLeft, landscapeRight])` + 浅色 edge-to-edge 系统栏；`app.dart` 仅浅色主题。
+- **顶部 Tab**：`app_shell.dart` 用 Capture 式白色圆角顶部标签栏（建图/文件/地图/设置；激活项浅蓝底+粗蓝字）替换底部深色导航；`IndexedStack` 保留任务跨 Tab 存活。
+- **去说明文案**：首页、HUD、结果、状态/引擎面板、显示设置、文件/地图/设置/激活页的说明段落/脚注/提示长句全部删除；只保留标签、数值、按钮与简短错误/Toast。结果面板改为居中紧凑白卡（文件名 + 用时、3 指标一行、主/次按钮一行，无滚动；失败时错误条 + 重试/关闭）。
+- **PCD 查看器**：参考 Capture 的白色 Header + `数据概览` 卡（`原始: N · 显示: M`，可展开渲染/大小/格式/旋转中心/颜色）+ 黑画布 + 浮动 `适配/显示`；共享 `PointCloudViewer`、`ViewerSettingsPanel`、图例、选区、旋转中心、分享等功能全部保留。实时与后查看仍是同一个查看器。
+- 页面测试改为横屏 `800×360`（≈2400×1080/3）与 `1280×720`/`914×411`，1.3× 无溢出。
+
+### 11.2 导入测试回放（测试阶段）
+```
+导入测试（建图页） / 回放测试（文件页 .zz/.pcap）
+  → 系统文件选择器 / 已有库文件
+  → （选择器路径）复制进 ZZ 文件库（FileManagerService.importFiles，重名自动 (2)）
+  → TaskController.startReplay(path, speed=0.5)
+      ├─ bridge.startMapping（external ingest，回环 56311/56411）
+      ├─ acquisition.start(liveMapping)（监听 56301/56401）
+      ├─ bridge.startReplay(path, 0.5)
+      │     └─ Java LoopbackPcapReplay + PcapReader：读 classic PCAP，0.5× 节奏
+      │        把原始 Mid-360 payload 发到 127.0.0.1:56301/56401
+      └─ 采集→SLAM→快照/查看器→（EOF 自动）finishActiveTask → stopMapping → 保存 L_<开始时间>_H.pcd
+```
+- **PCAP 支持**：classic PCAP（little/big endian、micro/nano；raw-IP 101、Ethernet/VLAN 等由 `PcapReader` 处理）；传感器包识别：目的端口 `56301/56401`（本应用存档）或源端口 `56300/56400` 且 payload≥36（Capture 风格，映射到源端口+1）；目标固定为回环 `127.0.0.1` 的 56301/56401。其它 UDP 忽略；无传感器包/不可解析 → `回放失败：…`。
+- **进度/自动停止**：`MappingStatus.replay`（`ReplayStatus`: running/finished/error/sent/total/pointSent/imuSent/speed）由 `status` 轮询（400 ms）；`finished` → 控制器自动 `finishActiveTask()` 保存 PCD；`error` → 失败并保留已有点云；用户提前停止 → `cancelReplay` → 正常收尾。
+- **速度**：默认 0.5×（`replaySpeed`，参数可注入）；模拟器 1.0× 实时建图不稳定的问题不影响 0.5× 全链路；真机可再调。
+- **UI 反馈**：HUD `live-replay-block`（`回放测试 · 文件`、`sent / total 包`、进度条、`回放建图中`），状态面板 `模式=回放测试` + `回放文件`；失败重试/`再次建图` 调 `task.retryReplay()` 重放同一文件；任务其他行为（实时查看、PCD 保存、文件库刷新）与实时建图一致。
+- **API**：`MappingBridge.startReplay/cancelReplay`、`MappingStatus.replay`；`MappingTaskController.startReplay/retryReplay/importAndStartReplay/isReplay/replayFileName/replayPath/lastReplayPath/replayStatus`；`FileManagerPage(onReplayFile:)` 由 `AppShell` 注入（任务进行中拒绝并 SnackBar `任务进行中，请先停止`）。
+- **文件**：新增 `android/.../LoopbackPcapReplay.java`，恢复 `PcapReader.java`（来自 0.14 初始提交，去掉 BOM）；`MappingBridge.java` 增 startReplay/cancelReplay/replay 状态（control 线程串行）；`MappingBridge` 的 `stopMapping`/`dispose` 也会先停回放。Dart 侧无新增依赖。
+
+### 11.3 0.16 实测（最终 APK `releases/mobilescaner-0.16.0-debug.apk`，2400×1080）
+- 最终 APK：152,043,041 B，SHA-256 `283A7C02…E3600`（完整值见 evidence）；`flutter analyze` clean；`flutter test` **200 passed**。
+- 选择器导入 `mid360_archive.zz` → 51,666/51,666 发送 → 自动保存 `L_20261224_075105_H.pcd` 4,558,799 B（284,915 点 / 748 匹配 / 46.7 ms，99.5% 点包，tracked=true）；第二次 283,489 点 / 756 / 72.8 ms。
+- 选择器导入 `mid360_sample.pcap` → 52,178/52,178 → 自动保存 `L_20261224_074628_H.pcd` 4,602,975 B（47,072/47,608 点，IMU 100%，tracked=true）。
+- 文件菜单 `回放测试`（`.zz`）→ 266,281 点 / 719 匹配 / 127.6 ms，tracked=true，自动保存 PCD。
+- 注销 → 激活页（Capture 风格）→ 输入 `246-813-579-D58` → 重新进入；库保留。
+- 系统文件选择器在模拟器上为外部竖屏界面，选完回应用横屏；这是 Android DocumentsUI 自身行为。
+- 仍待真机验证 10 Hz 实时建图与长时运行；其余限制见 README §5 与 evidence/0.16/verification.txt。

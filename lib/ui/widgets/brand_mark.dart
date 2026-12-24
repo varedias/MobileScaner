@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../../theme.dart';
 
@@ -26,18 +26,18 @@ class BrandMark extends StatelessWidget {
             gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: <Color>[Color(0xFF1D4B48), Color(0xFF12313A)],
+              colors: <Color>[Color(0xFF0B74B0), Color(0xFF005B8F)],
             ),
-            border: Border.all(color: const Color(0xFF2F6059), width: 1),
+            border: Border.all(color: const Color(0xFF00476F), width: 1),
             boxShadow: showGlow
                 ? <BoxShadow>[
                     BoxShadow(
-                      color: PtColors.accent.withValues(alpha: 0.10),
+                      color: PtColors.accent.withValues(alpha: 0.22),
                       blurRadius: size * 0.6,
                       spreadRadius: 1,
                     ),
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.36),
+                      color: Colors.black.withValues(alpha: 0.18),
                       blurRadius: size * 0.35,
                       offset: Offset(0, size * 0.12),
                     ),
@@ -48,7 +48,7 @@ class BrandMark extends StatelessWidget {
             child: CustomPaint(
               size: Size.square(size * 0.62),
               painter: const CubeGlyphPainter(
-                color: PtColors.accent,
+                color: Colors.white,
                 strokeWidth: 1.8,
               ),
             ),

@@ -48,6 +48,7 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
     private volatile boolean active;
     private volatile String engineId = "fastlio2";
     private LiveIngestReceiver receiver;
+    private LoopbackPcapReplay replay;
     private boolean disposed;
 
     public MappingBridge(Activity activity) {
@@ -79,6 +80,12 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
                 break;
             case "snapshotPcd":
                 control.execute(() -> guarded(result, () -> snapshotPcd(stringArg(call.arguments), args(call.arguments))));
+                break;
+            case "startReplay":
+                control.execute(() -> guarded(result, () -> startReplay(args(call.arguments))));
+                break;
+            case "cancelReplay":
+                control.execute(() -> guarded(result, this::cancelReplay));
                 break;
             default:
                 main.post(() -> result.notImplemented());
@@ -124,6 +131,7 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
 
     private JSONObject startMapping(JSONObject args) throws Exception {
         if (active) throw new IllegalStateException("已有任务正在运行，请先停止");
+        stopReplayLocked();
         String engine = optString(args, "engine", engineId);
         String archivePath = optString(args, "archivePath", "");
         String trajectoryPath = optString(args, "trajectoryPath", "");
@@ -175,6 +183,8 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
     }
 
     private JSONObject stopMapping(JSONObject args) throws Exception {
+        // Make sure a test replay (if any) stops feeding the receiver first.
+        stopReplayLocked();
         LiveIngestReceiver toClose;
         synchronized (lifecycle) {
             toClose = receiver;
@@ -216,6 +226,70 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         } catch (Exception e) {
             out.put("telemetry", new JSONObject());
         }
+        out.put("replay", replayJson());
+        return out;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Import-test replay (classic PCAP -> radar loopback -> normal capture pipeline)
+    // ---------------------------------------------------------------------------------------------
+
+    private JSONObject startReplay(JSONObject args) throws Exception {
+        if (!active) throw new IllegalStateException("请先开始建图，再回放测试文件");
+        String path = optString(args, "path", "");
+        if (path.isEmpty()) throw new IllegalArgumentException("缺少回放文件路径");
+        double speed = optDouble(args, "speed", 0.5);
+        if (speed <= 0 || speed > 8) throw new IllegalArgumentException("回放速度无效");
+        stopReplayLocked();
+        LoopbackPcapReplay next = new LoopbackPcapReplay(new File(path), speed, 56301, 56401);
+        next.start();
+        replay = next;
+        android.util.Log.i(TAG, "replay started path=" + path + " speed=" + speed + " total=" + next.total());
+        JSONObject out = ok();
+        out.put("started", true);
+        out.put("total", next.total());
+        out.put("speed", speed);
+        return out;
+    }
+
+    private JSONObject cancelReplay() throws Exception {
+        stopReplayLocked();
+        JSONObject out = ok();
+        out.put("cancelled", true);
+        return out;
+    }
+
+    private void stopReplayLocked() {
+        LoopbackPcapReplay current = replay;
+        replay = null;
+        if (current != null) {
+            current.close();
+            android.util.Log.i(TAG, "replay closed sent=" + current.sent() + "/" + current.total() + " finished=" + current.isFinished());
+        }
+    }
+
+    private JSONObject replayJson() throws Exception {
+        LoopbackPcapReplay current = replay;
+        JSONObject out = new JSONObject();
+        if (current == null) {
+            out.put("running", false);
+            out.put("finished", false);
+            out.put("error", "");
+            out.put("sent", 0);
+            out.put("total", 0);
+            out.put("pointSent", 0);
+            out.put("imuSent", 0);
+            out.put("speed", 0.5);
+            return out;
+        }
+        out.put("running", current.isRunning());
+        out.put("finished", current.isFinished());
+        out.put("error", current.error());
+        out.put("sent", current.sent());
+        out.put("total", current.total());
+        out.put("pointSent", current.pointSent());
+        out.put("imuSent", current.imuSent());
+        out.put("speed", current.speed());
         return out;
     }
 
@@ -249,6 +323,7 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         }
         try {
             control.execute(() -> {
+                stopReplayLocked();
                 LiveIngestReceiver toClose;
                 synchronized (lifecycle) {
                     toClose = receiver;
@@ -331,6 +406,18 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
     private static String optString(JSONObject args, String key, String fallback) {
         String value = args.optString(key, fallback);
         return value == null ? fallback : value.trim();
+    }
+
+    private static double optDouble(JSONObject args, String key, double fallback) {
+        Object value = args.opt(key);
+        if (value instanceof Number) return ((Number) value).doubleValue();
+        if (value instanceof String) {
+            try {
+                return Double.parseDouble(((String) value).trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
     }
 
     private static int optInt(JSONObject args, String key, int fallback) {

@@ -7,225 +7,326 @@ import '../../task/task_phase.dart';
 import '../../theme.dart';
 import 'live_widgets.dart';
 
-/// Top HUD shown while a task is starting / capturing / stopping and in the
-/// terminal view after the result panel has been dismissed.
+/// Left control card shown while a task is starting / capturing / stopping:
 ///
-/// Layout:
-///  * brand row: brand + "PointTrail", status button 「状态」;
-///  * engine row (live mode): engine chip (current engine + match label),
-///    tappable when idle/terminal but not during capture; archive mode shows a
-///    「保存录包」 badge instead;
-///  * three metrics: live → 注册点数 / `<matchLabel>` / 单帧耗时 from the SLAM
-///    telemetry; archive → 点云包 / IMU 包 / 采集大小 from the acquisition stats;
-///    values are `—` before any data arrives;
-///  * elapsed clock + task base name (portrait: slim strip; landscape: compact
-///    card beside the metrics);
-///  * a calm hint while waiting for radar data.
+///  * status pill (`task.statusLabel`: 实时建图中 / 回放建图中 / 录包中) + 状态;
+///  * engine chip (live mode; informational while active) or 保存录包 badge;
+///  * replay block while `task.isReplay`: `回放测试 · <file>` + `sent / total 包`
+///    progress from `task.replayStatus` (waiting-for-radar is hidden then);
+///  * three metrics — live: 注册点数 / `<matchLabel>` / 单帧耗时;
+///    archive: 点云包 / IMU 包 / 采集大小; `—` before data;
+///  * elapsed + task base name, optional short 等待数据 chip;
+///  * pinned amber stop button (`停止并保存 PCD` / `停止并保存录包`).
 ///
-/// On wide (landscape) screens the brand, engine chip, status pill and status
-/// button share one row, and the elapsed/base-name card sits beside the metrics
-/// so the HUD stays short and the cloud keeps most of the 360 px height.
+/// The upper part scrolls when the 1.3× text scale or a short 800×360 window
+/// needs more room; the stop button always stays visible at the bottom.
 class LiveHud extends StatelessWidget {
   const LiveHud({
     super.key,
     required this.task,
     required this.onStatusTap,
     required this.onEngineTap,
-    this.compact = false,
+    required this.onStop,
   });
 
   final MappingTaskController task;
   final VoidCallback onStatusTap;
   final VoidCallback onEngineTap;
-
-  /// Wide/short layout (landscape phone).
-  final bool compact;
+  final VoidCallback onStop;
 
   @override
   Widget build(BuildContext context) {
     final live = task.mode == CaptureOutputMode.liveMapping;
     final phase = task.phase;
-    final warn = phase == TaskPhase.failed;
-    final active = task.isActive;
+    final replay = task.isReplay;
+    final stopping = phase == TaskPhase.stopping;
+    final starting = phase == TaskPhase.starting;
 
-    final brand = const LiveBrand(size: 30, fontSize: 20);
-    final statusButton = LivePillButton(
-      key: const ValueKey<String>('live-status-button'),
-      label: '状态',
-      icon: Icons.article_outlined,
-      semanticLabel: '打开任务状态面板',
-      onTap: onStatusTap,
-    );
-    final statusPill = ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: compact ? 180 : 150),
-      child: LiveStatusPill(
-        label: task.statusLabel,
-        active: active && phase == TaskPhase.capturing,
-        warn: warn,
-      ),
-    );
-    final engine = live
-        ? EngineChipButton(
-            name: task.engineName,
-            matchLabel: task.matchLabel,
-            enabled: !active,
-            onTap: onEngineTap,
-          )
-        : const LiveModeBadge(
-            label: '保存录包',
-            icon: Icons.fiber_manual_record_rounded,
-          );
-    final metrics = _LiveMetrics(task: task);
-    final session = _LiveSessionInfo(task: task);
-
-    final waiting = task.waitingForRadar
-        ? const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: _WaitingForRadarHint(),
-          )
-        : null;
-
-    final Widget content;
-    if (compact) {
-      content = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              // Brand and engine share the spare width in the compact HUD so
-              // both can ellipsize safely under large text scales.
-              Expanded(
-                flex: 5,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  heightFactor: 1.0,
-                  child: brand,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 5,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  heightFactor: 1.0,
-                  child: engine,
-                ),
-              ),
-              const SizedBox(width: 8),
-              statusPill,
-              const SizedBox(width: 6),
-              statusButton,
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              Expanded(child: metrics),
-              const SizedBox(width: 8),
-              session,
-            ],
-          ),
-          if (waiting != null) waiting,
-        ],
-      );
+    final LiveTone tone;
+    if (phase == TaskPhase.failed) {
+      tone = LiveTone.warn;
+    } else if (phase == TaskPhase.completed) {
+      tone = LiveTone.success;
+    } else if (task.isActive) {
+      tone = LiveTone.active;
     } else {
-      content = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  heightFactor: 1.0,
-                  child: LiveBrand(size: 30, fontSize: 20),
-                ),
-              ),
-              const SizedBox(width: 6),
-              statusButton,
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  heightFactor: 1.0,
-                  child: engine,
-                ),
-              ),
-              const SizedBox(width: 8),
-              statusPill,
-            ],
-          ),
-          const SizedBox(height: 6),
-          metrics,
-          const SizedBox(height: 6),
-          Align(
-            alignment: Alignment.centerLeft,
-            heightFactor: 1.0,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
-              child: session,
-            ),
-          ),
-          if (waiting != null) waiting,
-        ],
-      );
+      tone = LiveTone.neutral;
     }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-      child: content,
+    final String stopLabel;
+    final IconData stopIcon;
+    if (stopping) {
+      stopLabel = '正在收尾并保存…';
+      stopIcon = Icons.hourglass_top_rounded;
+    } else if (starting) {
+      stopLabel = '准备中…';
+      stopIcon = Icons.hourglass_empty_rounded;
+    } else if (live) {
+      stopLabel = '停止并保存 PCD';
+      stopIcon = Icons.stop_circle_outlined;
+    } else {
+      stopLabel = '停止并保存录包';
+      stopIcon = Icons.stop_circle_outlined;
+    }
+    final canStop = task.canStop && !stopping && !starting;
+
+    final upper = <Widget>[
+      Row(
+        children: <Widget>[
+          Flexible(
+            child: LiveStatusPill(label: task.statusLabel, tone: tone),
+          ),
+          const Spacer(),
+          const SizedBox(width: 6),
+          LivePillButton(
+            key: const ValueKey<String>('live-status-button'),
+            label: '状态',
+            icon: Icons.article_outlined,
+            semanticLabel: '打开任务状态面板',
+            onTap: onStatusTap,
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          if (live)
+            Flexible(
+              child: EngineChipButton(
+                name: task.engineName,
+                matchLabel: task.matchLabel,
+                enabled: !task.isActive,
+                onTap: onEngineTap,
+              ),
+            )
+          else
+            const LiveModeBadge(
+              label: '保存录包',
+              icon: Icons.fiber_manual_record_rounded,
+            ),
+        ],
+      ),
+      if (replay) ...<Widget>[
+        const SizedBox(height: 8),
+        _ReplayBlock(task: task),
+      ],
+      const SizedBox(height: 8),
+      _LiveMetrics(task: task),
+      const SizedBox(height: 7),
+      _SessionLine(task: task),
+      if (task.waitingForRadar) ...<Widget>[
+        const SizedBox(height: 6),
+        const _WaitingChip(),
+      ],
+    ];
+
+    return Container(
+      key: const ValueKey<String>('live-hud-panel'),
+      decoration: liveCardDecoration(),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey<String>('live-hud-scroll'),
+              physics: const ClampingScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: upper,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          LiveActionButton(
+            key: const ValueKey<String>('live-stop'),
+            label: stopLabel,
+            icon: stopIcon,
+            warning: true,
+            height: 44,
+            onPressed: canStop ? onStop : null,
+          ),
+        ],
+      ),
     );
   }
 }
 
-/// Calm (non-error) hint shown while live mapping has not received any radar
-/// packet yet.
-class _WaitingForRadarHint extends StatelessWidget {
-  const _WaitingForRadarHint();
+/// Compact `等待数据` state while live capture has no radar packets yet.
+/// Hidden for replay (`task.waitingForRadar` is already false then).
+class _WaitingChip extends StatelessWidget {
+  const _WaitingChip();
 
   @override
   Widget build(BuildContext context) {
     return Container(
       key: const ValueKey<String>('live-waiting-radar'),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: BoxDecoration(
-        color: const Color(0xE6102836),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF24485C)),
+        color: const Color(0xFFF0F9FF),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFBAE6FD)),
       ),
       child: const Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: Icon(
-              Icons.wifi_tethering_rounded,
-              size: 15,
-              color: PtColors.info,
-            ),
-          ),
-          SizedBox(width: 7),
-          Expanded(
+          Icon(Icons.hourglass_top_rounded, size: 13, color: PtColors.info),
+          SizedBox(width: 5),
+          Flexible(
             child: Text(
-              '等待雷达数据…请确认 Mid-360 已向本机推流',
-              key: ValueKey<String>('live-waiting-radar-text'),
+              '等待数据',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                height: 1.35,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
                 color: PtColors.info,
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Replay progress block: `回放测试 · <file>` and `sent / total 包` + bar.
+class _ReplayBlock extends StatelessWidget {
+  const _ReplayBlock({required this.task});
+
+  final MappingTaskController task;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = task.replayStatus;
+    final total = status.total;
+    final sent = status.sent;
+    final progress = total > 0
+        ? (sent / total).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    final file = task.replayFileName ?? '';
+    return Container(
+      key: const ValueKey<String>('live-replay-block'),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF4F8FC),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: PtColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.replay_rounded,
+                size: 13,
+                color: PtColors.accent,
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  '回放测试 · $file',
+                  key: const ValueKey<String>('live-replay-indicator'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.25,
+                    color: PtColors.textSoft,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 4,
+                    backgroundColor: const Color(0xFFE2E8F0),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '$sent / $total 包',
+                key: const ValueKey<String>('live-replay-progress'),
+                maxLines: 1,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                  color: PtColors.muted,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Elapsed clock + task base name (`L_<timestamp>_H`).
+class _SessionLine extends StatelessWidget {
+  const _SessionLine({required this.task});
+
+  final MappingTaskController task;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = task.baseName?.trim();
+    final hasBase = base != null && base.isNotEmpty;
+    return Row(
+      key: const ValueKey<String>('live-hud-session'),
+      children: <Widget>[
+        const Icon(Icons.schedule_rounded, size: 13, color: PtColors.muted),
+        const SizedBox(width: 5),
+        Text(
+          formatClock(task.elapsed),
+          key: const ValueKey<String>('live-hud-elapsed'),
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            height: 1.25,
+            color: PtColors.textSoft,
+            fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+          ),
+        ),
+        if (hasBase) ...<Widget>[
+          const SizedBox(width: 6),
+          const Text(
+            '·',
+            style: TextStyle(fontSize: 11.5, color: PtColors.faint),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              base,
+              key: const ValueKey<String>('live-hud-base-name'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                height: 1.25,
+                color: PtColors.muted,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -276,18 +377,11 @@ class _LiveMetrics extends StatelessWidget {
     return Container(
       key: const ValueKey<String>('live-metrics-card'),
       decoration: BoxDecoration(
-        color: const Color(0xE6122331),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF21394A)),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 16,
-            offset: const Offset(0, 5),
-          ),
-        ],
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFEEF2F6)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 8, 10, 9),
+      padding: const EdgeInsets.fromLTRB(9, 6, 7, 7),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -302,7 +396,7 @@ class _LiveMetrics extends StatelessWidget {
           Expanded(
             flex: 10,
             child: Padding(
-              padding: const EdgeInsets.only(left: 8),
+              padding: const EdgeInsets.only(left: 6),
               child: _MetricCell(
                 label: labelB,
                 value: valueB,
@@ -313,7 +407,7 @@ class _LiveMetrics extends StatelessWidget {
           Expanded(
             flex: 10,
             child: Padding(
-              padding: const EdgeInsets.only(left: 8),
+              padding: const EdgeInsets.only(left: 6),
               child: _MetricCell(
                 label: labelC,
                 value: valueC,
@@ -348,9 +442,9 @@ class _MetricCell extends StatelessWidget {
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: PtText.metricLabel.copyWith(fontSize: 11),
+          style: PtText.metricLabel.copyWith(fontSize: 10.5),
         ),
-        const SizedBox(height: 3),
+        const SizedBox(height: 2),
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
@@ -358,89 +452,10 @@ class _MetricCell extends StatelessWidget {
             value,
             key: valueKey,
             maxLines: 1,
-            style: PtText.metricValue.copyWith(fontSize: 21),
+            style: PtText.metricValue.copyWith(fontSize: 19),
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Elapsed clock + task base name (`L_<timestamp>_H`).
-class _LiveSessionInfo extends StatelessWidget {
-  const _LiveSessionInfo({required this.task});
-
-  final MappingTaskController task;
-
-  @override
-  Widget build(BuildContext context) {
-    final elapsed = formatClock(task.elapsed);
-    final base = task.baseName?.trim();
-    final hasBase = base != null && base.isNotEmpty;
-    // Wide/short layout is handled by the caller choosing this card variant via
-    // the parent's compact flag; we render the slim pill by default and let the
-    // compact HUD wrap it in a card through `_SessionCard` below.
-    return _SessionStrip(elapsed: elapsed, baseName: hasBase ? base : null);
-  }
-}
-
-class _SessionStrip extends StatelessWidget {
-  const _SessionStrip({required this.elapsed, required this.baseName});
-
-  final String elapsed;
-  final String? baseName;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: const ValueKey<String>('live-hud-session'),
-      padding: const EdgeInsets.fromLTRB(9, 5, 10, 5),
-      decoration: BoxDecoration(
-        color: const Color(0xCC0D1B27),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: PtColors.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Icon(Icons.schedule_rounded, size: 13, color: PtColors.accent),
-          const SizedBox(width: 5),
-          Text(
-            elapsed,
-            key: const ValueKey<String>('live-hud-elapsed'),
-            style: const TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              height: 1.25,
-              color: PtColors.text,
-              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-            ),
-          ),
-          if (baseName != null) ...<Widget>[
-            const SizedBox(width: 6),
-            const Text(
-              '·',
-              style: TextStyle(fontSize: 11.5, color: PtColors.faint),
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                baseName!,
-                key: const ValueKey<String>('live-hud-base-name'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  height: 1.25,
-                  color: PtColors.muted,
-                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

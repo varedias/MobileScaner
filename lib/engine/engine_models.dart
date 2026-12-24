@@ -102,7 +102,7 @@ class MappingBootstrap {
       cacheDir: _string(json['cacheDir']).trim(),
       filesDir: _string(json['filesDir']).trim(),
       externalFilesDir: _string(json['externalFilesDir']).trim(),
-      version: _string(json['version'], '0.15.0').trim(),
+      version: _string(json['version'], '0.16.0').trim(),
       build: _int(json['build']),
       defaultPointPort: _int(json['defaultPointPort'], 56311),
       defaultImuPort: _int(json['defaultImuPort'], 56411),
@@ -237,16 +237,63 @@ class MappingTelemetry {
 }
 
 /// Reply of `status`: whether a mapping task is active plus the latest telemetry.
+/// State of the optional in-app PCAP replay used by the "import test" flow.
+///
+/// The replay sends raw recorded Mid-360 payloads back into the device's radar
+/// loopback ports, so it exercises the exact same Capture receiver → SLAM →
+/// shared viewer path as a live sensor (no special-case algorithm code).
+class ReplayStatus {
+  const ReplayStatus({
+    this.running = false,
+    this.finished = false,
+    this.error = '',
+    this.sent = 0,
+    this.total = 0,
+    this.pointSent = 0,
+    this.imuSent = 0,
+    this.speed = 0.5,
+  });
+
+  static const ReplayStatus idle = ReplayStatus();
+
+  final bool running;
+  final bool finished;
+  final String error;
+  final int sent;
+  final int total;
+  final int pointSent;
+  final int imuSent;
+  final double speed;
+
+  bool get hasError => error.trim().isNotEmpty;
+
+  factory ReplayStatus.fromJson(Object? raw) {
+    final json = _map(raw);
+    return ReplayStatus(
+      running: _bool(json['running']),
+      finished: _bool(json['finished']),
+      error: _string(json['error']).trim(),
+      sent: _int(json['sent']),
+      total: _int(json['total']),
+      pointSent: _int(json['pointSent']),
+      imuSent: _int(json['imuSent']),
+      speed: _double(json['speed'], 0.5),
+    );
+  }
+}
+
 class MappingStatus {
   const MappingStatus({
     this.active = false,
     this.engineId = '',
     this.telemetry = MappingTelemetry.idle,
+    this.replay = ReplayStatus.idle,
   });
 
   final bool active;
   final String engineId;
   final MappingTelemetry telemetry;
+  final ReplayStatus replay;
 
   factory MappingStatus.fromJson(Object? raw) {
     final json = _map(raw);
@@ -254,6 +301,7 @@ class MappingStatus {
       active: _bool(json['active']),
       engineId: _string(json['engineId']),
       telemetry: MappingTelemetry.fromJson(json['telemetry']),
+      replay: ReplayStatus.fromJson(json['replay']),
     );
   }
 }

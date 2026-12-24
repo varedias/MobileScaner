@@ -12,100 +12,129 @@ const List<String> kPtFontFallback = <String>[
   'Microsoft YaHei',
 ];
 
-/// PointTrail dark palette (tokens from the bridge contract + reference UI).
+/// PointTrail light palette — borrowed from the Capture reference UI
+/// (white cards on a soft grey-blue page, blue primary, green action buttons,
+/// amber stop, light-blue active tabs).
+///
+/// Token names are kept stable from the previous dark palette so every page
+/// and shared widget continues to compile; only the values changed.
 abstract final class PtColors {
-  static const Color bg = Color(0xFF060B12);
-  static const Color bgDeep = Color(0xFF04080D);
-  static const Color surface = Color(0xFF0E1B26);
-  static const Color surfaceRaised = Color(0xFF12222F);
-  static const Color surfaceHigh = Color(0xFF1A3343);
-  static const Color border = Color(0xFF1E3442);
-  static const Color borderStrong = Color(0xFF2B4A5C);
+  // ---- Surfaces -----------------------------------------------------------
+  static const Color bg = Color(0xFFF3F6FA);
+  static const Color bgDeep = Color(0xFFE9EFF6);
+  static const Color surface = Color(0xFFFFFFFF);
+  static const Color surfaceRaised = Color(0xFFF8FAFC);
+  static const Color surfaceHigh = Color(0xFFEEF3F8);
+  static const Color border = Color(0xFFE5E7EB);
+  static const Color borderStrong = Color(0xFFCBD5E1);
 
-  static const Color accent = Color(0xFF63E6C4);
-  static const Color accentBright = Color(0xFF8CF5DA);
-  static const Color accentDeep = Color(0xFF1D8C7A);
-  static const Color accentSurface = Color(0xFF152D36);
-  static const Color accentInk = Color(0xFF04211D);
+  // ---- Brand / action -----------------------------------------------------
+  /// Capture primary blue (#005B8F).
+  static const Color accent = Color(0xFF005B8F);
+  static const Color accentBright = Color(0xFF0B74B0);
+  static const Color accentDeep = Color(0xFF00476F);
 
-  static const Color text = Color(0xFFE8F0F5);
-  static const Color textSoft = Color(0xFFC3D2DC);
-  static const Color muted = Color(0xFF8CA0AE);
-  static const Color faint = Color(0xFF5F7584);
+  /// Light-blue active tab / selected chip fill (#DCEBFB).
+  static const Color accentSurface = Color(0xFFDCEBFB);
 
-  static const Color warning = Color(0xFFF5A65B);
-  static const Color warningBright = Color(0xFFFFC98A);
-  static const Color warningSurface = Color(0xFF3A2A1E);
-  static const Color warningBorder = Color(0xFF5C4128);
-  static const Color danger = Color(0xFFFF8676);
-  static const Color dangerSurface = Color(0xFF3D1F1D);
-  static const Color info = Color(0xFF86CBEF);
+  /// Text/icon colour on [accent] (white) — also the legacy `accentInk` token.
+  static const Color accentInk = Color(0xFFFFFFFF);
 
-  static const Color panelTop = Color(0xF7142634);
-  static const Color panelBottom = Color(0xF60A151F);
-  static const Color glass = Color(0xE612222F);
-  static const Color glassStrong = Color(0xF20E1B26);
-  static const Color scrimBlack = Color(0x33000000);
+  /// Capture-style green primary action (#16A34A).
+  static const Color success = Color(0xFF16A34A);
+  static const Color successBright = Color(0xFF15803D);
+  static const Color successSurface = Color(0xFFDCFCE7);
+  static const Color successBorder = Color(0xFF86EFAC);
 
-  /// Dark translucent plate behind the brand wordmark on a light map backdrop
-  /// (keeps the white "PointTrail" wordmark at high contrast).
-  static const Color headerPlate = Color(0xF212222F);
+  /// Teal secondary accent (#00A3A3).
+  static const Color teal = Color(0xFF00A3A3);
 
-  /// Text/icon colours used on the light map backdrop option.
+  /// Active / selected-tab ink (#005B8F is [accent]; this is the dark blue
+  /// used on the light-blue fill).
+  static const Color primary = Color(0xFF005B8F);
+  static const Color primarySurface = Color(0xFFDCEBFB);
+
+  // ---- Text ---------------------------------------------------------------
+  static const Color text = Color(0xFF1F2937);
+  static const Color textSoft = Color(0xFF334155);
+  static const Color muted = Color(0xFF64748B);
+  static const Color faint = Color(0xFF94A3B8);
+
+  // ---- Feedback -----------------------------------------------------------
+  /// Amber used by the stop-and-save button.
+  static const Color warning = Color(0xFFD97706);
+  static const Color warningBright = Color(0xFFB45309);
+  static const Color warningSurface = Color(0xFFFEF3C7);
+  static const Color warningBorder = Color(0xFFFDE68A);
+  static const Color danger = Color(0xFFDC2626);
+  static const Color dangerSurface = Color(0xFFFEE2E2);
+  static const Color info = Color(0xFF0369A1);
+
+  // ---- Legacy surface aliases (now white / light) -------------------------
+  static const Color panelTop = Color(0xFFFFFFFF);
+  static const Color panelBottom = Color(0xFFF8FAFC);
+  static const Color glass = Color(0xFFFFFFFF);
+  static const Color glassStrong = Color(0xFFFFFFFF);
+  static const Color scrimBlack = Color(0x66000000);
+
+  /// Plate behind the brand wordmark on a map backdrop (light now).
+  static const Color headerPlate = Color(0xFFFFFFFF);
+
+  /// Text/icon colours used by the viewer's light map backdrop option.
   static const Color lightSurface = Color(0xEAF3F6F9);
   static const Color lightBorder = Color(0xFFCAD6DE);
   static const Color lightText = Color(0xFF10202B);
   static const Color lightMuted = Color(0xFF4D616F);
 }
 
-/// Corner radii shared by cards, panel, buttons and tiles.
+/// Corner radii shared by cards, panels, buttons and tiles.
 abstract final class PtRadii {
-  static const double panel = 26;
-  static const double card = 18;
-  static const double tile = 15;
-  static const double button = 14;
-  static const double chip = 11;
-  static const double field = 12;
-  static const double fab = 19;
+  static const double panel = 20;
+  static const double card = 14;
+  static const double tile = 12;
+  static const double button = 12;
+  static const double chip = 10;
+  static const double field = 10;
+  static const double fab = 18;
 }
 
 /// Common type styles. Sizes are logical pixels and respect the system text
 /// scaler wherever they are used with `Text`.
 abstract final class PtText {
   static const TextStyle brand = TextStyle(
-    fontSize: 25,
+    fontSize: 22,
     fontWeight: FontWeight.w700,
-    letterSpacing: -0.4,
+    letterSpacing: -0.3,
     height: 1.1,
     color: PtColors.text,
   );
 
   static const TextStyle panelTitle = TextStyle(
-    fontSize: 21,
+    fontSize: 19,
     fontWeight: FontWeight.w700,
-    letterSpacing: -0.2,
-    height: 1.15,
+    letterSpacing: -0.1,
+    height: 1.2,
     color: PtColors.text,
   );
 
   static const TextStyle heroTitle = TextStyle(
-    fontSize: 30,
+    fontSize: 26,
     fontWeight: FontWeight.w700,
-    letterSpacing: -0.4,
+    letterSpacing: -0.3,
     height: 1.15,
     color: PtColors.text,
   );
 
   static const TextStyle section = TextStyle(
-    fontSize: 13,
-    fontWeight: FontWeight.w600,
+    fontSize: 12.5,
+    fontWeight: FontWeight.w700,
     letterSpacing: 0.3,
     height: 1.2,
     color: PtColors.muted,
   );
 
   static const TextStyle tileTitle = TextStyle(
-    fontSize: 14.5,
+    fontSize: 13.5,
     fontWeight: FontWeight.w600,
     height: 1.2,
     color: PtColors.text,
@@ -121,12 +150,12 @@ abstract final class PtText {
   static const TextStyle body = TextStyle(
     fontSize: 14,
     fontWeight: FontWeight.w400,
-    height: 1.45,
+    height: 1.4,
     color: PtColors.text,
   );
 
   static const TextStyle bodyStrong = TextStyle(
-    fontSize: 14.5,
+    fontSize: 14,
     fontWeight: FontWeight.w600,
     height: 1.35,
     color: PtColors.text,
@@ -169,7 +198,7 @@ abstract final class PtText {
   );
 
   static const TextStyle metricValue = TextStyle(
-    fontSize: 22,
+    fontSize: 21,
     fontWeight: FontWeight.w700,
     height: 1.15,
     letterSpacing: -0.3,
@@ -180,7 +209,7 @@ abstract final class PtText {
   static const TextStyle mono = TextStyle(
     fontSize: 12.5,
     fontWeight: FontWeight.w500,
-    height: 1.5,
+    height: 1.45,
     color: PtColors.textSoft,
     fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
   );
@@ -197,45 +226,52 @@ abstract final class PtText {
       style.copyWith(color: color);
 }
 
-/// Builds the Material 3 dark theme used across the app. A single theme is
-/// intentional: PointTrail is a dark map-first tool, and the `background`
-/// visual setting only affects the native map/legend contrast.
+/// Builds the Material 3 light theme used across the app: Capture-style white
+/// cards on a soft grey-blue page, blue primary accents and green actions.
 ThemeData buildPointTrailTheme() {
   const fallbackFonts = kPtFontFallback;
   const scheme = ColorScheme(
-    brightness: Brightness.dark,
+    brightness: Brightness.light,
     primary: PtColors.accent,
-    onPrimary: PtColors.accentInk,
-    secondary: PtColors.accent,
-    onSecondary: PtColors.accentInk,
+    onPrimary: Colors.white,
+    secondary: PtColors.teal,
+    onSecondary: Colors.white,
     error: PtColors.danger,
-    onError: Color(0xFF2A0906),
+    onError: Colors.white,
     surface: PtColors.surface,
     onSurface: PtColors.text,
-    surfaceContainerHighest: PtColors.surfaceRaised,
+    surfaceContainerHighest: PtColors.surfaceHigh,
     onSurfaceVariant: PtColors.muted,
-    outline: PtColors.border,
+    outline: PtColors.borderStrong,
     outlineVariant: PtColors.border,
     shadow: Colors.black,
     scrim: Colors.black,
     inverseSurface: PtColors.text,
-    onInverseSurface: PtColors.surface,
-    inversePrimary: PtColors.accentDeep,
+    onInverseSurface: Colors.white,
+    inversePrimary: PtColors.accentSurface,
+    primaryContainer: PtColors.accentSurface,
+    onPrimaryContainer: PtColors.accentDeep,
+    secondaryContainer: Color(0xFFCCFBF1),
+    onSecondaryContainer: Color(0xFF134E4A),
+    surfaceContainerLow: Color(0xFFF8FAFC),
+    surfaceContainer: Color(0xFFF1F5F9),
+    surfaceContainerHigh: Color(0xFFEEF3F8),
   );
 
   final base = ThemeData(
     useMaterial3: true,
-    brightness: Brightness.dark,
+    brightness: Brightness.light,
     colorScheme: scheme,
     scaffoldBackgroundColor: PtColors.bg,
     canvasColor: PtColors.surface,
+    cardColor: PtColors.surface,
     fontFamily: 'InstrumentSans',
     fontFamilyFallback: fallbackFonts,
     visualDensity: VisualDensity.standard,
     splashFactory: InkRipple.splashFactory,
     splashColor: PtColors.accent.withValues(alpha: 0.08),
-    highlightColor: PtColors.accent.withValues(alpha: 0.04),
-    hoverColor: Colors.white.withValues(alpha: 0.04),
+    highlightColor: PtColors.accent.withValues(alpha: 0.05),
+    hoverColor: Colors.black.withValues(alpha: 0.03),
     dividerColor: PtColors.border,
     disabledColor: PtColors.faint,
   );
@@ -249,6 +285,34 @@ ThemeData buildPointTrailTheme() {
 
   return base.copyWith(
     textTheme: textTheme,
+    cardTheme: CardThemeData(
+      color: PtColors.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 1,
+      shadowColor: Colors.black.withValues(alpha: 0.10),
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(PtRadii.card),
+        side: const BorderSide(color: PtColors.border),
+      ),
+    ),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: PtColors.surface,
+      foregroundColor: PtColors.text,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      iconTheme: IconThemeData(color: PtColors.textSoft, size: 22),
+      titleTextStyle: TextStyle(
+        fontFamily: 'InstrumentSans',
+        fontFamilyFallback: fallbackFonts,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        color: PtColors.text,
+        height: 1.2,
+      ),
+    ),
     iconTheme: const IconThemeData(color: PtColors.textSoft, size: 22),
     dividerTheme: const DividerThemeData(
       color: PtColors.border,
@@ -259,21 +323,20 @@ ThemeData buildPointTrailTheme() {
       waitDuration: const Duration(milliseconds: 450),
       preferBelow: true,
       decoration: BoxDecoration(
-        color: const Color(0xFF1C3646),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: PtColors.borderStrong),
-        boxShadow: const <BoxShadow>[
+        color: PtColors.text,
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black54,
-            blurRadius: 14,
-            offset: Offset(0, 4),
+            color: Colors.black.withValues(alpha: 0.18),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
       textStyle: const TextStyle(
         fontFamily: 'InstrumentSans',
         fontFamilyFallback: kPtFontFallback,
-        color: PtColors.text,
+        color: Colors.white,
         fontSize: 12,
         fontWeight: FontWeight.w500,
         height: 1.3,
@@ -282,38 +345,33 @@ ThemeData buildPointTrailTheme() {
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: const Color(0xFF1A3444),
-      elevation: 0,
-      // Default margin: keep the floating SnackBar clear of the FAB row.
-      insetPadding: const EdgeInsets.fromLTRB(14, 0, 14, 78),
+      backgroundColor: PtColors.text,
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       contentTextStyle: const TextStyle(
         fontFamily: 'InstrumentSans',
         fontFamilyFallback: kPtFontFallback,
-        color: PtColors.text,
+        color: Colors.white,
         fontSize: 13.5,
         fontWeight: FontWeight.w500,
         height: 1.35,
       ),
-      actionTextColor: PtColors.accent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: PtColors.borderStrong),
-      ),
+      actionTextColor: const Color(0xFF93C5FD),
       dismissDirection: DismissDirection.horizontal,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: const Color(0xFF0F1E2A),
+      backgroundColor: PtColors.surface,
       surfaceTintColor: Colors.transparent,
-      elevation: 0,
+      elevation: 3,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-        side: const BorderSide(color: PtColors.borderStrong),
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: PtColors.border),
       ),
       titleTextStyle: const TextStyle(
         fontFamily: 'InstrumentSans',
         fontFamilyFallback: kPtFontFallback,
         color: PtColors.text,
-        fontSize: 19,
+        fontSize: 18,
         fontWeight: FontWeight.w700,
         height: 1.25,
       ),
@@ -327,9 +385,9 @@ ThemeData buildPointTrailTheme() {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: PtColors.surfaceRaised,
+      fillColor: PtColors.surface,
       isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       hintStyle: const TextStyle(color: PtColors.faint, fontSize: 13.5),
       labelStyle: const TextStyle(color: PtColors.muted, fontSize: 13),
       floatingLabelStyle: const TextStyle(
@@ -349,11 +407,11 @@ ThemeData buildPointTrailTheme() {
       suffixIconColor: PtColors.muted,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(PtRadii.field),
-        borderSide: const BorderSide(color: PtColors.border),
+        borderSide: const BorderSide(color: PtColors.borderStrong),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(PtRadii.field),
-        borderSide: const BorderSide(color: PtColors.border),
+        borderSide: const BorderSide(color: PtColors.borderStrong),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(PtRadii.field),
@@ -371,12 +429,12 @@ ThemeData buildPointTrailTheme() {
     sliderTheme: SliderThemeData(
       trackHeight: 4,
       activeTrackColor: PtColors.accent,
-      inactiveTrackColor: PtColors.border,
+      inactiveTrackColor: const Color(0xFFE2E8F0),
       disabledActiveTrackColor: PtColors.borderStrong,
       disabledInactiveTrackColor: PtColors.border,
       thumbColor: PtColors.accent,
       disabledThumbColor: PtColors.faint,
-      overlayColor: PtColors.accent.withValues(alpha: 0.14),
+      overlayColor: PtColors.accent.withValues(alpha: 0.12),
       activeTickMarkColor: Colors.transparent,
       inactiveTickMarkColor: Colors.transparent,
       tickMarkShape: SliderTickMarkShape.noTickMark,
@@ -389,35 +447,33 @@ ThemeData buildPointTrailTheme() {
       thumbColor: WidgetStateProperty.resolveWith<Color?>((states) {
         if (states.contains(WidgetState.disabled)) {
           return states.contains(WidgetState.selected)
-              ? PtColors.accentDeep
-              : PtColors.faint;
+              ? Colors.white
+              : const Color(0xFFE2E8F0);
         }
-        return states.contains(WidgetState.selected)
-            ? PtColors.accentInk
-            : PtColors.muted;
+        return Colors.white;
       }),
       trackColor: WidgetStateProperty.resolveWith<Color?>((states) {
         if (states.contains(WidgetState.disabled)) {
           return states.contains(WidgetState.selected)
-              ? PtColors.accentDeep.withValues(alpha: 0.35)
-              : PtColors.surfaceHigh;
+              ? PtColors.accent.withValues(alpha: 0.35)
+              : const Color(0xFFE2E8F0);
         }
         return states.contains(WidgetState.selected)
             ? PtColors.accent
-            : PtColors.surfaceHigh;
+            : const Color(0xFFCBD5E1);
       }),
       trackOutlineColor: WidgetStateProperty.all<Color?>(Colors.transparent),
       materialTapTargetSize: MaterialTapTargetSize.padded,
     ),
     progressIndicatorTheme: const ProgressIndicatorThemeData(
       color: PtColors.accent,
-      linearTrackColor: PtColors.border,
+      linearTrackColor: Color(0xFFE2E8F0),
       linearMinHeight: 3,
-      refreshBackgroundColor: PtColors.surfaceRaised,
+      refreshBackgroundColor: PtColors.surface,
     ),
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: PtColors.accent,
-      selectionColor: PtColors.accent.withValues(alpha: 0.32),
+      selectionColor: PtColors.accent.withValues(alpha: 0.22),
       selectionHandleColor: PtColors.accent,
     ),
     textButtonTheme: TextButtonThemeData(
@@ -430,7 +486,7 @@ ThemeData buildPointTrailTheme() {
           fontWeight: FontWeight.w600,
           height: 1.2,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         minimumSize: const Size(44, 44),
         tapTargetSize: MaterialTapTargetSize.padded,
@@ -438,7 +494,7 @@ ThemeData buildPointTrailTheme() {
     ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
-        foregroundColor: PtColors.text,
+        foregroundColor: PtColors.textSoft,
         minimumSize: const Size(44, 44),
         tapTargetSize: MaterialTapTargetSize.padded,
       ),

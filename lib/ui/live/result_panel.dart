@@ -5,39 +5,41 @@ import '../../core/formatters.dart';
 import '../../task/mapping_task_controller.dart';
 import '../../task/task_phase.dart';
 import '../../theme.dart';
-import '../widgets/pt_buttons.dart';
 import 'live_controls.dart';
 import 'live_widgets.dart';
 
-/// Title of the result overlay / terminal state:
-/// 「建图完成」 (live completed) · 「录包已保存」 (archive completed) ·
-/// 「任务失败」 (failed).
-String taskResultTitle(MappingTaskController task) {
-  if (task.phase == TaskPhase.failed) return '任务失败';
-  return task.mode == CaptureOutputMode.liveMapping ? '建图完成' : '录包已保存';
-}
-
-/// Content of the compact, non-modal result overlay shown when a task reaches
-/// a terminal state. The overlay title (owned by the page's `OverlayPanel`) is
-/// [taskResultTitle]; this widget shows the output file, outcome stats,
-/// output path and the next actions.
+/// Compact, Capture-style result card shown when a task reaches a terminal
+/// state (auto-opened, non-modal; the page centers it as a dialog-like white
+/// card and the uncovered map stays tappable).
 ///
-/// Dismissing the overlay (X / back / tapping the uncovered map) reveals the
-/// terminal view with the same actions in the compact terminal dock, so the
-/// final cloud can be inspected with 适配 / 显示 without losing the result.
+/// Fits without scrolling on 2400×1080 (~914×411 logical) and 1280×720:
+///  * file name + elapsed inline, one-line output path;
+///  * failure: red error strip + partial-save note;
+///  * three key metrics in a horizontal strip
+///    (live: 注册点数 / `<matchLabel>` / 单帧耗时;
+///     archive: 点云包 / IMU 包 / 采集大小);
+///  * one action row: 再次建图/再次录包/重试 (green primary) + 查看地图/查看文件
+///    (outlined blue) + 关闭 (failed variant only). X / back in the overlay
+///    header also dismiss.
+///
+/// No explanatory prose, subtitles or footnotes.
 class LiveResultPanel extends StatelessWidget {
   const LiveResultPanel({
     super.key,
     required this.task,
     required this.onPrimary,
+    required this.onClose,
     this.onOpenLibrary,
     this.onOpenFiles,
   });
 
   final MappingTaskController task;
 
-  /// 再次建图 / 再次录包 / 重试 → clears the result and starts the same mode.
+  /// 再次建图 / 再次录包 / 重试 → restart (replay uses `retryReplay`).
   final VoidCallback onPrimary;
+
+  /// 关闭 (failed variant) → dismiss the overlay into the terminal view.
+  final VoidCallback onClose;
 
   /// 查看地图 — only shown for live results when the host provided it.
   final VoidCallback? onOpenLibrary;
@@ -61,88 +63,98 @@ class LiveResultPanel extends StatelessWidget {
     final openLabel = live ? '查看地图' : '查看文件';
     final elapsed = formatClock(task.elapsed);
 
-    final tone = failed ? PtColors.warning : PtColors.accent;
+    final tone = failed ? PtColors.warning : PtColors.success;
     final toneSurface = failed
         ? PtColors.warningSurface
-        : PtColors.accentSurface;
-    final toneBorder = failed
-        ? PtColors.warningBorder
-        : const Color(0xFF234653);
+        : PtColors.successSurface;
+    final toneBorder = failed ? PtColors.warningBorder : PtColors.successBorder;
 
     return SingleChildScrollView(
       key: const ValueKey<String>('live-result-scroll'),
-      padding: const EdgeInsets.fromLTRB(18, 2, 18, 16),
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
       physics: const ClampingScrollPhysics(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Container(
-                width: 42,
-                height: 42,
+                width: 32,
+                height: 32,
                 decoration: BoxDecoration(
                   color: toneSurface,
-                  borderRadius: BorderRadius.circular(13),
+                  borderRadius: BorderRadius.circular(9),
                   border: Border.all(color: toneBorder),
                 ),
                 child: Icon(
                   failed
                       ? Icons.error_outline_rounded
                       : Icons.check_circle_rounded,
-                  size: 23,
+                  size: 19,
                   color: tone,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      file,
-                      key: const ValueKey<String>('live-result-file'),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        height: 1.25,
-                        color: failed ? PtColors.text : PtColors.accent,
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      completed
-                          ? (live
-                                ? '已保存到地图库 · 最终点云已载入查看器'
-                                : '已保存到文件库 · classic PCAP 录包')
-                          : (failed ? '任务未完成；已尽可能保留已保存的数据' : ''),
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        height: 1.4,
-                        color: PtColors.muted,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  file,
+                  key: const ValueKey<String>('live-result-file'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                    color: PtColors.text,
+                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                '用时 ',
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.2,
+                  color: PtColors.muted,
+                ),
+              ),
+              Text(
+                elapsed,
+                key: const ValueKey<String>('live-result-elapsed'),
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                  color: PtColors.textSoft,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 3),
+          Text(
+            outPath.isEmpty ? '未生成' : outPath,
+            key: const ValueKey<String>('live-result-path'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 11,
+              height: 1.3,
+              color: PtColors.muted,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
           if (error.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Container(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              key: const ValueKey<String>('live-result-error-box'),
+              padding: const EdgeInsets.fromLTRB(8, 7, 8, 7),
               decoration: BoxDecoration(
-                color: const Color(0xF23A2A1E),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: PtColors.warningBorder),
+                color: PtColors.dangerSurface,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: const Color(0xFFFECACA)),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -151,8 +163,8 @@ class LiveResultPanel extends StatelessWidget {
                     padding: EdgeInsets.only(top: 1),
                     child: Icon(
                       Icons.error_outline_rounded,
-                      size: 15,
-                      color: PtColors.warning,
+                      size: 14,
+                      color: PtColors.danger,
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -160,13 +172,13 @@ class LiveResultPanel extends StatelessWidget {
                     child: Text(
                       error,
                       key: const ValueKey<String>('live-result-error'),
-                      maxLines: 4,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w500,
-                        height: 1.45,
-                        color: PtColors.warningBright,
+                        height: 1.4,
+                        color: PtColors.danger,
                       ),
                     ),
                   ),
@@ -175,131 +187,183 @@ class LiveResultPanel extends StatelessWidget {
             ),
           ],
           if (note.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8),
+            const SizedBox(height: 5),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Padding(
-                  padding: EdgeInsets.only(top: 1),
-                  child: Icon(
-                    Icons.info_outline_rounded,
-                    size: 14,
-                    color: PtColors.info,
-                  ),
+                const Icon(
+                  Icons.info_outline_rounded,
+                  size: 13,
+                  color: PtColors.info,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 Expanded(
                   child: Text(
                     note,
                     key: const ValueKey<String>('live-result-note'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
-                      height: 1.4,
-                      fontWeight: FontWeight.w500,
-                      color: PtColors.textSoft,
+                      fontSize: 11.5,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
+                      color: PtColors.info,
                     ),
                   ),
                 ),
               ],
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 9),
           Container(
-            padding: const EdgeInsets.fromLTRB(11, 4, 11, 5),
+            padding: const EdgeInsets.fromLTRB(10, 6, 8, 7),
             decoration: BoxDecoration(
-              color: const Color(0x9908121B),
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: const Color(0xFF1E3442)),
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFEEF2F6)),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 if (live) ...<Widget>[
-                  LiveInfoRow(
-                    label: '注册点数',
-                    value: formatThousands(t.totalPoints),
-                    valueKey: const ValueKey<String>('live-result-points'),
+                  Expanded(
+                    flex: 13,
+                    child: _ResultMetric(
+                      label: '注册点数',
+                      value: formatThousands(t.totalPoints),
+                      valueKey: const ValueKey<String>('live-result-points'),
+                    ),
                   ),
-                  LiveInfoRow(
-                    label: task.matchLabel,
-                    value: formatThousands(t.matches),
-                    valueKey: const ValueKey<String>('live-result-matches'),
+                  Expanded(
+                    flex: 10,
+                    child: _ResultMetric(
+                      label: task.matchLabel,
+                      value: formatThousands(t.matches),
+                      valueKey: const ValueKey<String>('live-result-matches'),
+                    ),
                   ),
-                  LiveInfoRow(
-                    label: '单帧耗时',
-                    value: formatMilliseconds(t.milliseconds),
-                    valueKey: const ValueKey<String>('live-result-ms'),
+                  Expanded(
+                    flex: 10,
+                    child: _ResultMetric(
+                      label: '单帧耗时',
+                      value: formatMilliseconds(t.milliseconds),
+                      valueKey: const ValueKey<String>('live-result-ms'),
+                    ),
                   ),
                 ] else ...<Widget>[
-                  LiveInfoRow(
-                    label: '点云包',
-                    value: formatThousands(s.pointPackets),
-                    valueKey: const ValueKey<String>('live-result-packets'),
+                  Expanded(
+                    flex: 11,
+                    child: _ResultMetric(
+                      label: '点云包',
+                      value: formatThousands(s.pointPackets),
+                      valueKey: const ValueKey<String>('live-result-packets'),
+                    ),
                   ),
-                  LiveInfoRow(
-                    label: 'IMU 包',
-                    value: formatThousands(s.imuPackets),
-                    valueKey: const ValueKey<String>('live-result-imu'),
+                  Expanded(
+                    flex: 10,
+                    child: _ResultMetric(
+                      label: 'IMU 包',
+                      value: formatThousands(s.imuPackets),
+                      valueKey: const ValueKey<String>('live-result-imu'),
+                    ),
                   ),
-                  LiveInfoRow(
-                    label: '采集大小',
-                    value: formatBytes(s.totalBytes),
-                    valueKey: const ValueKey<String>('live-result-bytes'),
+                  Expanded(
+                    flex: 11,
+                    child: _ResultMetric(
+                      label: '采集大小',
+                      value: formatBytes(s.totalBytes),
+                      valueKey: const ValueKey<String>('live-result-bytes'),
+                    ),
                   ),
                 ],
-                LiveInfoRow(
-                  label: '已用时',
-                  value: elapsed,
-                  valueKey: const ValueKey<String>('live-result-elapsed'),
-                ),
-                if (outPath.isEmpty)
-                  const LiveInfoRow(
-                    label: '输出文件',
-                    value: '未生成',
-                    valueKey: ValueKey<String>('live-result-path'),
-                  )
-                else
-                  LiveInfoRow(
-                    label: '输出路径',
-                    value: outPath,
-                    valueKey: const ValueKey<String>('live-result-path'),
-                  ),
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          LiveActionButton(
-            key: ValueKey<String>(failed ? 'live-retry' : 'live-again'),
-            label: failed ? '重试' : (live ? '再次建图' : '再次录包'),
-            icon: failed
-                ? Icons.refresh_rounded
-                : (live
-                      ? Icons.restart_alt_rounded
-                      : Icons.fiber_manual_record_rounded),
-            warning: failed,
-            height: 48,
-            onPressed: onPrimary,
-          ),
-          if (showOpen) ...<Widget>[
-            const SizedBox(height: 8),
-            PtSecondaryButton(
-              key: ValueKey<String>(
-                live ? 'live-open-library' : 'live-open-files',
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: LiveActionButton(
+                  key: ValueKey<String>(failed ? 'live-retry' : 'live-again'),
+                  label: failed ? '重试' : (live ? '再次建图' : '再次录包'),
+                  icon: failed
+                      ? Icons.refresh_rounded
+                      : (live
+                            ? Icons.restart_alt_rounded
+                            : Icons.fiber_manual_record_rounded),
+                  height: 42,
+                  onPressed: onPrimary,
+                ),
               ),
-              label: openLabel,
-              icon: live ? Icons.map_outlined : Icons.folder_open_rounded,
-              expand: true,
-              height: 44,
-              onPressed: openCallback,
-            ),
-          ],
-          const SizedBox(height: 6),
-          const Text(
-            '关闭结果后可继续用右侧「适配」「显示」查看最终点云；再次建图会自动开始新任务。',
-            style: TextStyle(fontSize: 11, height: 1.4, color: PtColors.faint),
+              if (showOpen) ...<Widget>[
+                const SizedBox(width: 8),
+                LiveActionButton(
+                  key: ValueKey<String>(
+                    live ? 'live-open-library' : 'live-open-files',
+                  ),
+                  label: openLabel,
+                  icon: live ? Icons.map_outlined : Icons.folder_open_rounded,
+                  outline: true,
+                  height: 42,
+                  expand: false,
+                  onPressed: openCallback,
+                ),
+              ],
+              if (failed) ...<Widget>[
+                const SizedBox(width: 8),
+                LiveActionButton(
+                  key: const ValueKey<String>('live-result-close'),
+                  label: '关闭',
+                  icon: Icons.close_rounded,
+                  outline: true,
+                  height: 42,
+                  expand: false,
+                  onPressed: onClose,
+                ),
+              ],
+            ],
           ),
         ],
       ),
+    );
+  }
+}
+
+/// One metric cell of the compact result strip.
+class _ResultMetric extends StatelessWidget {
+  const _ResultMetric({
+    required this.label,
+    required this.value,
+    required this.valueKey,
+  });
+
+  final String label;
+  final String value;
+  final Key valueKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: PtText.metricLabel.copyWith(fontSize: 10.5),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            key: valueKey,
+            maxLines: 1,
+            style: PtText.metricValue.copyWith(fontSize: 18),
+          ),
+        ),
+      ],
     );
   }
 }

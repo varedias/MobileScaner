@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
@@ -15,59 +16,58 @@ import 'engine_sheet.dart';
 import 'live_controls.dart';
 import 'live_hud.dart';
 import 'live_start_card.dart';
-import 'live_widgets.dart';
 import 'result_panel.dart';
 import 'task_status_panel.dart';
 
 /// What is currently open on top of the shared point-cloud viewer. At most one
-/// at a time; all are non-modal (the page itself is a `Stack`, there is no
-/// route / barrier / BottomSheet, so the uncovered map stays interactive and a
-/// tap on it closes the overlay).
+/// at a time; all are non-modal in-page `Stack` children (no routes / barriers
+/// / BottomSheets), so the uncovered map stays interactive and a tap on it
+/// closes the overlay.
 enum _LiveOverlay { display, engine, status, result }
 
-/// Live capture / mapping page — the user-facing fusion of Capture's radar
-/// acquisition and the shared PCD viewer.
+/// Live capture / mapping page — the Capture-style, landscape-only fusion of
+/// radar acquisition and the shared PCD viewer.
 ///
-/// The page is a pure projection of [MappingTaskController] (which owns the
-/// timers, naming and the shared viewer):
+/// Layout (landscape): a white left control card (idle start card / active HUD
+/// with metrics & amber stop button / terminal result dock) beside a white
+/// rounded viewer card with the black live point-cloud canvas (legend, 适配 /
+/// 显示). Overlays are right-docked white panels. No explanatory prose.
 ///
-///  * **idle** — black viewer canvas + a clean start card: 实时建图 (radar →
-///    SLAM → live cloud, saves `L_<start>_H.pcd`) or 保存录包 (writes
-///    `L_<start>_H.zz`, SLAM off), engine chooser, 开始建图 / 开始录包;
-///  * **active** (preparing / capturing / stopping) — HUD over the viewer
-///    (brand, status pill `task.statusLabel`, engine chip, 注册点数 /
-///    `<matchLabel>` / 单帧耗时, elapsed + task name, waiting-for-radar hint),
-///    legend, right rail 适配 / 显示 and the bottom dock with capture stats
-///    and the big 停止并保存 PCD / 停止并保存录包 button;
-///  * **completed / failed** — an auto-shown, dismissible result overlay
-///    (建图完成 / 录包已保存 / 任务失败 + file + stats + 再次建图/再次录包/重试 +
-///    查看地图/查看文件); after dismissing it the final cloud stays inspectable
-///    with a compact terminal dock and the rail;
-///  * four non-modal overlays: 显示设置 (`ViewerSettingsPanel`), SLAM 引擎,
-///    任务状态 (hidden by default, opened from the 「状态」 button) and the
-///    result panel. Tapping the uncovered map, the overlay's back/close button
-///    or the system back closes them first;
-///  * SnackBars from `task.messages` (and viewer messages such as selection
-///    results) float above the bottom region; `hideCurrentSnackBar` avoids
-///    stacking duplicates.
+/// * **idle** — 实时建图 / 保存录包 switch, engine chip, green 开始建图 / 开始录包,
+///   outlined 导入测试 (picks `.zz / .pcap`, imports & starts a replay);
+/// * **active** — status pill, engine chip, metrics (`—` before data), elapsed +
+///   task name, optional short 等待数据 chip, amber 停止并保存 PCD / 录包. For
+///   replay: `回放测试 · <file>` + `sent / total 包` from `task.replayStatus`,
+///   status `回放建图中`, no waiting hint;
+/// * **completed / failed** — auto-opened, dismissible result overlay (clean
+///   rows + 再次建图/重试/查看地图/查看文件); after dismissing it the terminal
+///   view keeps the final cloud inspectable with 适配 / 显示;
+/// * four overlays: 显示设置 (`ViewerSettingsPanel`), SLAM 引擎, 任务状态
+///   (opened from 「状态」) and the result panel. Map tap / back arrow / X /
+///   system back closes them first.
 ///
-/// Elapsed-time ticks, capture stats and snapshot arrival all rebuild the page
-/// through one `AnimatedBuilder` listening to `task` + `task.viewer`.
+/// `pickReplayFile` is injectable for tests; the default uses
+/// `FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false)`.
 class LiveMappingPage extends StatefulWidget {
   const LiveMappingPage({
     super.key,
     required this.task,
     this.onOpenLibrary,
     this.onOpenFiles,
+    this.pickReplayFile,
   });
 
   final MappingTaskController task;
 
-  /// 查看地图 — navigates to the saved-map library (live-mapping results).
+  /// 查看地图 — navigates to the saved-map library (live / replay results).
   final VoidCallback? onOpenLibrary;
 
   /// 查看文件 — navigates to the file manager (saved `.zz` archives).
   final VoidCallback? onOpenFiles;
+
+  /// 导入测试 file picker override (tests / embedding). Returns picked file
+  /// paths, or `null` / empty when the user cancels.
+  final Future<List<String>?> Function()? pickReplayFile;
 
   @override
   State<LiveMappingPage> createState() => _LiveMappingPageState();
@@ -75,23 +75,10 @@ class LiveMappingPage extends StatefulWidget {
 
 class _LiveMappingPageState extends State<LiveMappingPage> {
   _LiveOverlay? _overlay;
-
-  /// Whether the user dismissed the auto-opened result overlay for the current
-  /// terminal task. Reset on the next task / when returning to idle.
-  bool _resultDismissed = false;
-
   late TaskPhase _lastPhase;
-
-  /// Measures the bottom region (legend + dock) so floating SnackBars sit just
-  /// above it instead of covering the stop button / result actions.
-  final GlobalKey _bottomRegionKey = GlobalKey();
-
-  /// Measures the open overlay so SnackBars can float above bottom-sheet
-  /// overlays instead of covering their action buttons (e.g. the result panel).
-  final GlobalKey _overlayKey = GlobalKey();
-
   StreamSubscription<String>? _taskMessageSub;
   StreamSubscription<String>? _viewerMessageSub;
+  bool _importing = false;
 
   MappingTaskController get _task => widget.task;
 
@@ -100,11 +87,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     super.initState();
     _bindTask();
     _lastPhase = _task.phase;
-    // Re-entering the page while the task is already terminal re-opens the
-    // result overlay (it can be dismissed again with X / back / map tap).
-    if (_lastPhase.isTerminal && !_resultDismissed) {
-      _overlay = _LiveOverlay.result;
-    }
+    if (_lastPhase.isTerminal) _overlay = _LiveOverlay.result;
   }
 
   void _bindTask() {
@@ -129,7 +112,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     _taskMessageSub?.cancel();
     _viewerMessageSub?.cancel();
     _lastPhase = _task.phase;
-    _resultDismissed = false;
     _overlay = _lastPhase.isTerminal ? _LiveOverlay.result : null;
     _bindTask();
   }
@@ -152,25 +134,22 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     _lastPhase = phase;
 
     if (phase.isTerminal && !previous.isTerminal) {
-      // A task just finished (completed or failed): open the dismissible result
-      // overlay automatically. It does not block the viewer; closing it reveals
-      // the final cloud with the terminal dock.
-      _resultDismissed = false;
+      // Finished (completed or failed): open the dismissible result overlay.
+      // Drop any lingering transient SnackBar (e.g. the start toast) so the
+      // result panel owns the screen.
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
       setState(() => _overlay = _LiveOverlay.result);
       return;
     }
     if (phase == TaskPhase.starting ||
         phase == TaskPhase.capturing ||
         phase == TaskPhase.stopping) {
-      // New task started (again / retry): leave any result or status overlay
-      // so the live HUD + stop controls are visible.
-      _resultDismissed = false;
+      // New task started (again / retry / replay): show the live HUD.
       if (_overlay != null) setState(() => _overlay = null);
       return;
     }
     if (phase == TaskPhase.idle) {
       // clearResult(): back to the idle start card.
-      _resultDismissed = false;
       if (_overlay != null) setState(() => _overlay = null);
     }
   }
@@ -181,19 +160,14 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
 
   void _openOverlay(_LiveOverlay overlay) {
     if (!mounted) return;
-    // Transient SnackBars float above the bottom region / previous overlay;
-    // dismiss any visible one so it can never sit over the new overlay's
-    // header (back / close) or action buttons.
+    // Never let a transient SnackBar linger over a panel's header/actions.
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     setState(() => _overlay = overlay);
   }
 
   void _closeOverlay() {
     if (!mounted || _overlay == null) return;
-    setState(() {
-      if (_overlay == _LiveOverlay.result) _resultDismissed = true;
-      _overlay = null;
-    });
+    setState(() => _overlay = null);
   }
 
   void _toggleStatus() {
@@ -215,12 +189,12 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   // ---------------------------------------------------------------------------
 
   void _selectMode(CaptureOutputMode mode) {
-    if (_task.isActive) return;
+    if (_task.isActive || _importing) return;
     _task.setMode(mode);
   }
 
   void _start() {
-    if (!_task.canStart) return;
+    if (!_task.canStart || _importing) return;
     unawaited(_task.startTask());
   }
 
@@ -229,19 +203,24 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     unawaited(_task.stopTask());
   }
 
-  /// 再次建图 / 再次录包 / 重试: clear the terminal result and start the same
-  /// mode again. Starting from completed/failed is allowed by the controller.
-  void _restart() {
+  /// 再次建图 / 再次录包 / 重试: restart the task. Replay tasks replay the
+  /// last recording again (`retryReplay`); live/archive clear the result and
+  /// start the same mode immediately.
+  void _againOrRetry() {
     final task = _task;
-    if (!task.bootstrapped || task.bootstrapping) return;
+    if (task.isReplay && task.lastReplayPath != null) {
+      unawaited(task.retryReplay());
+      return;
+    }
+    if (!task.bootstrapped || task.bootstrapping || task.isActive) return;
     task.clearResult();
     unawaited(task.startTask());
   }
 
-  /// 切换模式 in the terminal dock: clear the result and return to the idle
-  /// start card (viewer keeps the final cloud until the next start).
+  /// 切换模式: clear the result and return to the idle start card (viewer keeps
+  /// the final cloud).
   void _changeMode() {
-    if (_task.isActive) return;
+    if (_task.isActive || _importing) return;
     _task.clearResult();
   }
 
@@ -263,8 +242,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     return widget.onOpenFiles == null ? null : _openFiles;
   }
 
-  /// 查看地图/查看文件 for the terminal dock: a failed task without a saved
-  /// output has nothing to open, so the button is hidden there.
+  /// 查看地图/查看文件 for the terminal dock: hidden for a failed task without
+  /// a saved output (nothing to open).
   VoidCallback? get _terminalOpenCallback {
     final cb = _openResultCallback;
     if (cb == null) return null;
@@ -276,79 +255,114 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // SnackBars
+  // 导入测试 (replay) — pick .zz / .pcap, import into the library & replay
   // ---------------------------------------------------------------------------
 
-  /// Bottom margin for a floating SnackBar; `null` means "nowhere to put it
-  /// without covering the overlay's actions" (the message is then skipped —
-  /// the result panel already shows completion/failure text).
-  /// Bottom edge of this page in global coordinates. The floating SnackBar is
-  /// presented by the root Scaffold at its body bottom, which is exactly the
-  /// page bottom (the page fills AppShell's body above the bottom nav bar), so
-  /// insets are measured from here rather than from the screen height.
-  double _pageBottom() {
-    final box = context.findRenderObject();
-    if (box is RenderBox && box.hasSize) {
-      return box.localToGlobal(Offset(0, box.size.height)).dy;
-    }
-    return MediaQuery.sizeOf(context).height;
+  Future<List<String>?> _pickReplayPaths() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.any,
+      allowMultiple: false,
+    );
+    if (picked == null) return null;
+    return picked.files
+        .map((file) => file.path ?? '')
+        .where((path) => path.isNotEmpty)
+        .toList(growable: false);
   }
 
-  double? _snackBarBottomInset() {
-    if (_overlay != null) {
-      // Prefer floating just above a bottom-sheet overlay so its buttons stay
-      // tappable (e.g. 查看地图 / 再次建图 under the auto-opened result panel).
-      final overlayObject = _overlayKey.currentContext?.findRenderObject();
-      if (overlayObject is RenderBox && overlayObject.hasSize) {
-        final top = overlayObject.localToGlobal(Offset.zero).dy;
-        if (top > 130) {
-          final inset = _pageBottom() - top + 8;
-          if (inset > 20) return inset;
-        }
+  Future<void> _importTest() async {
+    final task = _task;
+    if (_importing || task.isActive || !task.bootstrapped) return;
+    setState(() => _importing = true);
+    try {
+      List<String>? paths;
+      try {
+        paths = await (widget.pickReplayFile?.call() ?? _pickReplayPaths());
+      } catch (_) {
+        paths = null;
       }
-      // Full-height / compact overlays leave no room above: keep the message
-      // at the bottom edge over the overlay, except for the result panel where
-      // it would cover the primary actions — skip it there.
-      if (_overlay == _LiveOverlay.result) return null;
-      return 20;
+      if (!mounted || paths == null || paths.isEmpty) return;
+      try {
+        final result = await task.importAndStartReplay(paths);
+        if (!mounted) return;
+        if (result.importedCount == 0) {
+          _showMessage('未导入可回放的 .zz / .pcap 文件');
+        }
+      } catch (_) {
+        if (mounted) _showMessage('未导入可回放的 .zz / .pcap 文件');
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
-    final renderObject = _bottomRegionKey.currentContext?.findRenderObject();
-    if (renderObject is RenderBox &&
-        renderObject.hasSize &&
-        renderObject.size.height > 0) {
-      return 12 + renderObject.size.height + 8;
-    }
-    return 96;
   }
 
-  void _showMessage(String message, {bool allowDefer = true}) {
+  // ---------------------------------------------------------------------------
+  // SnackBars — float over the viewer canvas only (never over the left panel's
+  // buttons, the legend, the rail or an open overlay's contents).
+  // ---------------------------------------------------------------------------
+
+  EdgeInsets _snackBarMargin() {
+    final box = context.findRenderObject();
+    double w = 800;
+    double h = 400;
+    if (box is RenderBox && box.hasSize) {
+      w = box.size.width;
+      h = box.size.height;
+    }
+    if (_overlay != null) {
+      // Overlay is right-docked: float in the uncovered map area on the left.
+      final right = math.min(438.0, math.max(180.0, w - 240.0));
+      return EdgeInsets.fromLTRB(14, 0, right, 12);
+    }
+    // Float just inside the top of the viewer card (right of the left panel).
+    final left = _panelWidthFor(w) + 22.0;
+    final bottom = math.max(12.0, h - 62.0);
+    return EdgeInsets.fromLTRB(left, 0, 14, bottom);
+  }
+
+  void _showMessage(String message) {
     if (!mounted) return;
     final text = message.trim();
     if (text.isEmpty) return;
-    final inset = _snackBarBottomInset();
-    if (inset == null) {
-      // The result overlay may have just been scheduled (result messages are
-      // emitted in the same turn as the phase change), so its geometry is not
-      // known yet. Retry once after the frame: if there is still no room above
-      // it (compact landscape card), skip the message — the panel already
-      // shows the result and a SnackBar would cover its actions.
-      if (allowDefer) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _showMessage(message, allowDefer: false);
-        });
-      }
-      return;
-    }
+    // The result panel already shows completion / failure / partial notes;
+    // never stack a SnackBar over it.
+    if (_overlay == _LiveOverlay.result) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
+        content: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
         duration: const Duration(seconds: 3),
-        margin: EdgeInsets.fromLTRB(14, 0, 14, inset),
+        margin: _snackBarMargin(),
       ),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Layout helpers
+  // ---------------------------------------------------------------------------
+
+  double _panelWidthFor(double pageWidth) =>
+      (pageWidth * 0.34).clamp(280.0, 360.0).toDouble();
+
+  /// Centered-dialog width for the compact result card: Capture-like white
+  /// card, wide enough that the 3-metric strip and the action row fit on one
+  /// line without scrolling at 2400×1080 (~914×411 logical) and 1280×720.
+  double _resultWidthFor(double pageWidth) => math
+      .min(pageWidth - 24.0, (pageWidth * 0.72).clamp(480.0, 760.0))
+      .toDouble();
+
+  double _overlayWidthFor(double pageWidth, _LiveOverlay overlay) {
+    switch (overlay) {
+      case _LiveOverlay.display:
+      case _LiveOverlay.status:
+        return (pageWidth * 0.40).clamp(310.0, 420.0).toDouble();
+      case _LiveOverlay.engine:
+        return math.min(420.0, pageWidth - 20.0);
+      case _LiveOverlay.result:
+        return _resultWidthFor(pageWidth);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -365,421 +379,282 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
         if (!didPop && _overlay != null) _closeOverlay();
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: PtColors.bg,
         body: AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[_task, _task.viewer]),
-          builder: (context, _) => _buildStack(context),
+          builder: (context, _) => LayoutBuilder(
+            builder: (context, constraints) =>
+                _buildStack(context, constraints.biggest),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildStack(BuildContext context) {
-    return Stack(
-      children: <Widget>[
-        Positioned.fill(
-          child: PointCloudViewer(
-            controller: _task.viewer,
-            // Tapping the uncovered map closes the open overlay (viewer onTap
-            // is only wired while an overlay is open, so plain map taps keep
-            // rotating / selecting as usual).
-            onTap: _overlay != null ? _closeOverlay : null,
-          ),
-        ),
-        Positioned.fill(
-          child: SafeArea(
-            minimum: EdgeInsets.zero,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final size = constraints.biggest;
-                final isSide =
-                    size.width > size.height * 1.15 && size.width >= 560;
-                return Stack(
-                  clipBehavior: Clip.none,
-                  children: <Widget>[
-                    if (_overlay != null)
-                      _buildOverlay(context, size, isSide)
-                    else
-                      _buildMain(context, size, isSide),
-                  ],
-                );
-              },
+  Widget _buildStack(BuildContext context, Size size) {
+    if (_overlay != null) {
+      // Overlay open: the map fills the page behind the right-docked panel and
+      // stays tappable; the left panel / rail / legend are hidden.
+      return Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: PointCloudViewer(
+              controller: _task.viewer,
+              onTap: _closeOverlay,
             ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMain(BuildContext context, Size size, bool isSide) {
-    final task = _task;
-    final viewer = task.viewer;
-    final phase = task.phase;
-    final idle = phase == TaskPhase.idle;
-    final active = task.isActive;
-    final terminal = phase.isTerminal;
-    final compact = isSide || size.height < 540;
-    final legend = viewer.legend;
-    // The rail is always available while a task is active / terminal; in idle
-    // it only appears when a final cloud from a cleared result is still shown.
-    final showRail = !idle || viewer.hasData;
-    final railLane = isSide ? 82.0 : 54.0;
-    final showBottom = legend != null || active || terminal;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (idle)
-          _IdleTopBar(onStatusTap: _toggleStatus)
-        else
-          LiveHud(
-            task: task,
-            compact: isSide,
-            onStatusTap: _toggleStatus,
-            onEngineTap: _openEngineChooser,
-          ),
-        Expanded(
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              if (idle)
-                Positioned.fill(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      isSide ? 24 : 12,
-                      4,
-                      showRail ? railLane : (isSide ? 24 : 12),
-                      6,
-                    ),
-                    child: Center(
-                      child: SingleChildScrollView(
-                        key: const ValueKey<String>('live-idle-scroll'),
-                        physics: const ClampingScrollPhysics(),
-                        child: _buildIdleContent(compact: compact),
-                      ),
-                    ),
-                  ),
-                ),
-              if (showRail)
-                Positioned(
-                  right: 8,
-                  bottom: 8,
-                  child: _LiveRail(
-                    horizontal: isSide,
-                    onFit: viewer.resetView,
-                    onDisplay: () => _openOverlay(_LiveOverlay.display),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (showBottom)
-          Padding(
-            key: _bottomRegionKey,
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                if (legend != null)
-                  Padding(
-                    padding: EdgeInsets.only(
-                      bottom: active || terminal ? 8 : 0,
-                    ),
-                    child: Align(
-                      alignment: Alignment.bottomLeft,
-                      heightFactor: 1.0,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 440),
-                        child: LegendCard(
-                          text: legend.text,
-                          colors: legend.colors,
-                          lowLabel: legend.lowLabel,
-                          highLabel: legend.highLabel,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (active)
-                  LiveControls(task: task, compact: isSide, onStop: _stop),
-                if (terminal)
-                  LiveTerminalDock(
-                    task: task,
-                    compact: isSide,
-                    onAgain: _restart,
-                    onOpen: _terminalOpenCallback,
-                    onChangeMode: _changeMode,
-                  ),
-              ],
+          Positioned.fill(
+            child: SafeArea(
+              child: Stack(children: <Widget>[_buildOverlay(context, size)]),
             ),
           ),
-      ],
-    );
-  }
-
-  Widget _buildIdleContent({required bool compact}) {
-    final task = _task;
-    if (!task.bootstrapped) {
-      return LiveBootstrapCard(
-        task: task,
-        onRetry: () => unawaited(task.bootstrap()),
+        ],
       );
     }
-    return LiveStartCard(
-      task: task,
-      compact: compact,
-      onModeSelected: _selectMode,
-      onStart: _start,
-      onEngineTap: _openEngineChooser,
+    final panelWidth = _panelWidthFor(size.width);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            SizedBox(width: panelWidth, child: _buildLeftPanel()),
+            const SizedBox(width: 10),
+            Expanded(child: _buildViewerCard()),
+          ],
+        ),
+      ),
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Overlays (in-page Stack; non-modal; one at a time)
-  // ---------------------------------------------------------------------------
-
-  Widget _buildOverlay(BuildContext context, Size size, bool isSide) {
+  Widget _buildLeftPanel() {
     final task = _task;
-    switch (_overlay!) {
-      case _LiveOverlay.display:
-        final panel = OverlayPanel(
-          key: _overlayKey,
-          title: '显示设置',
-          onBack: _closeOverlay,
-          onClose: _closeOverlay,
-          side: isSide,
-          child: ViewerSettingsPanel(controller: task.viewer),
+    final phase = task.phase;
+    if (phase == TaskPhase.idle) {
+      if (!task.bootstrapped) {
+        return LiveBootstrapCard(
+          task: task,
+          onRetry: () => unawaited(task.bootstrap()),
         );
-        if (isSide) {
-          final width = (size.width * 0.47).clamp(300.0, 380.0).toDouble();
-          return Positioned(
-            top: 8,
-            bottom: 8,
-            right: 10,
-            width: width,
-            child: panel,
-          );
-        }
-        final maxHeight = math.min(
-          size.height * 0.66,
-          math.max(240.0, size.height - 24),
-        );
-        return Positioned(
-          left: 10,
-          right: 10,
-          bottom: 12,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            child: panel,
-          ),
-        );
-
-      case _LiveOverlay.engine:
-        final panel = OverlayPanel(
-          key: _overlayKey,
-          title: 'SLAM 引擎',
-          onBack: _closeOverlay,
-          onClose: _closeOverlay,
-          child: EngineChooserPanel(task: task, onChosen: _closeOverlay),
-        );
-        if (isSide) {
-          return Positioned(
-            right: 10,
-            bottom: 10,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 520,
-                maxHeight: size.height - 20,
-              ),
-              child: panel,
-            ),
-          );
-        }
-        final maxHeight = math.min(size.height * 0.7, 460.0);
-        return Positioned(
-          left: 10,
-          right: 10,
-          bottom: 12,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            child: panel,
-          ),
-        );
-
-      case _LiveOverlay.status:
-        final panel = OverlayPanel(
-          key: _overlayKey,
-          title: '任务状态',
-          onBack: _closeOverlay,
-          onClose: _closeOverlay,
-          side: isSide,
-          child: TaskStatusPanel(task: task),
-        );
-        if (isSide) {
-          final width = (size.width * 0.47).clamp(300.0, 400.0).toDouble();
-          return Positioned(
-            top: 8,
-            bottom: 8,
-            right: 10,
-            width: width,
-            child: panel,
-          );
-        }
-        final maxHeight = math.min(size.height * 0.72, 620.0);
-        return Positioned(
-          left: 10,
-          right: 10,
-          bottom: 12,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            child: panel,
-          ),
-        );
-
-      case _LiveOverlay.result:
-        final panel = OverlayPanel(
-          key: _overlayKey,
-          title: taskResultTitle(task),
-          onBack: _closeOverlay,
-          onClose: _closeOverlay,
-          child: LiveResultPanel(
-            task: task,
-            onPrimary: _restart,
-            onOpenLibrary: widget.onOpenLibrary == null ? null : _openLibrary,
-            onOpenFiles: widget.onOpenFiles == null ? null : _openFiles,
-          ),
-        );
-        if (isSide) {
-          return Positioned(
-            right: 10,
-            bottom: 10,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 400,
-                maxHeight: size.height - 20,
-              ),
-              child: panel,
-            ),
-          );
-        }
-        final maxHeight = math.min(size.height * 0.74, 560.0);
-        return Positioned(
-          left: 10,
-          right: 10,
-          bottom: 12,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            child: panel,
-          ),
-        );
+      }
+      return LiveStartCard(
+        task: task,
+        onModeSelected: _selectMode,
+        onStart: _start,
+        onEngineTap: _openEngineChooser,
+        onImportTest: _importTest,
+        onStatusTap: _toggleStatus,
+        importing: _importing,
+      );
     }
+    if (task.isActive) {
+      return LiveHud(
+        task: task,
+        onStatusTap: _toggleStatus,
+        onEngineTap: _openEngineChooser,
+        onStop: _stop,
+      );
+    }
+    return LiveTerminalDock(
+      task: task,
+      onAgain: _againOrRetry,
+      onOpen: _terminalOpenCallback,
+      onChangeMode: _changeMode,
+      onImportTest: _importTest,
+      onStatusTap: _toggleStatus,
+      importing: _importing,
+    );
   }
-}
 
-/// Slim brand row shown in the idle state: brand + "PointTrail" on the left,
-/// the 「状态」 button on the right. (While a task is active / terminal the
-/// `LiveHud` owns the brand row and status button.)
-class _IdleTopBar extends StatelessWidget {
-  const _IdleTopBar({required this.onStatusTap});
-
-  final VoidCallback onStatusTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-      child: Row(
+  Widget _buildViewerCard() {
+    final task = _task;
+    final viewer = task.viewer;
+    final legend = viewer.legend;
+    // Rail for any view that has something to inspect (live cloud, cleared
+    // result) or while a task is running (settings/adapt remain reachable).
+    // Hidden for archive results / failures without any cloud.
+    final showRail = viewer.hasData || task.isActive;
+    return Container(
+      key: const ValueKey<String>('live-viewer-card'),
+      decoration: BoxDecoration(
+        color: Colors.black,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: PtColors.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.10),
+            blurRadius: 16,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
         children: <Widget>[
-          const Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              heightFactor: 1.0,
-              child: LiveBrand(size: 30, fontSize: 20),
+          PointCloudViewer(controller: viewer, onTap: null),
+          if (showRail)
+            Positioned(
+              right: 8,
+              bottom: 8,
+              child: _ViewerRail(
+                onFit: viewer.resetView,
+                onDisplay: () => _openOverlay(_LiveOverlay.display),
+              ),
             ),
-          ),
-          const SizedBox(width: 6),
-          LivePillButton(
-            key: const ValueKey<String>('live-status-button'),
-            label: '状态',
-            icon: Icons.article_outlined,
-            semanticLabel: '打开任务状态面板',
-            onTap: onStatusTap,
-          ),
+          if (legend != null)
+            Positioned(
+              left: 8,
+              bottom: 8,
+              right: showRail ? 134 : 8,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                heightFactor: 1.0,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  child: LegendCard(
+                    text: legend.text,
+                    colors: legend.colors,
+                    lowLabel: legend.lowLabel,
+                    highLabel: legend.highLabel,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
-}
 
-/// Two-button floating rail: 适配 (viewer.resetView) and 显示 (viewer display
-/// settings overlay). Vertical pill in portrait, horizontal pill in landscape
-/// (short screens), positioned above the bottom region.
-class _LiveRail extends StatelessWidget {
-  const _LiveRail({
-    required this.onFit,
-    required this.onDisplay,
-    this.horizontal = false,
-  });
+  // ---------------------------------------------------------------------------
+  // Overlays — right-docked white panels; non-modal; one at a time.
+  // ---------------------------------------------------------------------------
 
-  final VoidCallback onFit;
-  final VoidCallback onDisplay;
-  final bool horizontal;
+  Widget _buildOverlay(BuildContext context, Size size) {
+    final task = _task;
+    final overlay = _overlay!;
+    final width = _overlayWidthFor(size.width, overlay);
+    final maxHeight = math.max(120.0, size.height - 20.0);
 
-  @override
-  Widget build(BuildContext context) {
-    final fit = _RailButton(
-      buttonKey: const ValueKey<String>('live-rail-fit'),
-      icon: Icons.center_focus_strong_rounded,
-      label: '适配',
-      semanticLabel: '适配视角：重置相机并将旋转中心归零',
-      onTap: onFit,
-    );
-    final display = _RailButton(
-      buttonKey: const ValueKey<String>('live-rail-display'),
-      icon: Icons.tune_rounded,
-      label: '显示',
-      semanticLabel: '打开显示设置',
-      onTap: onDisplay,
-    );
-    return Material(
-      color: const Color(0xE6112230),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: PtColors.border),
+    Widget sidePanel(Widget panel) =>
+        Positioned(right: 10, top: 10, bottom: 10, width: width, child: panel);
+
+    Widget card(Widget panel) => Positioned(
+      right: 10,
+      top: 10,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
+        child: panel,
       ),
-      clipBehavior: Clip.antiAlias,
-      child: horizontal
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                fit,
-                const _RailDivider(vertical: true),
-                display,
-              ],
-            )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                fit,
-                const _RailDivider(vertical: false),
-                display,
-              ],
-            ),
     );
+
+    switch (overlay) {
+      case _LiveOverlay.display:
+        return sidePanel(
+          OverlayPanel(
+            key: const ValueKey<String>('live-overlay-display'),
+            title: '显示设置',
+            onBack: _closeOverlay,
+            onClose: _closeOverlay,
+            side: true,
+            child: ViewerSettingsPanel(controller: task.viewer),
+          ),
+        );
+      case _LiveOverlay.engine:
+        return card(
+          OverlayPanel(
+            key: const ValueKey<String>('live-overlay-engine'),
+            title: 'SLAM 引擎',
+            onBack: _closeOverlay,
+            onClose: _closeOverlay,
+            child: EngineChooserPanel(task: task, onChosen: _closeOverlay),
+          ),
+        );
+      case _LiveOverlay.status:
+        return sidePanel(
+          OverlayPanel(
+            key: const ValueKey<String>('live-overlay-status'),
+            title: '任务状态',
+            onBack: _closeOverlay,
+            onClose: _closeOverlay,
+            side: true,
+            child: TaskStatusPanel(task: task),
+          ),
+        );
+      case _LiveOverlay.result:
+        // Compact centered card (dialog-like white card over the map): title
+        // header with back/X, file + elapsed inline, one-line path, horizontal
+        // metric strip and a single action row that stays above the fold on
+        // 2400×1080 / 1280×720 and fits (or scrolls) on 800×360.
+        final resultWidth = _resultWidthFor(size.width);
+        return Positioned.fill(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: resultWidth,
+                maxHeight: maxHeight,
+              ),
+              child: OverlayPanel(
+                key: const ValueKey<String>('live-overlay-result'),
+                title: taskResultTitle(task),
+                onBack: _closeOverlay,
+                onClose: _closeOverlay,
+                child: LiveResultPanel(
+                  task: task,
+                  onPrimary: _againOrRetry,
+                  onClose: _closeOverlay,
+                  onOpenLibrary: widget.onOpenLibrary == null
+                      ? null
+                      : _openLibrary,
+                  onOpenFiles: widget.onOpenFiles == null ? null : _openFiles,
+                ),
+              ),
+            ),
+          ),
+        );
+    }
   }
 }
 
-class _RailDivider extends StatelessWidget {
-  const _RailDivider({required this.vertical});
+/// Compact white floating rail on the black canvas: 适配 (reset camera) and
+/// 显示 (display settings overlay).
+class _ViewerRail extends StatelessWidget {
+  const _ViewerRail({required this.onFit, required this.onDisplay});
 
-  final bool vertical;
+  final VoidCallback onFit;
+  final VoidCallback onDisplay;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: vertical ? 1 : 24,
-      height: vertical ? 24 : 1,
-      color: PtColors.border.withValues(alpha: 0.9),
+    return Material(
+      color: const Color(0xF7FFFFFF),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: const BorderSide(color: PtColors.border),
+      ),
+      elevation: 1,
+      shadowColor: Colors.black.withValues(alpha: 0.3),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _RailButton(
+            buttonKey: const ValueKey<String>('live-rail-fit'),
+            icon: Icons.center_focus_strong_rounded,
+            label: '适配',
+            semanticLabel: '适配视角：重置相机并将旋转中心归零',
+            onTap: onFit,
+          ),
+          Container(width: 1, height: 18, color: PtColors.border),
+          _RailButton(
+            buttonKey: const ValueKey<String>('live-rail-display'),
+            icon: Icons.tune_rounded,
+            label: '显示',
+            semanticLabel: '打开显示设置',
+            onTap: onDisplay,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -812,28 +687,24 @@ class _RailButton extends StatelessWidget {
           key: buttonKey,
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 42),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Icon(icon, size: 20, color: PtColors.text),
-                  const SizedBox(height: 2),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      height: 1.2,
-                      color: PtColors.textSoft,
-                    ),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(icon, size: 15, color: PtColors.textSoft),
+                const SizedBox(width: 3),
+                Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                    color: PtColors.textSoft,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

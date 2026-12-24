@@ -6,20 +6,27 @@ import 'license/license_service.dart';
 
 /// Entry point of the fused MobileScaner app.
 ///
-/// Startup is server-free: the only pre-run check is the offline registration
-/// code ported from Capture. Engines and directories are read asynchronously by
+/// The UI follows Capture: landscape only, light Material 3 theme, white cards
+/// on a soft grey-blue page with Capture blue/green/amber actions. Startup is
+/// server-free: the only pre-run check is the offline registration code ported
+/// from Capture. Engines and directories are read asynchronously by
 /// `MappingTaskController.bootstrap()` inside the app.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Landscape only (Capture is a landscape tool).
+  await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-      statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Color(0xFF0A151F),
-      systemNavigationBarIconBrightness: Brightness.light,
-      systemNavigationBarDividerColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.dark,
+      statusBarBrightness: Brightness.light,
+      systemNavigationBarColor: Color(0xFFFFFFFF),
+      systemNavigationBarIconBrightness: Brightness.dark,
+      systemNavigationBarDividerColor: Color(0x00000000),
     ),
   );
   final licenseService = LicenseService();

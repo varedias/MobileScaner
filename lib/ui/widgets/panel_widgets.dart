@@ -129,11 +129,11 @@ class PtChoiceChip extends StatelessWidget {
     final enabled = onTap != null;
     final fg = selected ? PtColors.accent : PtColors.textSoft;
     final chip = Material(
-      color: selected ? const Color(0xFF183A3D) : const Color(0xFF12222F),
+      color: selected ? PtColors.accentSurface : PtColors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(PtRadii.chip),
         side: BorderSide(
-          color: selected ? const Color(0xFF2E6B66) : PtColors.border,
+          color: selected ? const Color(0xFF93C5FD) : PtColors.border,
           width: selected ? 1.2 : 1,
         ),
       ),
@@ -216,8 +216,8 @@ class PtSegmented<T> extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
-          color: const Color(0xFF0A151F),
-          borderRadius: BorderRadius.circular(14),
+          color: const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: PtColors.border),
         ),
         child: Row(
@@ -257,7 +257,7 @@ class _SegmentButton<T> extends StatelessWidget {
       label: option.label,
       child: ExcludeSemantics(
         child: Material(
-          color: selected ? const Color(0xFF1C3D3F) : Colors.transparent,
+          color: selected ? PtColors.accentSurface : Colors.transparent,
           borderRadius: BorderRadius.circular(11),
           clipBehavior: Clip.antiAlias,
           child: InkWell(

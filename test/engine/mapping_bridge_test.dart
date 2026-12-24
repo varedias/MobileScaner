@@ -45,8 +45,8 @@ void main() {
         'cacheDir': '/cache',
         'filesDir': '/files',
         'externalFilesDir': '/ext',
-        'version': '0.15.0',
-        'build': 24,
+        'version': '0.16.0',
+        'build': 25,
         'defaultPointPort': 56311,
         'defaultImuPort': 56411,
       };
@@ -57,8 +57,8 @@ void main() {
     expect(data.engineId, 'fasterlio');
     expect(data.cacheDir, '/cache');
     expect(data.externalFilesDir, '/ext');
-    expect(data.version, '0.15.0');
-    expect(data.build, 24);
+    expect(data.version, '0.16.0');
+    expect(data.build, 25);
     expect(data.defaultPointPort, 56311);
     expect(data.defaultImuPort, 56411);
   });
@@ -109,6 +109,16 @@ void main() {
                 'imuAccepted': 20,
                 'position': [1.0, 2.0, 3.0],
               },
+              'replay': {
+                'running': true,
+                'finished': false,
+                'error': '',
+                'sent': 1200,
+                'total': 52000,
+                'pointSent': 1100,
+                'imuSent': 100,
+                'speed': 0.5,
+              },
             };
           case 'snapshotPcd':
             return {
@@ -142,6 +152,14 @@ void main() {
       expect(status.telemetry.invalid, 2);
       expect(status.telemetry.pointAccepted, 456);
       expect(status.telemetry.position, [1.0, 2.0, 3.0]);
+      expect(status.replay.running, isTrue);
+      expect(status.replay.finished, isFalse);
+      expect(status.replay.error, isEmpty);
+      expect(status.replay.sent, 1200);
+      expect(status.replay.total, 52000);
+      expect(status.replay.pointSent, 1100);
+      expect(status.replay.imuSent, 100);
+      expect(status.replay.speed, 0.5);
 
       final snapshot = await bridge.snapshotPcd(
         '/cache/live_view_snapshot.pcd',
@@ -159,6 +177,37 @@ void main() {
       expect(calls.last.arguments, {'pcdPath': '/ext/ZZ/L_1_H.pcd'});
     },
   );
+
+  test(
+    'startReplay sends path/speed and cancelReplay is a plain command',
+    () async {
+      reply((call) => {'ok': true, 'started': true, 'cancelled': true});
+      final bridge = MethodChannelMappingBridge(channel: channel);
+      await bridge.startReplay(path: '/ext/ZZ/L_1_H.zz', speed: 0.5);
+      expect(calls.last.method, 'startReplay');
+      expect(calls.last.arguments, <String, dynamic>{
+        'path': '/ext/ZZ/L_1_H.zz',
+        'speed': 0.5,
+      });
+      await bridge.cancelReplay();
+      expect(calls.last.method, 'cancelReplay');
+    },
+  );
+
+  test('MappingStatus without replay key defaults to idle replay state', () {
+    final status = MappingStatus.fromJson(<String, Object?>{
+      'ok': true,
+      'active': false,
+      'engineId': 'fastlio2',
+      'telemetry': <String, Object?>{},
+    });
+    expect(status.replay.running, isFalse);
+    expect(status.replay.finished, isFalse);
+    expect(status.replay.error, isEmpty);
+    expect(status.replay.sent, 0);
+    expect(status.replay.total, 0);
+    expect(status.replay.speed, 0.5);
+  });
 
   test('ok:false becomes a readable MappingBridgeException', () async {
     reply(

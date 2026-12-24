@@ -37,6 +37,15 @@ class FakeMappingBridge implements MappingBridge {
   int stopCount = 0;
   String? lastPcdPath;
 
+  // --- replay (import test) hooks -------------------------------------------------------------
+  int startReplayCount = 0;
+  int cancelReplayCount = 0;
+  String? lastReplayPath;
+  double? lastReplaySpeed;
+  ReplayStatus replayStatus = ReplayStatus.idle;
+  bool failStartReplay = false;
+  String failStartReplayMessage = '回放启动失败';
+
   @override
   Future<MappingBootstrap> bootstrap() async {
     calls.add('bootstrap');
@@ -105,6 +114,39 @@ class FakeMappingBridge implements MappingBridge {
       active: active,
       engineId: bootstrapData.engineId,
       telemetry: telemetry,
+      replay: replayStatus,
+    );
+  }
+
+  @override
+  Future<void> startReplay({required String path, double speed = 0.5}) async {
+    calls.add('startReplay');
+    startReplayCount++;
+    lastReplayPath = path;
+    lastReplaySpeed = speed;
+    if (failStartReplay) throw MappingBridgeException(failStartReplayMessage);
+    replayStatus = ReplayStatus(
+      running: true,
+      finished: false,
+      sent: 0,
+      total: 100,
+      speed: speed,
+    );
+  }
+
+  @override
+  Future<void> cancelReplay() async {
+    calls.add('cancelReplay');
+    cancelReplayCount++;
+    replayStatus = ReplayStatus(
+      running: false,
+      finished: replayStatus.finished,
+      error: replayStatus.error,
+      sent: replayStatus.sent,
+      total: replayStatus.total,
+      pointSent: replayStatus.pointSent,
+      imuSent: replayStatus.imuSent,
+      speed: replayStatus.speed,
     );
   }
 
@@ -155,7 +197,7 @@ MappingBootstrap defaultMappingBootstrap({
     cacheDir: cacheDir ?? '',
     filesDir: filesDir ?? '',
     externalFilesDir: externalFilesDir ?? '',
-    version: '0.15.0',
-    build: 24,
+    version: '0.16.0',
+    build: 25,
   );
 }

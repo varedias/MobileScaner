@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/core/formatters.dart';
 import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/ui/viewer_settings_page.dart';
@@ -51,7 +52,8 @@ File _writePcd(Directory dir, String name, {int points = 4}) {
   return file;
 }
 
-void _setSurface(WidgetTester tester, {Size size = const Size(360, 800)}) {
+/// 横屏真机逻辑尺寸 800×360（对应 2400×1080 @3x）。
+void _setSurface(WidgetTester tester, {Size size = const Size(800, 360)}) {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
@@ -94,9 +96,12 @@ Future<void> _waitForOutcome(WidgetTester tester) async {
 Future<void> _openOverlay(WidgetTester tester) async {
   await tester.tap(find.byKey(_displayKey));
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 320));
+  await tester.pump(const Duration(milliseconds: 340));
   expect(find.byKey(_overlayKey), findsOneWidget);
 }
+
+/// 横屏右侧面板：左侧未被遮挡的画布点按坐标（800×360 布局）。
+const Offset _mapTap = Offset(120, 235);
 
 Future<void> _waitOverlayClosed(WidgetTester tester) async {
   await tester.pump();
@@ -123,8 +128,9 @@ void main() {
     }
   });
 
-  testWidgets('加载真实 ASCII PCD：显示查看器、文件名 / 点数 / 格式、图例与两个轨道按钮', (tester) async {
+  testWidgets('Capture 布局：白色顶栏 / 数据概览卡 / 黑色画布 / 图例 / 适配与显示按钮', (tester) async {
     final file = _writePcd(sandbox, 'demo.pcd', points: 4);
+    final size = file.lengthSync();
     _setSurface(tester);
     await tester.pumpWidget(
       MaterialApp(
@@ -144,34 +150,54 @@ void main() {
     expect(find.byKey(_emptyKey), findsNothing);
     expect(tester.takeException(), isNull);
 
-    // 顶栏：文件名、点数 / 格式信息、返回与分享按钮。
+    // 顶栏：返回、文件名、适配 / 显示 / 分享图标。
+    expect(find.text('demo.pcd'), findsOneWidget);
     expect(
-      find.byKey(const ValueKey<String>('pcd-viewer-title')),
+      tester
+          .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-title')))
+          .data,
+      'demo.pcd',
+    );
+    expect(find.byKey(_backKey), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-fit-top')),
       findsOneWidget,
     );
-    expect(find.text('demo.pcd'), findsOneWidget);
-    expect(find.byKey(_backKey), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-display-top')),
+      findsOneWidget,
+    );
     expect(
       find.byKey(const ValueKey<String>('pcd-viewer-share')),
       findsOneWidget,
     );
-    final info = tester
-        .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
-        .data!;
-    expect(info, contains('4 点'));
-    expect(info, contains('ASCII'));
+    expect(find.byIcon(Icons.arrow_back_rounded), findsWidgets);
 
-    // 图例内容来自 viewer legend（默认距离着色）。
+    // 白色数据概览卡：数据概览 + 原始 / 显示。
+    expect(find.text('数据概览'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+          .data,
+      '原始: 4 · 显示: 4',
+    );
+    // 默认折叠：不展示渲染 / 大小 / 格式等事实。
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
+      findsNothing,
+    );
+
+    // 图例内容来自 viewer legend（默认距离着色）；画布右下 适配 / 显示。
     final legendText = tester
         .widget<Text>(find.byKey(const ValueKey<String>('legend-text')))
         .data!;
     expect(legendText, startsWith('距离着色'));
-    expect(find.text('适配'), findsOneWidget);
-    expect(find.text('显示'), findsOneWidget);
     expect(find.byKey(_fitKey), findsOneWidget);
     expect(find.byKey(_displayKey), findsOneWidget);
+    expect(find.text('适配'), findsOneWidget);
+    expect(find.text('显示'), findsOneWidget);
 
-    // 无运行时错误，点云包含实际渲染的点。
+    // 黑色画布在白色概览卡下方。
     final viewer = tester.widget<PointCloudViewer>(
       find.byType(PointCloudViewer),
     );
@@ -180,6 +206,54 @@ void main() {
     expect(viewer.controller.displayPointCount, 4);
     expect(viewer.controller.renderedPointCount, greaterThan(0));
     expect(viewer.controller.dataType, 'ascii');
+
+    // 数据概览展开：渲染 / 大小 / 格式 / 旋转中心（数值准确，无说明文案）。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
+          )
+          .data,
+      '4',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-size')),
+          )
+          .data,
+      formatBytes(size),
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-format')),
+          )
+          .data,
+      'ASCII',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-pivot')),
+          )
+          .data,
+      isNotEmpty,
+    );
+    // 再点折叠。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('fileName 省略时取路径最后一段', (tester) async {
@@ -191,7 +265,7 @@ void main() {
     expect(find.text('L_20261224_140831_H.pcd'), findsOneWidget);
   });
 
-  testWidgets('显示设置面板：打开后展示全部查看器功能，点云仍可见；点空白画布 / 面板返回键 / 系统返回键都会关闭面板', (
+  testWidgets('显示设置面板：右侧停靠、保留全部查看器功能；点空白画布 / 面板返回 / 关闭 / 系统返回都会关闭面板', (
     tester,
   ) async {
     final file = _writePcd(sandbox, 'demo.pcd', points: 8);
@@ -233,10 +307,15 @@ void main() {
       find.byKey(const ValueKey<String>('viewer-selection-toggle')),
       findsOneWidget,
     );
+    // 面板停靠在右侧（横屏），不覆盖左侧画布。
+    final panelRect = tester.getRect(find.byKey(_overlayKey));
+    expect(panelRect.right, greaterThan(700));
+    expect(panelRect.left, greaterThan(300));
+    expect(panelRect.height, greaterThan(300));
     expect(tester.takeException(), isNull);
 
     // 2) 点击未被面板遮挡的画布 → 关闭。
-    await tester.tapAt(const Offset(30, 180));
+    await tester.tapAt(_mapTap);
     await _waitOverlayClosed(tester);
     expect(find.byType(ViewerSettingsPanel), findsNothing);
     expect(find.byType(LegendCard), findsOneWidget);
@@ -249,7 +328,7 @@ void main() {
     await _waitOverlayClosed(tester);
     expect(find.byType(PcdViewerPage), findsOneWidget);
 
-    // 4) 系统返回键：先关面板，不退出页面；再按一次才退出。
+    // 4) 系统返回键：先关面板，不退出页面。
     await _openOverlay(tester);
     await tester.binding.handlePopRoute();
     await _waitOverlayClosed(tester);
@@ -261,9 +340,15 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('overlay-close')));
     await _waitOverlayClosed(tester);
     expect(find.byType(PcdViewerPage), findsOneWidget);
+
+    // 6) 面板打开时，顶栏返回箭头先关面板（不退出页面）。
+    await _openOverlay(tester);
+    await tester.tap(find.byKey(_backKey));
+    await _waitOverlayClosed(tester);
+    expect(find.byType(PcdViewerPage), findsOneWidget);
   });
 
-  testWidgets('注入控制器：设置面板修改着色方式 / 背景立即生效，适配重置相机与旋转中心，外部控制器不被 dispose', (
+  testWidgets('注入控制器：修改着色 / 背景立即生效，适配复位相机与旋转中心，外部控制器不被 dispose', (
     tester,
   ) async {
     final file = _writePcd(sandbox, 'demo.pcd', points: 6);
@@ -295,16 +380,15 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('viewer-bg-deepBlue')));
     await tester.pump(const Duration(milliseconds: 80));
     expect(controller.settings.background, ViewerBackground.deepBlue);
-    // 面板保持打开，改动生效后图例（关闭面板后）随之变化。
     expect(find.byKey(_overlayKey), findsOneWidget);
-    await tester.tapAt(const Offset(30, 180));
+    await tester.tapAt(_mapTap);
     await _waitOverlayClosed(tester);
     final legendText = tester
         .widget<Text>(find.byKey(const ValueKey<String>('legend-text')))
         .data!;
     expect(legendText, startsWith('Z 高度'));
 
-    // 移动相机与旋转中心 → 「适配」复位（Capture 默认视角）。
+    // 移动相机与旋转中心 → 浮动「适配」复位（Capture 默认视角）。
     controller.camera.update(
       rotationX: 33,
       rotationY: 210,
@@ -334,7 +418,7 @@ void main() {
     expect(controller.pivotViewer.length, greaterThan(0));
 
     await tester.tap(find.byKey(_fitKey));
-    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(controller.rotationX, kViewerInitialRotationX);
     expect(controller.rotationY, kViewerInitialRotationY);
     expect(controller.rotationZ, 0);
@@ -345,7 +429,7 @@ void main() {
     expect(find.byType(PcdViewerPage), findsOneWidget);
   });
 
-  testWidgets('文件缺失：显示错误卡片与重试；补上文件后重试成功加载', (tester) async {
+  testWidgets('文件缺失：浅色错误状态 + 重试；补上文件后重试成功加载', (tester) async {
     final missing = File('${sandbox.path}${Platform.pathSeparator}missing.pcd');
     _setSurface(tester);
     await tester.pumpWidget(
@@ -359,12 +443,18 @@ void main() {
     await _waitForOutcome(tester);
 
     expect(find.byKey(_errorKey), findsOneWidget);
-    expect(find.text('点云加载失败'), findsOneWidget);
-    expect(find.textContaining('PCD 文件不存在'), findsOneWidget);
+    expect(find.text('加载失败'), findsOneWidget);
+    expect(find.textContaining('文件不存在'), findsOneWidget);
     expect(find.byKey(_retryKey), findsOneWidget);
     expect(find.byType(PointCloudViewer), findsOneWidget);
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.byKey(_displayKey), findsNothing, reason: '无数据时不显示显示设置入口');
+    expect(find.byKey(_fitKey), findsNothing);
+    // 概览卡在无数据时隐藏。
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
 
     // 补上文件后重试 → 成功加载。
@@ -375,6 +465,12 @@ void main() {
     expect(find.byKey(_errorKey), findsNothing);
     expect(find.byType(LegendCard), findsOneWidget);
     expect(find.byKey(_displayKey), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+          .data,
+      '原始: 3 · 显示: 3',
+    );
     final viewer = tester.widget<PointCloudViewer>(
       find.byType(PointCloudViewer),
     );
@@ -382,7 +478,7 @@ void main() {
     expect(viewer.controller.sourcePointCount, 3);
   });
 
-  testWidgets('空 PCD（POINTS 0）：显示「点云为空」提示而非崩溃，返回按钮可退出', (tester) async {
+  testWidgets('空 PCD（POINTS 0）：显示「点云为空」而非崩溃，返回按钮可退出', (tester) async {
     final empty = File('${sandbox.path}${Platform.pathSeparator}empty.pcd');
     empty.writeAsStringSync(_asciiPcd(points: 0));
     _setSurface(tester);
@@ -485,7 +581,9 @@ void main() {
     expect(controller.hasData, isTrue);
   });
 
-  testWidgets('360×800 + 1.3× 字体：查看器、面板与数据概览可滚动可达，无溢出异常', (tester) async {
+  testWidgets('800×360 + 1.3× 字体：概览展开 / 右侧面板滚动到数据概览均不溢出，点画布可关闭面板', (
+    tester,
+  ) async {
     final file = _writePcd(sandbox, 'demo.pcd', points: 8);
     _setSurface(tester);
     await tester.pumpWidget(
@@ -499,6 +597,14 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(LegendCard), findsOneWidget);
 
+    // 概览展开后事实自动换行。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('数据概览'), findsOneWidget);
+
     await _openOverlay(tester);
     expect(tester.takeException(), isNull);
     expect(find.byType(ViewerSettingsPanel), findsOneWidget);
@@ -508,19 +614,20 @@ void main() {
       matching: find.byType(Scrollable),
     );
     await tester.scrollUntilVisible(
-      find.text('数据概览'),
+      find.text('原始点数'),
       140,
       scrollable: scrollable.first,
       maxScrolls: 30,
     );
     await tester.pump();
-    expect(find.text('数据概览'), findsOneWidget);
     expect(find.text('原始点数'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 面板打开时点空白画布仍可关闭。
-    await tester.tapAt(const Offset(24, 140));
-    await _waitOverlayClosed(tester);
+    // 面板打开时点左侧未被遮挡的画布仍可关闭。
+    await tester.tapAt(const Offset(100, 250));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.byKey(_overlayKey), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

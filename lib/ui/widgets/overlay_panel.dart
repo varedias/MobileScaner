@@ -3,14 +3,15 @@ import 'package:flutter/material.dart';
 import '../../theme.dart';
 import 'pt_buttons.dart';
 
-/// Shared non-modal overlay surface used by the two overlays of the simplified
-/// home screen: display settings and the engine chooser.
+/// Shared non-modal overlay surface used by the live page's floating panels
+/// (display settings, engine chooser, task status, result).
 ///
-/// The host positions this widget inside the home `Stack` (bottom sheet in
-/// portrait, right-docked in landscape for display settings; bottom card for
-/// the engine chooser). There is **no modal barrier**: the uncovered map stays
-/// interactive, `onMapTap` closes the overlay and the system back button is
+/// The host positions this widget inside the page `Stack` (right-docked in
+/// landscape). There is **no modal barrier**: the uncovered map stays
+/// interactive, a tap on it closes the overlay and the system back button is
 /// intercepted by the host. Both the back arrow and the close button dismiss.
+///
+/// Styled after Capture: white card, light border, soft shadow, dark title.
 class OverlayPanel extends StatelessWidget {
   const OverlayPanel({
     super.key,
@@ -26,15 +27,16 @@ class OverlayPanel extends StatelessWidget {
   final VoidCallback onClose;
   final Widget child;
 
-  /// True for the right-docked landscape display-settings panel (the column
-  /// fills the available height and the entrance slides in from the right).
+  /// True for full-height side panels (display settings / task status): the
+  /// column fills the available height and the entrance slides in from the
+  /// right.
   final bool side;
 
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final header = Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 6, 2),
+      padding: const EdgeInsets.fromLTRB(8, 8, 6, 4),
       child: Row(
         children: <Widget>[
           PtIconButton(
@@ -54,7 +56,7 @@ class OverlayPanel extends StatelessWidget {
               key: const ValueKey<String>('overlay-title'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: PtText.panelTitle.copyWith(fontSize: 20),
+              style: PtText.panelTitle.copyWith(fontSize: 18),
             ),
           ),
           PtIconButton(
@@ -64,8 +66,8 @@ class OverlayPanel extends StatelessWidget {
             semanticLabel: '关闭',
             onPressed: onClose,
             size: 38,
-            iconSize: 22,
-            color: PtColors.textSoft,
+            iconSize: 21,
+            color: PtColors.muted,
           ),
         ],
       ),
@@ -76,24 +78,19 @@ class OverlayPanel extends StatelessWidget {
       child: Container(
         key: const ValueKey<String>('overlay-panel'),
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: <Color>[Color(0xF7142634), Color(0xF60A151F)],
-          ),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: const Color(0xFF2A4456)),
+          color: PtColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: PtColors.border),
           boxShadow: <BoxShadow>[
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.52),
-              blurRadius: 42,
-              spreadRadius: 2,
-              offset: const Offset(0, 18),
+              color: Colors.black.withValues(alpha: 0.16),
+              blurRadius: 30,
+              offset: const Offset(0, 12),
             ),
             BoxShadow(
-              color: PtColors.accent.withValues(alpha: 0.04),
-              blurRadius: 26,
-              spreadRadius: 1,
+              color: Colors.black.withValues(alpha: 0.05),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
             ),
           ],
         ),
@@ -114,7 +111,7 @@ class OverlayPanel extends StatelessWidget {
     if (reduceMotion) return surface;
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
       builder: (context, t, child) {
         final eased = t.clamp(0.0, 1.0);
@@ -122,8 +119,8 @@ class OverlayPanel extends StatelessWidget {
           opacity: eased,
           child: Transform.translate(
             offset: Offset(
-              side ? 26 * (1 - eased) : 0,
-              side ? 0 : 26 * (1 - eased),
+              side ? 22 * (1 - eased) : 0,
+              side ? 0 : 18 * (1 - eased),
             ),
             child: child,
           ),

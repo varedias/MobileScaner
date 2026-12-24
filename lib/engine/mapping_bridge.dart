@@ -48,6 +48,16 @@ abstract class MappingBridge {
 
   /// Silent live-viewer snapshot: writes the current registered cloud to [path].
   Future<MappingSnapshot> snapshotPcd(String path);
+
+  /// Starts replaying a classic PCAP (`.zz` / `.pcap`) into the device's radar
+  /// loopback ports (56301/56401) at [speed]× capture timing. Only valid while
+  /// a mapping session is active; progress/finish state is reported through
+  /// [MappingStatus.replay]. Used by the in-app import-test flow.
+  Future<void> startReplay({required String path, double speed = 0.5});
+
+  /// Cancels a running replay (idempotent). The mapping session stays active;
+  /// the controller follows with its normal stop/save flow.
+  Future<void> cancelReplay();
 }
 
 /// Platform-channel implementation (Android: `MappingBridge.java`).
@@ -134,5 +144,15 @@ class MethodChannelMappingBridge implements MappingBridge {
   Future<MappingSnapshot> snapshotPcd(String path) async {
     final map = await _call('snapshotPcd', <String, Object?>{'path': path});
     return MappingSnapshot.fromJson(map);
+  }
+
+  @override
+  Future<void> startReplay({required String path, double speed = 0.5}) async {
+    await _call('startReplay', <String, Object?>{'path': path, 'speed': speed});
+  }
+
+  @override
+  Future<void> cancelReplay() async {
+    await _call('cancelReplay');
   }
 }

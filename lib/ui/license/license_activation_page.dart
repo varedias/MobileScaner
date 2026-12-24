@@ -6,23 +6,18 @@ import 'package:flutter/services.dart';
 
 import '../../license/license_service.dart';
 import '../../license/license_state.dart';
-import '../../theme.dart';
-import '../widgets/brand_mark.dart';
+import '../files/capture_style.dart';
 
-/// 全屏离线注册码激活页（Capture 激活页的融合版）。
+/// 全屏离线注册码激活页（Capture 浅色风格）。
 ///
-/// 逻辑与功能（全部离线，无账号 / 登录 / 服务器 / 网络）：
-///  * 品牌标识 + 说明「注册码在本机离线校验，无需登录、无需联网」；
-///  * 单个注册码输入框，实时自动格式化为 `XXX-XXX-XXX-XXX`、自动大写、
-///    只接受十六进制字符（与 Capture 相同的 A–F / 0–9 输入约束）；
-///  * 「粘贴」读取剪贴板并提取注册码；「清空」重置输入与错误；
-///  * 「激活并进入」调用 [LicenseService.activate]；无效 / 不完整 / 异常均在
-///    输入框下方内联提示；成功后 `await widget.onActivated()`，由根组件切换
-///    到主界面；
-///  * 键盘安全（`SingleChildScrollView` + Scaffold 自适应键盘 inset），
-///    360×800 与 1.3× 字体下不溢出。
+/// Capture 激活页的干净布局：浅蓝灰底、大号蓝色钥匙图标、`请输入注册码`、
+/// 一行格式提示 `注册码格式：XXX-XXX-XXX-XXX`、白色大输入框（自动大写 /
+/// 仅十六进制 / 自动 `XXX-XXX-XXX-XXX` 连字符）、粘贴 / 清空、蓝色主按钮
+/// `激活并进入`。无说明段落、无安全提示、无品牌行。
 ///
-/// 测试可注入 [licenseService]（省略时页面自建）。
+/// 逻辑保持：`LicenseService.activate` 校验并写入本机；无效 / 不完整 / 异常
+/// 在输入框下方内联提示；成功后 `await widget.onActivated()`。全部离线，
+/// 无账号 / 登录 / 服务器 / 网络。横屏 800×360 与 1.3× 字体可滚动不溢出。
 class LicenseActivationPage extends StatefulWidget {
   const LicenseActivationPage({
     super.key,
@@ -79,17 +74,17 @@ class _LicenseActivationPageState extends State<LicenseActivationPage> {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       raw = data?.text ?? '';
     } catch (_) {
-      if (mounted) _snack('无法读取剪贴板，请手动输入注册码');
+      if (mounted) showCaptureSnack(context, '无法读取剪贴板');
       return;
     }
     if (!mounted) return;
     final clean = cleanLicenseCode(raw).replaceAll(RegExp(r'[^0-9A-F]'), '');
     if (clean.isEmpty) {
-      _snack('剪贴板为空或没有可用的注册码');
+      showCaptureSnack(context, '剪贴板为空');
       return;
     }
     if (clean.length < kLicenseCodeLength) {
-      _snack('剪贴板内容格式不正确');
+      showCaptureSnack(context, '剪贴板内容格式不正确');
       return;
     }
     final code = formatLicenseCode(clean.substring(0, kLicenseCodeLength));
@@ -99,7 +94,11 @@ class _LicenseActivationPageState extends State<LicenseActivationPage> {
     );
     setState(() => _error = null);
     _focusNode.unfocus();
-    _snack('已粘贴注册码');
+    showCaptureSnack(
+      context,
+      '已粘贴注册码',
+      duration: const Duration(milliseconds: 1500),
+    );
   }
 
   void _clearInput() {
@@ -116,11 +115,11 @@ class _LicenseActivationPageState extends State<LicenseActivationPage> {
     FocusScope.of(context).unfocus();
     final clean = cleanLicenseCode(_controller.text);
     if (clean.length != kLicenseCodeLength) {
-      setState(() => _error = '请输入完整的 12 位注册码');
+      setState(() => _error = '请输入完整注册码');
       return;
     }
     if (!RegExp(r'^[0-9A-F]{12}$').hasMatch(clean)) {
-      setState(() => _error = '注册码格式无效，请检查后重试');
+      setState(() => _error = '注册码格式无效');
       return;
     }
     setState(() {
@@ -169,20 +168,6 @@ class _LicenseActivationPageState extends State<LicenseActivationPage> {
     }
   }
 
-  void _snack(String text) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
-        duration: const Duration(milliseconds: 1600),
-        margin: const EdgeInsets.fromLTRB(14, 0, 14, 18),
-      ),
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // Build
   // ---------------------------------------------------------------------------
@@ -190,446 +175,220 @@ class _LicenseActivationPageState extends State<LicenseActivationPage> {
   @override
   Widget build(BuildContext context) {
     final busy = _busy;
-    final compactHeight = MediaQuery.sizeOf(context).height < 640;
     final buttonLabel = _activated
-        ? '激活成功，正在进入…'
+        ? '正在进入…'
         : busy
         ? '正在激活…'
         : '激活并进入';
     return Scaffold(
       key: const ValueKey<String>('license-activation-page'),
-      backgroundColor: PtColors.bg,
-      body: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0, -0.82),
-            radius: 1.35,
-            colors: <Color>[
-              Color(0xFF0F2A34),
-              Color(0xFF08131D),
-              PtColors.bgDeep,
-            ],
-            stops: <double>[0.0, 0.5, 1.0],
-          ),
-        ),
-        child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final topPad = compactHeight ? 12.0 : 26.0;
-              return SingleChildScrollView(
-                key: const ValueKey<String>('license-scroll'),
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: EdgeInsets.fromLTRB(20, topPad, 20, 20),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: math.max(0, constraints.maxHeight - topPad - 20),
-                  ),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          const _BrandRow(),
-                          SizedBox(height: compactHeight ? 18 : 30),
-                          const _KeyEmblem(),
-                          const SizedBox(height: 14),
-                          Text(
-                            '激活应用',
-                            textAlign: TextAlign.center,
-                            style: PtText.heroTitle.copyWith(
-                              fontSize: 27,
-                              height: 1.2,
-                            ),
+      backgroundColor: CaptureColors.activationBg,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxHeight < 420;
+            final topPad = compact ? 8.0 : 20.0;
+            return SingleChildScrollView(
+              key: const ValueKey<String>('license-scroll'),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(24, topPad, 24, 16),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: math.max(0, constraints.maxHeight - topPad - 16),
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const Center(
+                          child: Icon(
+                            Icons.vpn_key_rounded,
+                            size: 58,
+                            color: CaptureColors.primary,
                           ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '首次使用需要输入注册码。注册码在本机离线校验，无需登录、无需联网。',
-                            textAlign: TextAlign.center,
-                            style: PtText.muted.copyWith(
-                              fontSize: 13,
-                              height: 1.55,
-                              color: PtColors.textSoft,
-                            ),
+                        ),
+                        SizedBox(height: compact ? 8 : 14),
+                        const Text(
+                          '请输入注册码',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
+                            height: 1.2,
+                            letterSpacing: 0.2,
+                            color: CaptureColors.text,
                           ),
-                          SizedBox(height: compactHeight ? 16 : 24),
-                          _buildFormCard(busy: busy, buttonLabel: buttonLabel),
-                          const SizedBox(height: 14),
-                          const Center(
-                            child: Text(
-                              '离线注册 · 无需账号 · 无服务器 · 不上传数据',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                height: 1.45,
-                                letterSpacing: 0.2,
-                                color: PtColors.faint,
-                              ),
-                            ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          '注册码格式：XXX-XXX-XXX-XXX',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w400,
+                            height: 1.35,
+                            color: CaptureColors.muted,
                           ),
-                        ],
-                      ),
+                        ),
+                        SizedBox(height: compact ? 14 : 22),
+                        _buildForm(busy: busy, buttonLabel: buttonLabel),
+                      ],
                     ),
                   ),
                 ),
-              );
-            },
-          ),
+              ),
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _buildFormCard({required bool busy, required String buttonLabel}) {
+  Widget _buildForm({required bool busy, required String buttonLabel}) {
     final hasError = _error != null;
-    final borderColor = hasError
-        ? PtColors.danger.withValues(alpha: 0.72)
-        : PtColors.border;
-    return Container(
+    final errorColor = hasError
+        ? CaptureColors.danger
+        : CaptureColors.borderStrong;
+    return Column(
       key: const ValueKey<String>('license-form-card'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[Color(0xF2142634), Color(0xF60A151F)],
-        ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: hasError ? borderColor : PtColors.borderStrong,
-        ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.38),
-            blurRadius: 30,
-            offset: const Offset(0, 14),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        TextField(
+          key: const ValueKey<String>('license-input'),
+          controller: _controller,
+          focusNode: _focusNode,
+          enabled: !busy,
+          autofocus: false,
+          maxLines: 1,
+          textAlign: TextAlign.center,
+          textInputAction: TextInputAction.done,
+          keyboardType: TextInputType.text,
+          textCapitalization: TextCapitalization.characters,
+          autocorrect: false,
+          enableSuggestions: false,
+          inputFormatters: const <TextInputFormatter>[
+            LicenseCodeInputFormatter(),
+          ],
+          onChanged: _onChanged,
+          onSubmitted: (_) => unawaited(_activate()),
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            height: 1.3,
+            letterSpacing: 2.0,
+            color: CaptureColors.text,
+            fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
           ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  '注册码',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.3,
-                    color: PtColors.muted,
-                  ),
-                ),
-              ),
-              SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  '12 位 · 不区分大小写',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                    color: PtColors.faint,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey<String>('license-input'),
-            controller: _controller,
-            focusNode: _focusNode,
-            enabled: !busy,
-            autofocus: false,
-            maxLines: 1,
-            textAlign: TextAlign.center,
-            textInputAction: TextInputAction.done,
-            keyboardType: TextInputType.text,
-            textCapitalization: TextCapitalization.characters,
-            autocorrect: false,
-            enableSuggestions: false,
-            inputFormatters: const <TextInputFormatter>[
-              LicenseCodeInputFormatter(),
-            ],
-            onChanged: _onChanged,
-            onSubmitted: (_) => unawaited(_activate()),
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w700,
+          decoration: InputDecoration(
+            hintText: 'XXX-XXX-XXX-XXX',
+            hintStyle: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w500,
               height: 1.3,
-              letterSpacing: 1.4,
-              color: PtColors.text,
+              letterSpacing: 2.0,
+              color: CaptureColors.faint,
               fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
             ),
-            decoration: InputDecoration(
-              hintText: 'XXX-XXX-XXX-XXX',
-              hintStyle: const TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-                height: 1.3,
-                letterSpacing: 1.4,
-                color: PtColors.faint,
-                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-              ),
-              filled: true,
-              fillColor: const Color(0xFF09141D),
-              isDense: false,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 16,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(color: borderColor),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(color: borderColor),
-              ),
-              disabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(color: PtColors.border),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(
-                  color: hasError ? PtColors.danger : PtColors.accent,
-                  width: 1.4,
-                ),
-              ),
+            filled: true,
+            fillColor: busy ? CaptureColors.bg : CaptureColors.surface,
+            isDense: false,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 15,
             ),
-          ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Semantics(
-                liveRegion: true,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    const Padding(
-                      padding: EdgeInsets.only(top: 1),
-                      child: Icon(
-                        Icons.error_outline_rounded,
-                        size: 15,
-                        color: PtColors.danger,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        _error!,
-                        key: const ValueKey<String>('license-error'),
-                        style: PtText.error.copyWith(fontSize: 12.5),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: errorColor, width: 1.2),
             ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 2,
-            runSpacing: 0,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              TextButton.icon(
-                key: const ValueKey<String>('license-paste'),
-                onPressed: busy ? null : () => unawaited(_pasteFromClipboard()),
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 42),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                ),
-                icon: const Icon(Icons.content_paste_rounded, size: 16),
-                label: const Text('粘贴'),
-              ),
-              TextButton.icon(
-                key: const ValueKey<String>('license-clear'),
-                onPressed: busy || _controller.text.isEmpty
-                    ? null
-                    : _clearInput,
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 42),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  foregroundColor: PtColors.textSoft,
-                ),
-                icon: const Icon(Icons.backspace_outlined, size: 15),
-                label: const Text('清空'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          _ActivateButton(
-            key: const ValueKey<String>('license-activate'),
-            label: buttonLabel,
-            busy: busy,
-            onPressed: busy ? null : () => unawaited(_activate()),
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            '注册码格式：XXX-XXX-XXX-XXX',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              height: 1.4,
-              letterSpacing: 0.2,
-              color: PtColors.faint,
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: errorColor, width: 1.2),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 品牌行：立方体标识 + 应用名（空间不足时等比缩小，不换行溢出）。
-class _BrandRow extends StatelessWidget {
-  const _BrandRow();
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        const BrandMark(size: 36),
-        const SizedBox(width: 10),
-        Flexible(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'MobileScaner · PointTrail',
-              maxLines: 1,
-              style: PtText.brand.copyWith(fontSize: 18, height: 1.2),
+            disabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: CaptureColors.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(
+                color: hasError ? CaptureColors.danger : CaptureColors.primary,
+                width: 1.8,
+              ),
             ),
           ),
         ),
-      ],
-    );
-  }
-}
-
-/// 钥匙徽标（强调离线注册码这一核心动作）。
-class _KeyEmblem extends StatelessWidget {
-  const _KeyEmblem();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Container(
-        width: 66,
-        height: 66,
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: <Color>[Color(0xFF1B4A4C), Color(0xFF102A34)],
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Semantics(
+              liveRegion: true,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    size: 15,
+                    color: CaptureColors.danger,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      _error!,
+                      key: const ValueKey<String>('license-error'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.35,
+                        color: CaptureColors.danger,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: const Color(0xFF2F6059)),
-          boxShadow: <BoxShadow>[
-            BoxShadow(
-              color: PtColors.accent.withValues(alpha: 0.12),
-              blurRadius: 28,
-              spreadRadius: 2,
+        const SizedBox(height: 2),
+        Wrap(
+          spacing: 2,
+          runSpacing: 0,
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            CaptureTextButton(
+              key: const ValueKey<String>('license-paste'),
+              label: '粘贴',
+              icon: Icons.content_paste_rounded,
+              onPressed: busy ? null : () => unawaited(_pasteFromClipboard()),
+              fontSize: 13.5,
+            ),
+            CaptureTextButton(
+              key: const ValueKey<String>('license-clear'),
+              label: '清空',
+              icon: Icons.backspace_outlined,
+              color: CaptureColors.muted,
+              onPressed: busy || _controller.text.isEmpty ? null : _clearInput,
+              fontSize: 13.5,
             ),
           ],
         ),
-        child: const Icon(
-          Icons.vpn_key_rounded,
-          size: 30,
-          color: PtColors.accent,
+        const SizedBox(height: 8),
+        CapturePillButton(
+          key: const ValueKey<String>('license-activate'),
+          label: buttonLabel,
+          busy: busy,
+          expand: true,
+          height: 52,
+          radius: 14,
+          fontSize: 16,
+          onPressed: busy ? null : () => unawaited(_activate()),
         ),
-      ),
-    );
-  }
-}
-
-/// 主操作按钮：薄荷色填充；忙碌时显示转圈 + 进度文案并禁点。
-class _ActivateButton extends StatelessWidget {
-  const _ActivateButton({
-    super.key,
-    required this.label,
-    required this.busy,
-    required this.onPressed,
-  });
-
-  final String label;
-  final bool busy;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onPressed != null;
-    final foreground = busy ? PtColors.text : PtColors.accentInk;
-    final background = busy ? const Color(0xFF1D5A57) : PtColors.accent;
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: label,
-      child: ExcludeSemantics(
-        child: Opacity(
-          opacity: enabled ? 1 : 0.82,
-          child: Material(
-            color: background,
-            borderRadius: BorderRadius.circular(15),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onPressed,
-              child: SizedBox(
-                height: 52,
-                width: double.infinity,
-                child: Center(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      if (busy) ...<Widget>[
-                        SizedBox(
-                          width: 17,
-                          height: 17,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: foreground,
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                      ],
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PtText.button.copyWith(
-                            color: foreground,
-                            fontSize: 15,
-                            letterSpacing: 0.3,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+      ],
     );
   }
 }

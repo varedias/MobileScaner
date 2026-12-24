@@ -31,8 +31,7 @@ String _pcd({int points = 4}) {
   return buffer.toString();
 }
 
-/// 同步写文件：`testWidgets` 的 fake-async 区域内不能直接 await 真实 IO
-///（需用 `tester.runAsync`），测试准备与断言统一使用同步文件 API。
+/// 同步写文件：`testWidgets` 的 fake-async 区域内不能直接 await 真实 IO。
 File _writePcd(
   Directory dir,
   String name, {
@@ -59,10 +58,19 @@ File _writeText(
   return file;
 }
 
+int _dirBytes(Directory dir) {
+  var total = 0;
+  for (final entity in dir.listSync()) {
+    if (entity is File) total += entity.lengthSync();
+  }
+  return total;
+}
+
+/// 横屏真机逻辑尺寸 800×360（对应 2400×1080 @3x）。
 Future<void> _pumpLibrary(
   WidgetTester tester,
   FakeMappingTask task, {
-  Size size = const Size(360, 800),
+  Size size = const Size(800, 360),
   double textScale = 1.0,
 }) async {
   tester.view.physicalSize = size;
@@ -112,17 +120,17 @@ Future<void> _waitLoaded(WidgetTester tester) async {
   expect(ok, isTrue, reason: '地图库首屏加载超时');
 }
 
-/// 让 SnackBar 计时器走完，避免 pending timer。
 Future<void> _flushSnackBars(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 4));
   await tester.pumpAndSettle();
 }
 
 Future<void> _openMenu(WidgetTester tester, String fileName) async {
-  await tester.ensureVisible(
-    find.byKey(ValueKey<String>('file-more-$fileName')),
-  );
-  await tester.tap(find.byKey(ValueKey<String>('file-more-$fileName')));
+  final finder = find.byKey(ValueKey<String>('file-more-$fileName'));
+  expect(finder, findsOneWidget);
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
   await tester.pumpAndSettle();
 }
 
@@ -133,11 +141,10 @@ void main() {
   setUp(() async {
     sandbox = await Directory.systemTemp.createTemp('pt_pcd_library_');
     library = Directory('${sandbox.path}${Platform.pathSeparator}ZZ');
-    await library.create(recursive: true);
+    library.createSync(recursive: true);
   });
 
   tearDown(() async {
-    // Windows 上刚读完的文件可能被扫描 / 异步收尾短暂占用：重试删除。
     for (var i = 0; i < 20; i++) {
       try {
         if (await sandbox.exists()) await sandbox.delete(recursive: true);
@@ -148,7 +155,7 @@ void main() {
     }
   });
 
-  testWidgets('空地图库：加载后显示空状态、建图提示、0 个成果汇总与刷新入口', (tester) async {
+  testWidgets('空地图库：Capture 浅色页头「地图」、紧凑汇总、暂无 PCD 文件 + 短提示', (tester) async {
     final task = FakeMappingTask(outputDirectory: library.path);
     addTearDown(task.dispose);
     await _pumpLibrary(tester, task);
@@ -157,28 +164,52 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsWidgets);
 
     await _waitLoaded(tester);
+    expect(find.text('地图'), findsOneWidget);
+    expect(find.text('地图库'), findsNothing);
+    expect(find.text('PCD 成果 · 本地点云地图'), findsNothing);
     expect(find.byKey(const ValueKey<String>('pcd-empty')), findsOneWidget);
-    expect(find.text('地图库'), findsOneWidget);
-    expect(find.text('PCD 成果 · 本地点云地图'), findsOneWidget);
-    expect(find.text('还没有 PCD 建图成果'), findsOneWidget);
-    expect(find.textContaining('「建图」'), findsOneWidget);
+    expect(find.text('暂无 PCD 文件'), findsOneWidget);
+    expect(find.text('建图完成后将显示在这里'), findsOneWidget);
+    // 不再有长说明 / 旧空状态标题 / 空状态按钮。
+    expect(find.text('还没有 PCD 建图成果'), findsNothing);
+    expect(find.textContaining('到「建图」开始实时建图'), findsNothing);
     expect(
       find.byKey(const ValueKey<String>('pcd-empty-refresh')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(find.byKey(const ValueKey<String>('pcd-refresh')), findsOneWidget);
-    expect(find.text('0 个成果 · 共 0 B'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-library-summary')),
+          )
+          .data,
+      '0 个成果 · 共 0 B',
+    );
     expect(find.byType(RecordedFileCard), findsNothing);
+
+    // 浅色页面：白色底，无深色玻璃。
+    final page = tester.widget<ColoredBox>(
+      find.byKey(const ValueKey<String>('pcd-library-page')),
+    );
+    expect(page.color, const Color(0xFFFFFFFF));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('outputDirectory 为 null 时显示空状态不崩溃；目录就绪后自动加载', (tester) async {
+  testWidgets('outputDirectory 为 null 时显示空状态；目录就绪后自动加载', (tester) async {
     final task = FakeMappingTask();
     addTearDown(task.dispose);
     await _pumpLibrary(tester, task);
     await _waitLoaded(tester);
-    expect(find.byKey(const ValueKey<String>('pcd-empty')), findsOneWidget);
-    expect(find.text('0 个成果 · 共 0 B'), findsOneWidget);
+    expect(find.text('暂无 PCD 文件'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-library-summary')),
+          )
+          .data,
+      '0 个成果 · 共 0 B',
+    );
 
     _writePcd(library, 'ready.pcd', points: 5);
     task.setOutputDirectory(library.path);
@@ -190,7 +221,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('仅列出 .pcd：展示文件名、POINTS、大小、修改时间与汇总，按修改时间倒序并忽略其它文件', (
+  testWidgets('仅列出 .pcd：Capture 卡片展示文件名、POINTS、大小、修改时间、汇总；按时间倒序并忽略其它文件', (
     tester,
   ) async {
     final t2 = DateTime(2026, 12, 24, 11, 0, 0);
@@ -225,7 +256,6 @@ void main() {
     expect(two, isTrue);
     expect(tester.takeException(), isNull);
 
-    // 仅 2 个 .pcd。
     expect(find.byType(RecordedFileCard), findsNWidgets(2));
     expect(find.text('L_20261224_140831_H.pcd'), findsOneWidget);
     expect(find.text('older_map.pcd'), findsOneWidget);
@@ -320,8 +350,7 @@ void main() {
   });
 
   testWidgets('filesRevision 变化自动刷新；普通 tick 不重扫；刷新按钮重新扫描', (tester) async {
-    final first = _writePcd(library, 'first.pcd', points: 3);
-    expect(first.existsSync(), isTrue);
+    _writePcd(library, 'first.pcd', points: 3);
     final task = FakeMappingTask(outputDirectory: library.path);
     addTearDown(task.dispose);
     await _pumpLibrary(tester, task);
@@ -331,7 +360,6 @@ void main() {
     // 新文件写入磁盘但版本号未变 → 不自动出现（普通 tick 不触发重扫）。
     _writePcd(library, 'second.pcd', points: 9);
     task.tick();
-    // 给足真实时间，让任何被误触发的扫描都有机会完成。
     for (var i = 0; i < 12; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 15)),
@@ -351,8 +379,12 @@ void main() {
     expect(shown, isTrue);
     expect(find.text('second.pcd'), findsOneWidget);
     expect(
-      find.text('2 个成果 · 共 ${formatBytes(_dirBytes(library))}'),
-      findsOneWidget,
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-library-summary')),
+          )
+          .data,
+      '2 个成果 · 共 ${formatBytes(_dirBytes(library))}',
     );
 
     // 直接写入第三个文件 → 点刷新按钮重新扫描。
@@ -368,7 +400,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('点击卡片进入 PCD 查看器（共用 PointCloudViewer）；返回后刷新列表', (tester) async {
+  testWidgets('点击卡片进入 PCD 查看器；返回后刷新列表', (tester) async {
     final a = _writePcd(library, 'demo.pcd', points: 4);
     final b = _writePcd(library, 'to_remove.pcd', points: 6);
     expect(a.existsSync() && b.existsSync(), isTrue);
@@ -387,7 +419,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.byType(PcdViewerPage), findsOneWidget);
 
-    // 等查看器完成真实文件加载（加载中会同时显示加载占位里的文件名）。
+    // 等查看器完成真实文件加载。
     final loaded = await _waitFor(
       tester,
       () => find.byType(LegendCard).evaluate().isNotEmpty,
@@ -428,7 +460,7 @@ void main() {
     expect(find.textContaining('1 个成果'), findsOneWidget);
   });
 
-  testWidgets('更多菜单：删除需二次确认；确认后删除文件、刷新列表并提示', (tester) async {
+  testWidgets('更多菜单：分享 / 重命名 / 删除（无回放测试）；删除需确认并刷新列表、短提示', (tester) async {
     final a = _writePcd(library, 'demo.pcd', points: 4);
     final b = _writePcd(library, 'keep.pcd', points: 8);
     final task = FakeMappingTask(outputDirectory: library.path);
@@ -453,6 +485,12 @@ void main() {
       find.byKey(const ValueKey<String>('file-action-delete-demo.pcd')),
       findsOneWidget,
     );
+    // 地图库没有「回放测试」；文案仅菜单项（分享 / 重命名 / 删除）。
+    expect(
+      find.byKey(const ValueKey<String>('file-action-replay-demo.pcd')),
+      findsNothing,
+    );
+    expect(find.text('回放测试'), findsNothing);
     expect(find.text('分享'), findsOneWidget);
     expect(find.text('重命名'), findsOneWidget);
     expect(find.text('删除'), findsOneWidget);
@@ -484,12 +522,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey<String>('file-delete-confirm')));
-    // 不用 pumpAndSettle：确认后要等真实删除 IO 与列表重扫，SnackBar 只有 3 秒，
-    // 用固定帧 + 轮询同时等待「文件删除 + 卡片移除 + 提示出现」。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
-    // 等真实删除完成、列表重扫并重建卡片、提示出现。
+    // 等真实删除完成、列表重扫并重建卡片、短提示出现。
     final removed = await _waitFor(
       tester,
       () =>
@@ -513,7 +549,6 @@ void main() {
       find.text('1 个成果 · 共 ${formatBytes(b.lengthSync())}'),
       findsOneWidget,
     );
-    // 提示文案。
     expect(find.text('已删除 demo.pcd'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
@@ -571,7 +606,8 @@ void main() {
     await tester.enterText(input, 'renamed');
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('file-rename-confirm')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
     final renamed = await _waitFor(
       tester,
       () =>
@@ -611,7 +647,8 @@ void main() {
     );
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('file-rename-confirm')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
     final failed = await _waitFor(
       tester,
       () => find.text('重命名失败：名称已存在或文件不可用').evaluate().isNotEmpty,
@@ -629,7 +666,7 @@ void main() {
     await _flushSnackBars(tester);
   });
 
-  testWidgets('360×800 + 1.3× 字体：长文件名卡片自动换行不溢出，列表可滚动，更多菜单可用', (tester) async {
+  testWidgets('800×360 + 1.3× 字体：长文件名卡片自动换行不溢出，列表可滚动，更多菜单可用', (tester) async {
     final longName =
         'L_20261224_140831_H_long_capture_name_for_overflow_check.pcd';
     final names = <String>[
@@ -652,54 +689,45 @@ void main() {
     await _waitLoaded(tester);
     await _waitFor(
       tester,
-      () => find.byType(RecordedFileCard).evaluate().length == 4,
+      () => find.byType(RecordedFileCard).evaluate().isNotEmpty,
     );
     expect(tester.takeException(), isNull);
 
-    // 汇总行不溢出，长文件名完整显示在卡片中（允许两行省略）。
+    expect(find.text('地图'), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('pcd-library-summary')),
       findsOneWidget,
     );
-    expect(find.text(longName), findsOneWidget);
 
-    // 滚到最底部卡片。
+    // 滚到最旧的长文件名卡片（列表末尾）；懒加载列表滚动后才会构建它。
     final scrollable = find.descendant(
       of: find.byKey(const ValueKey<String>('pcd-library-list')),
       matching: find.byType(Scrollable),
     );
     await tester.scrollUntilVisible(
-      find.byKey(const ValueKey<String>('pcd-card-fourth_map.pcd')),
-      160,
+      find.byKey(ValueKey<String>('pcd-card-$longName')),
+      140,
       scrollable: scrollable.first,
-      maxScrolls: 20,
+      maxScrolls: 30,
     );
     await tester.pump();
     expect(tester.takeException(), isNull);
+    expect(find.text(longName), findsOneWidget);
 
-    // 更多菜单在 1.3× 字体下正常打开。
-    await _openMenu(tester, 'fourth_map.pcd');
+    await _openMenu(tester, longName);
     expect(
-      find.byKey(const ValueKey<String>('file-action-delete-fourth_map.pcd')),
+      find.byKey(ValueKey<String>('file-action-delete-$longName')),
       findsOneWidget,
     );
     expect(find.text('删除'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // 点菜单外关闭。
-    await tester.tapAt(const Offset(8, 120));
+    await tester.tapAt(const Offset(8, 100));
     await tester.pumpAndSettle();
     expect(
-      find.byKey(const ValueKey<String>('file-action-delete-fourth_map.pcd')),
+      find.byKey(ValueKey<String>('file-action-delete-$longName')),
       findsNothing,
     );
     expect(tester.takeException(), isNull);
   });
-}
-
-int _dirBytes(Directory dir) {
-  var total = 0;
-  for (final entity in dir.listSync()) {
-    if (entity is File) total += entity.lengthSync();
-  }
-  return total;
 }

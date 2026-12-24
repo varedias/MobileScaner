@@ -7,30 +7,28 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
-import '../../theme.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
-import '../files/file_dialogs.dart' show describeFileError;
+import '../files/capture_style.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/legend_card.dart';
 import '../widgets/overlay_panel.dart';
-import '../widgets/pt_buttons.dart';
 
-/// 建图成果（`.pcd`）的查看页：与实时建图共用同一个 [PointCloudViewer]。
+/// 建图成果（`.pcd`）的查看页（Capture 浅色外壳 + 黑色点云画布）。
 ///
-/// 页面职责：
-///  * 用独立的 [PointCloudViewerController] 加载 [filePath]（不触碰实时任务
-///    的查看器状态），首屏自动加载，失败时可重试；
-///  * 全屏深色画布：顶部栏（返回、文件名、点数 / 大小 / 格式、分享）、右侧
-///    轨道（适配 / 显示）、左下角图例（[LegendCard]）；
-///  * 「显示」打开非模态 [OverlayPanel] + [ViewerSettingsPanel]：点大小、
-///    着色方式、背景、坐标轴、显示点数、自由选区、旋转中心归零、恢复默认、
-///    数据概览；
-///  * 点击未被面板遮挡的画布关闭设置面板；系统返回键先关面板、再退出页面；
-///  * 分享通过 `share_plus` 调起系统分享面板（文件以 `application/octet-stream`
-///    发送，无上传 / 服务器逻辑）。
-///
-/// 测试可注入 [controller]（普通入口不传，页面自建并负责 dispose）。
+/// 结构与 Capture PCD 查看器一致：
+///  * 白色顶栏：返回、文件名、右侧图标（适配 / 显示 / 分享）；
+///  * 白色 `数据概览` 卡片：`原始: N · 显示: M`（点按展开：渲染 / 大小 /
+///    格式 / 旋转中心）；无数据时隐藏；
+///  * 黑色 [PointCloudViewer] 画布（与实时建图共用同一组件）：左下紧凑
+///    [LegendCard]，右下 `适配`（白）与 `显示`（蓝）胶囊按钮；
+///  * `显示` 打开非模态 [OverlayPanel] + [ViewerSettingsPanel]（点大小 /
+///    着色 / 背景 / 坐标轴 / 显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 /
+///    数据概览）；点未被遮挡的画布、面板返回 / 关闭、顶栏返回或系统返回都会
+///    先关闭面板；
+///  * 加载 / 失败 / 空点云状态用浅色占位（无长说明），失败可重试；
+///  * 分享走 `share_plus`；页面自建控制器（测试可注入 [controller]），不触碰
+///    实时任务的查看器。
 class PcdViewerPage extends StatefulWidget {
   const PcdViewerPage({
     super.key,
@@ -59,6 +57,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   StreamSubscription<String>? _messageSub;
   bool _overlayOpen = false;
+  bool _overviewExpanded = false;
   bool _loadCompleted = false;
   int? _fileBytes;
 
@@ -105,31 +104,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       if (!mounted) return;
       setState(() => _fileBytes = length);
     } catch (_) {
-      // 文件缺失 / 无权限：大小保持未知，由加载错误视图说明原因。
+      // 文件缺失 / 无权限：大小保持未知，由加载错误状态说明。
     }
   }
 
   void _onViewerMessage(String message) {
     final text = message.trim();
-    if (text.isEmpty) return;
-    _snack(text);
+    if (text.isEmpty || !mounted) return;
+    showCaptureSnack(context, text);
   }
 
-  void _snack(String text) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
-        duration: const Duration(seconds: 3),
-        margin: const EdgeInsets.fromLTRB(14, 0, 14, 18),
-      ),
-    );
-  }
-
-  /// 把控制器 / 解析器的原始错误整理成适合用户阅读的短句。
+  /// 把控制器 / 解析器的原始错误压缩成一句短提示（不展示长路径 / 堆栈）。
   String _displayError(String? error) {
     var text = (error ?? '').trim();
     for (final prefix in const <String>[
@@ -142,6 +127,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         break;
       }
     }
+    if (text.contains('PCD 文件不存在')) return '文件不存在或已被移动';
+    if (text.contains('PCD 文件为空')) return '文件为空';
+    if (text.length > 60) return '无法读取该 PCD 文件';
     return text.isEmpty ? '无法读取该 PCD 文件' : text;
   }
 
@@ -159,6 +147,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     setState(() => _overlayOpen = false);
   }
 
+  void _toggleOverlay() {
+    if (_overlayOpen) {
+      _closeOverlay();
+    } else {
+      _openOverlay();
+    }
+  }
+
   /// 顶部返回箭头与系统返回键语义一致：先关设置面板，再退出页面。
   void _handleBack() {
     if (_overlayOpen) {
@@ -168,29 +164,25 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     Navigator.of(context).maybePop();
   }
 
+  void _toggleOverview() =>
+      setState(() => _overviewExpanded = !_overviewExpanded);
+
   Future<void> _share() async {
     try {
       await Share.shareXFiles(<XFile>[
         XFile(widget.filePath, mimeType: 'application/octet-stream'),
       ], text: _title);
-    } catch (error) {
-      _snack('分享失败：${describeFileError(error)}');
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '分享失败');
     }
   }
 
-  /// 顶栏副标题：`点数 · 大小 · 格式 · RGB`，缺失项自动省略。
-  String _infoLine(PointCloudViewerController c) {
-    final parts = <String>[];
-    if (c.sourcePointCount > 0 || c.hasData) {
-      parts.add('${formatThousands(c.sourcePointCount)} 点');
-    }
-    final bytes = _fileBytes;
-    if (bytes != null) parts.add(formatBytes(bytes));
-    final dataType = c.dataType.trim();
-    if (dataType.isNotEmpty) parts.add(dataType.toUpperCase());
-    if (c.hasColorSource) parts.add('RGB');
-    if (parts.isEmpty) return '正在读取点云信息…';
-    return parts.join(' · ');
+  /// 旋转中心（PCD 源坐标）短文本：`(x, y, z)`。
+  String _pivotLabel(PointCloudViewerController c) {
+    final pivot = c.pivotSource;
+    return '(${pivot.x.toStringAsFixed(2)}, '
+        '${pivot.y.toStringAsFixed(2)}, '
+        '${pivot.z.toStringAsFixed(2)})';
   }
 
   // ---------------------------------------------------------------------------
@@ -199,6 +191,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final screen = MediaQuery.sizeOf(context);
+    final isSide = screen.width > screen.height * 1.15 && screen.width >= 560;
     return PopScope(
       canPop: !_overlayOpen,
       onPopInvokedWithResult: (didPop, _) {
@@ -206,128 +201,155 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       },
       child: Scaffold(
         key: const ValueKey<String>('pcd-viewer-page'),
-        backgroundColor: Colors.black,
-        body: ListenableBuilder(
-          listenable: _viewer,
-          builder: (context, _) {
-            final c = _viewer;
-            final hasData = c.hasData;
-            final loading = !hasData && (c.isLoading || !_loadCompleted);
-            final failed = !hasData && !loading && c.lastError != null;
-            final empty = !hasData && !loading && !failed;
-            final legend = hasData ? c.legend : null;
-            final showChrome = hasData && !_overlayOpen;
+        backgroundColor: CaptureColors.surface,
+        body: SafeArea(
+          bottom: false,
+          child: ListenableBuilder(
+            listenable: _viewer,
+            builder: (context, _) {
+              final c = _viewer;
+              final hasData = c.hasData;
+              final loading = !hasData && (c.isLoading || !_loadCompleted);
+              final failed = !hasData && !loading && c.lastError != null;
+              final empty = !hasData && !loading && !failed;
+              final legend = hasData ? c.legend : null;
+              final showChrome = hasData && !_overlayOpen;
 
-            return Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                PointCloudViewer(
-                  controller: c,
-                  // 点击未被设置面板遮挡的画布 → 关闭面板。
-                  onTap: _overlayOpen ? _closeOverlay : null,
-                ),
-                if (loading)
-                  Positioned.fill(child: _ViewerLoadingView(title: _title)),
-                if (failed)
-                  Positioned.fill(
-                    child: _ViewerMessageView(
-                      key: const ValueKey<String>('pcd-viewer-error'),
-                      icon: Icons.broken_image_outlined,
-                      iconColor: PtColors.warning,
-                      iconBackground: PtColors.warningSurface,
-                      iconBorder: PtColors.warningBorder,
-                      title: '点云加载失败',
-                      message: _displayError(c.lastError),
-                      onRetry: () => unawaited(_load()),
-                      onBack: _handleBack,
-                      retryKey: const ValueKey<String>('pcd-viewer-retry'),
-                      backKey: const ValueKey<String>('pcd-viewer-error-back'),
-                    ),
-                  ),
-                if (empty)
-                  Positioned.fill(
-                    child: _ViewerMessageView(
-                      key: const ValueKey<String>('pcd-viewer-empty'),
-                      icon: Icons.inbox_outlined,
-                      iconColor: PtColors.info,
-                      iconBackground: const Color(0xFF14283A),
-                      iconBorder: const Color(0xFF26465C),
-                      title: '点云为空',
-                      message: '该 PCD 文件没有可显示的点。\n可以返回地图库选择其它成果。',
-                      onRetry: () => unawaited(_load()),
-                      onBack: _handleBack,
-                      retryKey: const ValueKey<String>(
-                        'pcd-viewer-empty-retry',
+              return Stack(
+                children: <Widget>[
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      _ViewerHeader(
+                        title: _title,
+                        onBack: _handleBack,
+                        onShare: () => unawaited(_share()),
+                        onFit: hasData ? c.resetView : null,
+                        onDisplay: hasData ? _toggleOverlay : null,
                       ),
-                      backKey: const ValueKey<String>('pcd-viewer-empty-back'),
-                    ),
-                  ),
-                SafeArea(
-                  minimum: EdgeInsets.zero,
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final size = constraints.biggest;
-                      final isSide =
-                          size.width > size.height * 1.15 && size.width >= 560;
-                      return Stack(
-                        clipBehavior: Clip.none,
-                        children: <Widget>[
-                          if (showChrome && legend != null)
-                            Positioned(
-                              left: 12,
-                              bottom: 16,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: math.min(
-                                    300.0,
-                                    math.max(140.0, size.width - 92),
+                      if (hasData)
+                        _OverviewCard(
+                          controller: c,
+                          fileBytes: _fileBytes,
+                          expanded: _overviewExpanded,
+                          onToggle: _toggleOverview,
+                          pivotLabel: _pivotLabel(c),
+                        ),
+                      Expanded(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: <Widget>[
+                            const ColoredBox(color: Colors.black),
+                            PointCloudViewer(
+                              controller: c,
+                              // 点击未被设置面板遮挡的画布 → 关闭面板。
+                              onTap: _overlayOpen ? _closeOverlay : null,
+                            ),
+                            if (loading || failed || empty)
+                              Positioned.fill(
+                                child: loading
+                                    ? const _ViewerLoadingView()
+                                    : failed
+                                    ? _ViewerStateView(
+                                        key: const ValueKey<String>(
+                                          'pcd-viewer-error',
+                                        ),
+                                        icon: Icons.broken_image_outlined,
+                                        title: '加载失败',
+                                        message: _displayError(c.lastError),
+                                        onRetry: () => unawaited(_load()),
+                                        onBack: _handleBack,
+                                        retryKey: const ValueKey<String>(
+                                          'pcd-viewer-retry',
+                                        ),
+                                        backKey: const ValueKey<String>(
+                                          'pcd-viewer-error-back',
+                                        ),
+                                      )
+                                    : _ViewerStateView(
+                                        key: const ValueKey<String>(
+                                          'pcd-viewer-empty',
+                                        ),
+                                        icon: Icons.inbox_outlined,
+                                        title: '点云为空',
+                                        onRetry: () => unawaited(_load()),
+                                        onBack: _handleBack,
+                                        retryKey: const ValueKey<String>(
+                                          'pcd-viewer-empty-retry',
+                                        ),
+                                        backKey: const ValueKey<String>(
+                                          'pcd-viewer-empty-back',
+                                        ),
+                                      ),
+                              ),
+                            if (showChrome && legend != null)
+                              Positioned(
+                                left: 12,
+                                bottom: 12 + bottomInset,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: math.min(
+                                      300.0,
+                                      math.max(160.0, screen.width - 280),
+                                    ),
+                                  ),
+                                  child: LegendCard(
+                                    text: legend.text,
+                                    colors: legend.colors,
+                                    lowLabel: legend.lowLabel,
+                                    highLabel: legend.highLabel,
                                   ),
                                 ),
-                                child: LegendCard(
-                                  text: legend.text,
-                                  colors: legend.colors,
-                                  lowLabel: legend.lowLabel,
-                                  highLabel: legend.highLabel,
+                              ),
+                            if (showChrome)
+                              Positioned(
+                                right: 12,
+                                bottom: 12 + bottomInset,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    CapturePillButton(
+                                      key: const ValueKey<String>(
+                                        'pcd-viewer-fit',
+                                      ),
+                                      label: '适配',
+                                      icon: Icons.fit_screen_rounded,
+                                      tone: CaptureButtonTone.surface,
+                                      height: 40,
+                                      radius: 14,
+                                      onPressed: c.resetView,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    CapturePillButton(
+                                      key: const ValueKey<String>(
+                                        'pcd-viewer-display',
+                                      ),
+                                      label: '显示',
+                                      icon: Icons.tune_rounded,
+                                      height: 40,
+                                      radius: 14,
+                                      onPressed: _toggleOverlay,
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                          if (showChrome)
-                            Positioned(
-                              right: 10,
-                              bottom: 16,
-                              child: _ViewerRail(
-                                onFit: c.resetView,
-                                onDisplay: _openOverlay,
-                              ),
-                            ),
-                          // 顶栏最后绘制，保证始终可点（加载 / 错误 / 设置面板打开时都能返回）。
-                          Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            child: _ViewerTopBar(
-                              title: _title,
-                              info: _infoLine(c),
-                              onBack: _handleBack,
-                              onShare: () => unawaited(_share()),
-                            ),
-                          ),
-                          if (_overlayOpen)
-                            _buildOverlayPanel(size: size, isSide: isSide),
-                        ],
-                      );
-                    },
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
-            );
-          },
+                  if (_overlayOpen)
+                    _buildOverlayPanel(size: screen, isSide: isSide),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
   }
 
-  /// 非模态「显示设置」面板：竖屏贴底（最高 66% 屏高），宽屏右侧停靠。
+  /// 非模态「显示设置」面板：横屏右侧停靠（几乎全高），极窄时贴底。
   Widget _buildOverlayPanel({required Size size, required bool isSide}) {
     final panel = OverlayPanel(
       key: const ValueKey<String>('pcd-viewer-overlay-panel'),
@@ -340,21 +362,21 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (isSide) {
       final width = (size.width * 0.47).clamp(300.0, 380.0).toDouble();
       return Positioned(
-        top: 8,
+        top: 6,
         bottom: 8,
-        right: 10,
+        right: 8,
         width: width,
         child: panel,
       );
     }
     final maxHeight = math.min(
-      size.height * 0.66,
+      size.height * 0.72,
       math.max(240.0, size.height - 24),
     );
     return Positioned(
       left: 10,
       right: 10,
-      bottom: 12,
+      bottom: 10,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxHeight),
         child: panel,
@@ -363,91 +385,85 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 }
 
-/// 顶栏：返回、文件名 + 信息行、分享。底部带渐隐遮罩，避免盖住点云时文字发虚。
-class _ViewerTopBar extends StatelessWidget {
-  const _ViewerTopBar({
+/// 白色顶栏：返回、文件名、右侧图标（适配 / 显示 / 分享）。
+class _ViewerHeader extends StatelessWidget {
+  const _ViewerHeader({
     required this.title,
-    required this.info,
     required this.onBack,
     required this.onShare,
+    required this.onFit,
+    required this.onDisplay,
   });
 
   final String title;
-  final String info;
   final VoidCallback onBack;
   final VoidCallback onShare;
+  final VoidCallback? onFit;
+  final VoidCallback? onDisplay;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 18),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: <Color>[
-            Color(0xE604080D),
-            Color(0xB304080D),
-            Color(0x0004080D),
-          ],
-          stops: <double>[0.0, 0.62, 1.0],
-        ),
-      ),
+      color: CaptureColors.surface,
+      padding: const EdgeInsets.fromLTRB(4, 4, 6, 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
-          PtIconButton(
+          CaptureIconButton(
             key: const ValueKey<String>('pcd-viewer-back'),
             icon: Icons.arrow_back_rounded,
             tooltip: '返回',
-            semanticLabel: '返回地图库',
+            semanticLabel: '返回地图',
             onPressed: onBack,
-            background: const Color(0xCC12222F),
-            borderColor: PtColors.border,
+            color: CaptureColors.text,
+            size: 44,
+            iconSize: 24,
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 2),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  title,
-                  key: const ValueKey<String>('pcd-viewer-title'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PtText.bodyStrong.copyWith(
-                    fontSize: 15,
-                    height: 1.25,
-                    letterSpacing: 0.1,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  info,
-                  key: const ValueKey<String>('pcd-viewer-info'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                    height: 1.25,
-                    color: PtColors.muted,
-                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
+            child: Text(
+              title,
+              key: const ValueKey<String>('pcd-viewer-title'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+                letterSpacing: -0.1,
+                color: CaptureColors.text,
+              ),
             ),
           ),
-          const SizedBox(width: 6),
-          PtIconButton(
+          if (onFit != null)
+            CaptureIconButton(
+              key: const ValueKey<String>('pcd-viewer-fit-top'),
+              icon: Icons.fit_screen_rounded,
+              tooltip: '适配视图',
+              onPressed: onFit,
+              color: CaptureColors.text,
+              size: 42,
+              iconSize: 21,
+            ),
+          if (onDisplay != null)
+            CaptureIconButton(
+              key: const ValueKey<String>('pcd-viewer-display-top'),
+              icon: Icons.tune_rounded,
+              tooltip: '显示设置',
+              onPressed: onDisplay,
+              color: CaptureColors.text,
+              size: 42,
+              iconSize: 21,
+            ),
+          CaptureIconButton(
             key: const ValueKey<String>('pcd-viewer-share'),
             icon: Icons.ios_share_rounded,
             tooltip: '分享文件',
             semanticLabel: '分享 PCD 文件',
             onPressed: onShare,
-            background: const Color(0xCC12222F),
-            borderColor: PtColors.border,
+            color: CaptureColors.text,
+            size: 42,
+            iconSize: 21,
           ),
         ],
       ),
@@ -455,110 +471,136 @@ class _ViewerTopBar extends StatelessWidget {
   }
 }
 
-/// 右侧悬浮轨道：适配（重置视角 + 旋转中心）与显示（打开显示设置）。
-class _ViewerRail extends StatelessWidget {
-  const _ViewerRail({required this.onFit, required this.onDisplay});
-
-  final VoidCallback onFit;
-  final VoidCallback onDisplay;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: const Color(0xE60D1B27),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: PtColors.border),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.34),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          _RailButton(
-            key: const ValueKey<String>('pcd-viewer-fit'),
-            icon: Icons.fit_screen_rounded,
-            label: '适配',
-            tooltip: '适配视图：重置视角与旋转中心',
-            onTap: onFit,
-          ),
-          Container(
-            width: 26,
-            height: 1,
-            margin: const EdgeInsets.symmetric(vertical: 3),
-            color: PtColors.border,
-          ),
-          _RailButton(
-            key: const ValueKey<String>('pcd-viewer-display'),
-            icon: Icons.tune_rounded,
-            label: '显示',
-            tooltip: '显示设置',
-            onTap: onDisplay,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 轨道上的单个图标按钮（上图标下文字）。
-class _RailButton extends StatelessWidget {
-  const _RailButton({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.tooltip,
-    required this.onTap,
+/// 白色 `数据概览` 卡片：`原始: N · 显示: M`；点按展开更多事实（渲染 / 大小 /
+/// 格式 / 旋转中心）。全部为实时数值，无说明文案。
+class _OverviewCard extends StatelessWidget {
+  const _OverviewCard({
+    required this.controller,
+    required this.fileBytes,
+    required this.expanded,
+    required this.onToggle,
+    required this.pivotLabel,
   });
 
-  final IconData icon;
-  final String label;
-  final String tooltip;
-  final VoidCallback onTap;
+  final PointCloudViewerController controller;
+  final int? fileBytes;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final String pivotLabel;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: tooltip,
-      child: ExcludeSemantics(
-        child: Tooltip(
-          message: tooltip,
-          excludeFromSemantics: true,
-          child: Material(
-            color: Colors.transparent,
-            borderRadius: BorderRadius.circular(13),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onTap,
-              child: SizedBox(
-                width: 46,
-                height: 52,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+    final c = controller;
+    final bytes = fileBytes;
+    final dataType = c.dataType.trim();
+    final summary =
+        '原始: ${formatThousands(c.sourcePointCount)} · 显示: ${formatThousands(c.displayPointCount)}';
+    return Container(
+      key: const ValueKey<String>('pcd-viewer-overview'),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      decoration: captureCardDecoration(),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey<String>('pcd-viewer-overview-toggle'),
+          borderRadius: BorderRadius.circular(CaptureRadii.card),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 7, 10, 7),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: <Widget>[
-                    Icon(icon, size: 20, color: PtColors.text),
-                    const SizedBox(height: 3),
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        height: 1.1,
-                        color: PtColors.textSoft,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Text(
+                            '数据概览',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              height: 1.25,
+                              color: CaptureColors.text,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            summary,
+                            key: const ValueKey<String>('pcd-viewer-info'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              height: 1.3,
+                              color: CaptureColors.muted,
+                              fontFeatures: <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 22,
+                      color: CaptureColors.muted,
                     ),
                   ],
                 ),
-              ),
+                if (expanded) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 4,
+                    children: <Widget>[
+                      _OverviewFact(
+                        valueKey: const ValueKey<String>(
+                          'pcd-viewer-fact-render',
+                        ),
+                        label: '渲染',
+                        value: formatThousands(c.renderedPointCount),
+                      ),
+                      _OverviewFact(
+                        valueKey: const ValueKey<String>(
+                          'pcd-viewer-fact-size',
+                        ),
+                        label: '大小',
+                        value: bytes == null ? '—' : formatBytes(bytes),
+                      ),
+                      _OverviewFact(
+                        valueKey: const ValueKey<String>(
+                          'pcd-viewer-fact-format',
+                        ),
+                        label: '格式',
+                        value: dataType.isEmpty ? '—' : dataType.toUpperCase(),
+                      ),
+                      _OverviewFact(
+                        valueKey: const ValueKey<String>(
+                          'pcd-viewer-fact-pivot',
+                        ),
+                        label: '旋转中心',
+                        value: pivotLabel,
+                      ),
+                      if (c.hasColorSource)
+                        const _OverviewFact(
+                          valueKey: ValueKey<String>('pcd-viewer-fact-color'),
+                          label: '颜色',
+                          value: 'RGB',
+                        ),
+                    ],
+                  ),
+                ],
+              ],
             ),
           ),
         ),
@@ -567,51 +609,63 @@ class _RailButton extends StatelessWidget {
   }
 }
 
-/// 首次加载 / 重试中的居中占位（不拦截顶栏返回）。
-class _ViewerLoadingView extends StatelessWidget {
-  const _ViewerLoadingView({required this.title});
+/// 概览展开后的一项事实：`标签: 值`（值是独立的 [Text]，key 便于自动化读取）。
+class _OverviewFact extends StatelessWidget {
+  const _OverviewFact({
+    required this.label,
+    required this.value,
+    required this.valueKey,
+  });
 
-  final String title;
+  final String label;
+  final String value;
+  final Key valueKey;
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(
+          '$label: ',
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            height: 1.35,
+            color: CaptureColors.muted,
+          ),
+        ),
+        Text(
+          value,
+          key: valueKey,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            height: 1.35,
+            color: CaptureColors.textSoft,
+            fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 加载中占位（浅色、无说明文案；不拦截顶栏返回）。
+class _ViewerLoadingView extends StatelessWidget {
+  const _ViewerLoadingView();
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      color: CaptureColors.bg,
       child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 96, 24, 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(
-                  color: const Color(0xE612222F),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: PtColors.borderStrong),
-                ),
-                child: const Center(
-                  child: SizedBox(
-                    width: 26,
-                    height: 26,
-                    child: CircularProgressIndicator(strokeWidth: 2.4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text('正在加载点云…', style: PtText.bodyStrong.copyWith(fontSize: 15)),
-              const SizedBox(height: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 260),
-                child: Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: PtText.muted.copyWith(fontSize: 12),
-                ),
-              ),
-            ],
+        child: SizedBox(
+          width: 28,
+          height: 28,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.6,
+            color: CaptureColors.primary,
           ),
         ),
       ),
@@ -619,16 +673,13 @@ class _ViewerLoadingView extends StatelessWidget {
   }
 }
 
-/// 加载失败 / 空点云时的居中提示卡片（含重试与返回）。
-class _ViewerMessageView extends StatelessWidget {
-  const _ViewerMessageView({
+/// 加载失败 / 空点云时的浅色占位：图标 + 短标题 + 可选短错误 + 重试 / 返回。
+class _ViewerStateView extends StatelessWidget {
+  const _ViewerStateView({
     super.key,
     required this.icon,
-    required this.iconColor,
-    required this.iconBackground,
-    required this.iconBorder,
     required this.title,
-    required this.message,
+    this.message,
     required this.onRetry,
     required this.onBack,
     required this.retryKey,
@@ -636,11 +687,8 @@ class _ViewerMessageView extends StatelessWidget {
   });
 
   final IconData icon;
-  final Color iconColor;
-  final Color iconBackground;
-  final Color iconBorder;
   final String title;
-  final String message;
+  final String? message;
   final VoidCallback onRetry;
   final VoidCallback onBack;
   final Key retryKey;
@@ -648,82 +696,69 @@ class _ViewerMessageView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 88, 20, 28),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
-            decoration: BoxDecoration(
-              color: const Color(0xF20E1B26),
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: PtColors.borderStrong),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.42),
-                  blurRadius: 30,
-                  offset: const Offset(0, 12),
+    final detail = message?.trim() ?? '';
+    return ColoredBox(
+      color: CaptureColors.bg,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(icon, size: 40, color: CaptureColors.faint),
+              const SizedBox(height: 8),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  height: 1.3,
+                  color: CaptureColors.text,
                 ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Center(
-                  child: Container(
-                    width: 58,
-                    height: 58,
-                    decoration: BoxDecoration(
-                      color: iconBackground,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: iconBorder),
+              ),
+              if (detail.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Text(
+                    detail,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w400,
+                      height: 1.45,
+                      color: CaptureColors.muted,
                     ),
-                    child: Icon(icon, size: 28, color: iconColor),
                   ),
                 ),
-                const SizedBox(height: 14),
-                Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: PtText.panelTitle.copyWith(fontSize: 18.5),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  message,
-                  textAlign: TextAlign.center,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: PtText.muted.copyWith(fontSize: 12.5, height: 1.5),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: PtPrimaryButton(
-                        key: retryKey,
-                        label: '重试',
-                        icon: Icons.refresh_rounded,
-                        height: 44,
-                        onPressed: onRetry,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: PtSecondaryButton(
-                        key: backKey,
-                        label: '返回',
-                        icon: Icons.arrow_back_rounded,
-                        height: 44,
-                        dense: true,
-                        onPressed: onBack,
-                      ),
-                    ),
-                  ],
-                ),
               ],
-            ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: <Widget>[
+                  CapturePillButton(
+                    key: retryKey,
+                    label: '重试',
+                    icon: Icons.refresh_rounded,
+                    height: 40,
+                    onPressed: onRetry,
+                  ),
+                  CapturePillButton(
+                    key: backKey,
+                    label: '返回',
+                    icon: Icons.arrow_back_rounded,
+                    tone: CaptureButtonTone.surface,
+                    height: 40,
+                    onPressed: onBack,
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),

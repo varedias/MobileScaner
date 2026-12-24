@@ -43,11 +43,20 @@ class _GatedLicenseService extends LicenseService {
   }
 }
 
+/// activate 抛异常的服务（模拟 SharedPreferences 写入失败）。
+class _ThrowingLicenseService extends LicenseService {
+  @override
+  Future<bool> activate(String licenseKey) async {
+    throw StateError('storage unavailable');
+  }
+}
+
+/// 横屏真机逻辑尺寸 800×360（对应 2400×1080 @3x）；1.3× 字体时更容易暴露溢出。
 Future<void> _pumpPage(
   WidgetTester tester, {
   required Future<void> Function() onActivated,
   LicenseService? service,
-  Size size = const Size(360, 800),
+  Size size = const Size(800, 360),
   double textScale = 1.0,
   double keyboardInset = 0,
 }) async {
@@ -107,7 +116,36 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
-  group('注册码激活页', () {
+  group('注册码激活页（Capture 浅色）', () {
+    testWidgets('页面：浅色底、钥匙图标、请输入注册码、格式提示与主按钮；无说明段落', (tester) async {
+      await _pumpPage(tester, onActivated: () async {});
+
+      final scaffold = tester.widget<Scaffold>(
+        find.byKey(const ValueKey<String>('license-activation-page')),
+      );
+      expect(scaffold.backgroundColor, const Color(0xFFEAF1F6));
+      expect(find.byIcon(Icons.vpn_key_rounded), findsOneWidget);
+      expect(find.text('请输入注册码'), findsOneWidget);
+      expect(find.text('注册码格式：XXX-XXX-XXX-XXX'), findsOneWidget);
+      expect(find.byKey(_inputKey), findsOneWidget);
+      expect(find.text('激活并进入'), findsOneWidget);
+      expect(find.byKey(_errorKey), findsNothing);
+
+      // 不再出现说明性 / 安全性段落与品牌行。
+      for (final prose in <String>[
+        '首次使用需要输入注册码',
+        '无需登录',
+        '无需联网',
+        '不上传数据',
+        '离线注册',
+        'MobileScaner',
+        '离线校验',
+      ]) {
+        expect(find.textContaining(prose), findsNothing, reason: prose);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('有效注册码：调用 activate、写入状态并 await onActivated', (tester) async {
       var activatedCalls = 0;
       final service = LicenseService();
@@ -120,13 +158,6 @@ void main() {
           activatedCalls++;
         },
       );
-
-      // 初始界面：标题、品牌、输入框与激活按钮。
-      expect(find.text('激活应用'), findsOneWidget);
-      expect(find.textContaining('MobileScaner'), findsOneWidget);
-      expect(find.byKey(_inputKey), findsOneWidget);
-      expect(find.text('激活并进入'), findsOneWidget);
-      expect(find.byKey(_errorKey), findsNothing);
 
       await _enter(tester, key);
       await _tapActivate(tester);
@@ -143,7 +174,7 @@ void main() {
       expect(find.text('激活并进入'), findsOneWidget);
     });
 
-    testWidgets('校验码被篡改：内联报错、不调用 onActivated、不写入激活状态', (tester) async {
+    testWidgets('校验码被篡改：内联报错「注册码无效，请检查后重试」、不回调、不写状态；重新输入会清除错误', (tester) async {
       var activatedCalls = 0;
       final service = _RecordingLicenseService();
       await _pumpPage(
@@ -162,15 +193,15 @@ void main() {
       expect(find.byKey(_errorKey), findsOneWidget);
       expect(_errorText(tester), '注册码无效，请检查后重试');
       expect(activatedCalls, 0);
-      final state = await service.getLicenseState();
-      expect(state.isActivated, isFalse);
+      expect((await service.getLicenseState()).isActivated, isFalse);
 
-      // 修改输入会清除错误提示。
       await _enter(tester, _validKey);
       expect(find.byKey(_errorKey), findsNothing);
     });
 
-    testWidgets('不完整注册码：内联提示且完全不调用 activate / onActivated', (tester) async {
+    testWidgets('不完整 / 空注册码：内联提示「请输入完整注册码」，完全不调用 activate / onActivated', (
+      tester,
+    ) async {
       var activatedCalls = 0;
       final service = _RecordingLicenseService();
       await _pumpPage(
@@ -188,17 +219,16 @@ void main() {
       expect(service.activateCalls, 0);
       expect(activatedCalls, 0);
       expect(find.byKey(_errorKey), findsOneWidget);
-      expect(_errorText(tester), '请输入完整的 12 位注册码');
+      expect(_errorText(tester), '请输入完整注册码');
 
-      // 空输入同样被拦截。
       await _enter(tester, '');
       await _tapActivate(tester);
       await tester.pumpAndSettle();
       expect(service.activateCalls, 0);
-      expect(_errorText(tester), '请输入完整的 12 位注册码');
+      expect(_errorText(tester), '请输入完整注册码');
     });
 
-    testWidgets('输入自动格式化：大写、仅保留十六进制、每 3 位加连字符、最多 12 位', (tester) async {
+    testWidgets('输入自动格式化：大写、仅十六进制、每 3 位加连字符、最多 12 位', (tester) async {
       await _pumpPage(tester, onActivated: () async {});
 
       await _enter(tester, 'abc123def456');
@@ -257,11 +287,11 @@ void main() {
       expect(_fieldText(tester), '');
       expect(find.byKey(_errorKey), findsNothing);
 
-      // 清空后按钮仍不可用（无内容），也不会误触发激活。
+      // 清空后不会误触发激活。
       expect(activatedCalls, 0);
     });
 
-    testWidgets('粘贴无效内容会提示且不污染输入框', (tester) async {
+    testWidgets('粘贴无效内容：短提示且不污染输入框', (tester) async {
       final messenger = tester.binding.defaultBinaryMessenger;
       final clipboard = <String, Object?>{'text': 'hello'};
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -284,7 +314,7 @@ void main() {
       await _flushSnackBars(tester);
     });
 
-    testWidgets('激活中：显示加载态、禁用按钮、防重复提交；失败后恢复并内联报错', (tester) async {
+    testWidgets('激活中：显示「正在激活…」与转圈、禁用按钮、防重复提交；失败后恢复并内联报错', (tester) async {
       var activatedCalls = 0;
       final service = _GatedLicenseService();
       await _pumpPage(
@@ -309,7 +339,6 @@ void main() {
       expect(service.activateCalls, 1);
       expect(activatedCalls, 0);
 
-      // 服务返回 false：恢复按钮并显示内联错误，不触发回调。
       service.gate.complete(false);
       await tester.pumpAndSettle();
       expect(find.text('激活并进入'), findsOneWidget);
@@ -318,7 +347,7 @@ void main() {
       expect(activatedCalls, 0);
     });
 
-    testWidgets('激活中：服务成功后仅在放行后才调用 onActivated（成功后按钮显示进入中）', (tester) async {
+    testWidgets('激活中：服务成功后放行才调用 onActivated，之后按钮恢复', (tester) async {
       var activatedCalls = 0;
       final service = _GatedLicenseService();
       await _pumpPage(
@@ -341,7 +370,7 @@ void main() {
       expect(find.text('激活并进入'), findsOneWidget);
     });
 
-    testWidgets('服务抛异常：显示「激活失败，请稍后重试」且不回调', (tester) async {
+    testWidgets('服务抛异常：内联「激活失败，请稍后重试」且不回调', (tester) async {
       var activatedCalls = 0;
       await _pumpPage(
         tester,
@@ -359,7 +388,7 @@ void main() {
       expect(find.text('激活并进入'), findsOneWidget);
     });
 
-    testWidgets('360×800 + 1.3× 字体：不溢出，报错后仍可滚动并看到按钮', (tester) async {
+    testWidgets('800×360 + 1.3× 字体：页面与报错均不溢出，按钮可滚动可达', (tester) async {
       await _pumpPage(tester, textScale: 1.3, onActivated: () async {});
       expect(tester.takeException(), isNull);
 
@@ -367,20 +396,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.byKey(_errorKey), findsOneWidget);
-      expect(find.text('请输入完整的 12 位注册码'), findsOneWidget);
+      expect(find.text('请输入完整注册码'), findsOneWidget);
 
       await tester.ensureVisible(find.byKey(_errorKey));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.byKey(_activateKey), findsOneWidget);
+      expect(find.text('请输入注册码'), findsOneWidget);
     });
 
-    testWidgets('360×800 + 1.3× 字体 + 键盘弹出：输入框与按钮可滚动可达，可完成激活', (tester) async {
+    testWidgets('800×360 + 1.3× 字体 + 键盘弹出：输入框与按钮可滚动可达，可完成激活', (tester) async {
       var activatedCalls = 0;
       await _pumpPage(
         tester,
         textScale: 1.3,
-        keyboardInset: 300,
+        keyboardInset: 200,
         onActivated: () async {
           activatedCalls++;
         },
@@ -392,14 +422,14 @@ void main() {
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(tester.getRect(button).bottom, lessThanOrEqualTo(800));
+      expect(tester.getRect(button).bottom, lessThanOrEqualTo(360));
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(activatedCalls, 1);
     });
 
-    testWidgets('小屏 / 横屏尺寸下仍可滚动操作且不溢出', (tester) async {
+    testWidgets('小横屏 640×360 下仍可滚动操作且不溢出', (tester) async {
       await _pumpPage(
         tester,
         size: const Size(640, 360),
@@ -413,12 +443,4 @@ void main() {
       expect(_errorText(tester), '注册码无效，请检查后重试');
     });
   });
-}
-
-/// activate 抛异常的服务（模拟 SharedPreferences 写入失败）。
-class _ThrowingLicenseService extends LicenseService {
-  @override
-  Future<bool> activate(String licenseKey) async {
-    throw StateError('storage unavailable');
-  }
 }

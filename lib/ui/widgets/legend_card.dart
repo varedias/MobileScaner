@@ -5,6 +5,9 @@ import '../../theme.dart';
 /// Shared colour-ramp legend card shown by both the live-mapping page and the
 /// post-viewing PCD page. Fed by `viewerLegendFor(...)` so the live preview and
 /// the map library explain colours identically.
+///
+/// Light compact card designed to stay readable over the black point-cloud
+/// canvas: white surface, dark text, subtle border/shadow.
 class LegendCard extends StatelessWidget {
   const LegendCard({
     super.key,
@@ -29,18 +32,18 @@ class LegendCard extends StatelessWidget {
     return Container(
       key: const ValueKey<String>('legend-card'),
       decoration: BoxDecoration(
-        color: const Color(0xEB0D1B27),
-        borderRadius: BorderRadius.circular(14),
+        color: const Color(0xF2FFFFFF),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: PtColors.border),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+      padding: const EdgeInsets.fromLTRB(9, 6, 9, 7),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -48,16 +51,16 @@ class LegendCard extends StatelessWidget {
           Text(
             text,
             key: const ValueKey<String>('legend-text'),
-            maxLines: 2,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              height: 1.35,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
               color: PtColors.text,
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 5),
           Row(
             children: <Widget>[
               if (low.isNotEmpty) ...<Widget>[
@@ -67,6 +70,7 @@ class LegendCard extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 10,
                     height: 1.2,
+                    fontWeight: FontWeight.w500,
                     color: PtColors.muted,
                     fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                   ),
@@ -93,6 +97,7 @@ class LegendCard extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 10,
                     height: 1.2,
+                    fontWeight: FontWeight.w500,
                     color: PtColors.muted,
                     fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                   ),

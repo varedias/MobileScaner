@@ -10,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String _validKey = '123-456-789-AD9';
 const String _storageDir =
     '/data/user/0/com.pointtrail.pointtrail_flutter/app_flutter/ZZ';
-const String _version = '0.15.0';
-const int _build = 24;
+const String _version = '0.16.0';
+const int _build = 25;
 
 /// 记录 deactivate 调用并可与回调比对先后顺序。
 class _CountingLicenseService extends LicenseService {
@@ -26,6 +26,7 @@ class _CountingLicenseService extends LicenseService {
   }
 }
 
+/// 横屏真机逻辑尺寸 800×360；宽屏两卡并排。
 Future<void> _pumpSettings(
   WidgetTester tester, {
   required LicenseService licenseService,
@@ -34,7 +35,7 @@ Future<void> _pumpSettings(
   String version = _version,
   int build = _build,
   String? storageDirectory = _storageDir,
-  Size size = const Size(360, 800),
+  Size size = const Size(800, 360),
   double textScale = 1.0,
 }) async {
   tester.view.physicalSize = size;
@@ -71,6 +72,11 @@ Future<LicenseState> _activatedState(LicenseService service) async {
   return service.getLicenseState();
 }
 
+Future<void> _flushSnackBars(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 4));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -78,8 +84,10 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
-  group('设置 / 关于页', () {
-    testWidgets('已激活：展示脱敏注册码、激活时间、永久有效、版本、存储目录与架构简述', (tester) async {
+  group('设置页（Capture 浅色）', () {
+    testWidgets('已激活：两卡并排、状态 / 脱敏码 / 激活时间 / 永久有效、版本与存储目录；无说明性文字', (
+      tester,
+    ) async {
       final service = _CountingLicenseService();
       final state = await _activatedState(service);
       await _pumpSettings(
@@ -89,14 +97,24 @@ void main() {
         onDeactivated: () async {},
       );
 
-      // 页头与注册状态。
+      // 页头与卡片。
       expect(find.text('设置'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey<String>('settings-license-status')),
+        find.byKey(const ValueKey<String>('settings-license-card')),
         findsOneWidget,
       );
-      expect(find.text('已激活'), findsOneWidget);
-      expect(find.text('已通过离线注册码校验 · 永久授权'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings-about-card')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-license-status')),
+            )
+            .data,
+        '已激活',
+      );
 
       // 注册码脱敏展示（前 4…后 4），完整注册码不出现在页面上。
       expect(find.text('1234…9AD9'), findsOneWidget);
@@ -112,7 +130,6 @@ void main() {
 
       // 激活时间与有效期。
       final activatedAt = state.activatedAt!;
-      expect(find.text(formatLocalDateTime(activatedAt)), findsOneWidget);
       expect(
         tester
             .widget<Text>(
@@ -125,10 +142,17 @@ void main() {
       );
       expect(find.text('永久有效'), findsOneWidget);
 
-      // 关于：应用名、版本 / Build、存储目录。
+      // 关于：应用名、版本 / Build、存储目录（0.16.0 Build 25）。
+      expect(find.text('关于'), findsOneWidget);
       expect(find.text('MobileScaner · PointTrail'), findsOneWidget);
-      expect(find.text('0.15.0（Build 24）'), findsOneWidget);
-      expect(find.text(_storageDir), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-version')),
+            )
+            .data,
+        '0.16.0（Build 25）',
+      );
       expect(
         tester
             .widget<Text>(
@@ -138,12 +162,6 @@ void main() {
         _storageDir,
       );
 
-      // 架构简述四个要点。
-      expect(find.text('实时建图'), findsOneWidget);
-      expect(find.text('保存录包 .zz'), findsOneWidget);
-      expect(find.text('PCD 库'), findsOneWidget);
-      expect(find.text('注册码'), findsWidgets);
-
       // 注销入口存在。
       expect(
         find.byKey(const ValueKey<String>('settings-deactivate')),
@@ -151,7 +169,32 @@ void main() {
       );
       expect(find.text('注销注册码'), findsOneWidget);
 
-      // 不应出现任何服务器 / 账号 / 登录 / 上传配置入口字样。
+      // 横屏宽屏：两张卡片并排（同一行，关于卡片在注册码卡片右侧）。
+      final licenseRect = tester.getRect(
+        find.byKey(const ValueKey<String>('settings-license-card')),
+      );
+      final aboutRect = tester.getRect(
+        find.byKey(const ValueKey<String>('settings-about-card')),
+      );
+      expect((aboutRect.top - licenseRect.top).abs(), lessThan(0.5));
+      expect(aboutRect.left, greaterThan(licenseRect.right));
+
+      // 已移除全部架构 / 说明 / 安全标语类文字。
+      for (final prose in <String>[
+        '应用架构',
+        '实时建图',
+        '保存录包 .zz',
+        'PCD 库',
+        '离线运行',
+        '不连接服务器',
+        '不上传任何数据',
+        '已通过离线注册码校验',
+        '尚未激活，请输入注册码',
+        '注销会清除',
+        '激活后可在本页查看',
+      ]) {
+        expect(find.textContaining(prose), findsNothing, reason: prose);
+      }
       for (final forbidden in <String>[
         '退出登录',
         '切换账号',
@@ -183,16 +226,16 @@ void main() {
 
       final button = find.byKey(const ValueKey<String>('settings-deactivate'));
       await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pumpAndSettle();
 
-      // 确认对话框：说明后果 + 取消 / 确认注销。
       expect(
         find.byKey(const ValueKey<String>('license-deactivate-dialog')),
         findsOneWidget,
       );
       expect(find.text('注销注册码？'), findsOneWidget);
-      expect(find.textContaining('需要重新输入注册码'), findsOneWidget);
+      expect(find.text('注销后需重新输入注册码。'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('license-cancel-deactivate')),
@@ -209,7 +252,7 @@ void main() {
       expect((await service.getLicenseState()).isActivated, isTrue);
     });
 
-    testWidgets('注销注册码：确认后先 deactivate 再 onDeactivated，并清除本机激活状态', (
+    testWidgets('注销注册码：确认后先 deactivate 再 onDeactivated，清除状态并短提示', (
       tester,
     ) async {
       final service = _CountingLicenseService();
@@ -227,16 +270,25 @@ void main() {
 
       final button = find.byKey(const ValueKey<String>('settings-deactivate'));
       await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey<String>('license-confirm-deactivate')),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+
+      // 真实 IO（SharedPreferences）完成后检查。
+      for (var i = 0; i < 40 && deactivatedCalls == 0; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
 
       expect(service.deactivateCalls, 1);
       expect(deactivatedCalls, 1);
-      // 顺序：先清除服务状态，再通知根组件切换页面。
       expect(service.events, <String>['deactivate', 'onDeactivated']);
 
       final after = await service.getLicenseState();
@@ -246,14 +298,11 @@ void main() {
       expect(prefs.containsKey('license_key'), isFalse);
       expect(prefs.containsKey('activated_at'), isFalse);
 
-      // 已提示用户。
       expect(find.text('已注销注册码，请重新激活'), findsOneWidget);
-      // 走完 SnackBar 计时器，避免 pending timer。
-      await tester.pump(const Duration(seconds: 4));
-      await tester.pumpAndSettle();
+      await _flushSnackBars(tester);
     });
 
-    testWidgets('未激活：显示未激活与占位信息，不提供注销按钮', (tester) async {
+    testWidgets('未激活：显示未激活徽标与占位值，不提供注销按钮；无说明文案', (tester) async {
       final service = _CountingLicenseService();
       await _pumpSettings(
         tester,
@@ -262,8 +311,14 @@ void main() {
         onDeactivated: () async {},
       );
 
-      expect(find.text('未激活'), findsOneWidget);
-      expect(find.text('尚未激活，请输入注册码'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-license-status')),
+            )
+            .data,
+        '未激活',
+      );
       expect(find.text('注销注册码'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('settings-deactivate')),
@@ -287,11 +342,21 @@ void main() {
             .data,
         '—',
       );
-      expect(find.text('0.15.0（Build 24）'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-version')),
+            )
+            .data,
+        '0.16.0（Build 25）',
+      );
+      for (final prose in <String>['尚未激活', '请输入注册码', '激活后可在本页查看']) {
+        expect(find.textContaining(prose), findsNothing, reason: prose);
+      }
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('已过期：显示已过期、脱敏注册码、到期时间，仍可注销', (tester) async {
+    testWidgets('已过期：状态已过期、脱敏码、到期时间，仍可注销', (tester) async {
       final service = _CountingLicenseService();
       final activatedAt = DateTime(2020, 1, 1, 8, 30, 0);
       final expiresAt = DateTime(2020, 6, 1);
@@ -308,10 +373,23 @@ void main() {
         onDeactivated: () async {},
       );
 
-      expect(find.text('已过期'), findsOneWidget);
-      expect(find.text('授权已过期，请重新激活'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-license-status')),
+            )
+            .data,
+        '已过期',
+      );
       expect(find.text('1234…9AD9'), findsOneWidget);
-      expect(find.text(formatLocalDate(expiresAt)), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-license-expiry')),
+            )
+            .data,
+        formatLocalDate(expiresAt),
+      );
       expect(find.text('永久有效'), findsNothing);
       expect(find.text('注销注册码'), findsOneWidget);
     });
@@ -329,11 +407,18 @@ void main() {
       );
 
       expect(find.text('1.2.3（Build 99）'), findsOneWidget);
-      expect(find.text('尚未初始化（完成首次启动后显示）'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('settings-storage')),
+            )
+            .data,
+        '尚未初始化',
+      );
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('360×800 + 1.3× 字体：长路径自动换行，不溢出，可滚动到架构说明', (tester) async {
+    testWidgets('800×360 + 1.3× 字体：长路径换行、两卡并排可滚动且无溢出，注销确认框可用', (tester) async {
       final service = _CountingLicenseService();
       final state = await _activatedState(service);
       const longPath =
@@ -348,13 +433,13 @@ void main() {
       );
       expect(tester.takeException(), isNull);
 
+      // 长路径完整存在于关于卡片中，且自动换行不溢出。
+      expect(find.text(longPath), findsOneWidget);
       final list = find.byKey(const ValueKey<String>('settings-list'));
       final scrollable = find.descendant(
         of: list,
         matching: find.byType(Scrollable),
       );
-
-      // 长存储路径自动换行可达，不产生横向溢出。
       await tester.scrollUntilVisible(
         find.text(longPath),
         120,
@@ -362,34 +447,18 @@ void main() {
         maxScrolls: 20,
       );
       await tester.pump();
-      expect(find.text(longPath), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // 滚动到底部：架构说明与底部标语可达且不溢出。
-      await tester.scrollUntilVisible(
-        find.text('离线运行 · 不连接服务器 · 不上传任何数据'),
-        120,
-        scrollable: scrollable.first,
-        maxScrolls: 30,
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      expect(find.text('实时建图'), findsOneWidget);
-      expect(find.text('离线运行 · 不连接服务器 · 不上传任何数据'), findsOneWidget);
-
-      // 注销按钮在小屏上可重新向上滚动到并点开确认框（滚到底后按钮已被懒加载回收，
-      // 因此用 scrollUntilVisible 负向滚动，而不是 ensureVisible）。
+      // 注销按钮可滚动到并打开确认框。
       final button = find.byKey(const ValueKey<String>('settings-deactivate'));
       await tester.scrollUntilVisible(
         button,
-        -160,
+        -120,
         scrollable: scrollable.first,
-        maxScrolls: 40,
+        maxScrolls: 30,
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await tester.ensureVisible(button);
-      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(find.text('注销注册码？'), findsOneWidget);
@@ -398,6 +467,7 @@ void main() {
         find.byKey(const ValueKey<String>('license-cancel-deactivate')),
       );
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 }

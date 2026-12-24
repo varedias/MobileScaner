@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -30,8 +30,8 @@ android {
         applicationId = "com.pointtrail.flutter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.15.0"
+        versionCode = 25
+        versionName = "0.16.0"
 
         // Only the two ABIs the native SLAM stack is built and tested for.
         ndk {

@@ -30,8 +30,7 @@ String _pcd({int points = 4}) {
   return buffer.toString();
 }
 
-/// 同步写文件：`testWidgets` 的 fake-async 区域内不能直接 await 真实 IO
-///（需用 `tester.runAsync`），测试准备与断言统一使用同步文件 API。
+/// 同步写文件：`testWidgets` 的 fake-async 区域内不能直接 await 真实 IO。
 File _writeFile(
   Directory dir,
   String name,
@@ -45,11 +44,21 @@ File _writeFile(
   return file;
 }
 
+int _dirBytes(Directory dir) {
+  var total = 0;
+  for (final entity in dir.listSync()) {
+    if (entity is File) total += entity.lengthSync();
+  }
+  return total;
+}
+
+/// 横屏真机逻辑尺寸 800×360（对应 2400×1080 @3x）。
 Future<void> _pumpPage(
   WidgetTester tester,
   FakeMappingTask task, {
   FilePathPicker? pickFiles,
-  Size size = const Size(360, 800),
+  ReplayFileCallback? onReplayFile,
+  Size size = const Size(800, 360),
   double textScale = 1.0,
 }) async {
   tester.view.physicalSize = size;
@@ -67,7 +76,11 @@ Future<void> _pumpPage(
         child: child!,
       ),
       home: Scaffold(
-        body: FileManagerPage(task: task, pickFiles: pickFiles),
+        body: FileManagerPage(
+          task: task,
+          pickFiles: pickFiles,
+          onReplayFile: onReplayFile,
+        ),
       ),
     ),
   );
@@ -104,20 +117,30 @@ Future<void> _flushSnackBars(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _openMenu(WidgetTester tester, String fileName) async {
-  await tester.ensureVisible(
-    find.byKey(ValueKey<String>('file-more-$fileName')),
+/// 同一 State 被复用并切换 task 时，等真实刷新 IO 完成、刷新转圈消失。
+/// （转圈动画期间调用 pumpAndSettle 会因真实 IO 无法在 fake-async 中完成而超时。）
+Future<void> _waitIdleList(WidgetTester tester, int count) async {
+  final ok = await _waitFor(
+    tester,
+    () =>
+        find.byType(RecordedFileCard).evaluate().length == count &&
+        find.byType(CircularProgressIndicator).evaluate().isEmpty,
   );
-  await tester.tap(find.byKey(ValueKey<String>('file-more-$fileName')));
+  expect(ok, isTrue, reason: '等待列表刷新完成超时');
+}
+
+Future<void> _openMenu(WidgetTester tester, String fileName) async {
+  final finder = find.byKey(ValueKey<String>('file-more-$fileName'));
+  expect(finder, findsOneWidget);
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
   await tester.pumpAndSettle();
 }
 
-int _dirBytes(Directory dir) {
-  var total = 0;
-  for (final entity in dir.listSync()) {
-    if (entity is File) total += entity.lengthSync();
-  }
-  return total;
+Future<void> _dismissMenu(WidgetTester tester) async {
+  await tester.tapAt(const Offset(8, 100));
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -128,13 +151,12 @@ void main() {
   setUp(() async {
     sandbox = await Directory.systemTemp.createTemp('pt_file_manager_');
     library = Directory('${sandbox.path}${Platform.pathSeparator}ZZ');
-    await library.create(recursive: true);
+    library.createSync(recursive: true);
     incoming = Directory('${sandbox.path}${Platform.pathSeparator}incoming');
-    await incoming.create(recursive: true);
+    incoming.createSync(recursive: true);
   });
 
   tearDown(() async {
-    // Windows 上刚读完的文件可能被扫描 / 异步收尾短暂占用：重试删除。
     for (var i = 0; i < 20; i++) {
       try {
         if (await sandbox.exists()) await sandbox.delete(recursive: true);
@@ -145,7 +167,7 @@ void main() {
     }
   });
 
-  testWidgets('空文件库：显示空状态、导入入口、筛选与汇总，首帧有加载态', (tester) async {
+  testWidgets('空文件库：Capture 浅色页头「文件」+ 导入 / 刷新图标、紧凑筛选、暂无文件', (tester) async {
     final task = FakeMappingTask(outputDirectory: library.path);
     addTearDown(task.dispose);
     await _pumpPage(tester, task);
@@ -153,22 +175,34 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     await _waitLoaded(tester);
 
-    expect(find.text('文件管理'), findsOneWidget);
-    expect(find.text('录包与点云 · 本地存储'), findsOneWidget);
-    expect(find.text('共 0 个文件 · 总大小 0 B'), findsOneWidget);
+    expect(find.text('文件'), findsOneWidget);
+    expect(find.text('文件管理'), findsNothing);
+    expect(find.text('录包与点云 · 本地存储'), findsNothing);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey<String>('files-summary')))
+          .data,
+      '共 0 个文件 · 0 B',
+    );
     expect(find.text('全部'), findsOneWidget);
     expect(find.text('录包'), findsOneWidget);
     expect(find.text('点云'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('files-import')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('files-refresh')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('files-empty')), findsOneWidget);
-    expect(find.text('还没有文件'), findsOneWidget);
-    expect(find.textContaining('从设备导入'), findsWidgets);
+    expect(find.text('暂无文件'), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('files-empty-import')),
-      findsOneWidget,
+      findsNothing,
     );
+    expect(find.text('还没有文件'), findsNothing);
+    expect(find.textContaining('从设备导入'), findsNothing);
     expect(find.byType(RecordedFileCard), findsNothing);
+
+    final page = tester.widget<ColoredBox>(
+      find.byKey(const ValueKey<String>('file-manager-page')),
+    );
+    expect(page.color, const Color(0xFFFFFFFF));
     expect(tester.takeException(), isNull);
   });
 
@@ -213,7 +247,7 @@ void main() {
       tester
           .widget<Text>(find.byKey(const ValueKey<String>('files-summary')))
           .data,
-      '共 3 个文件 · 总大小 ${formatBytes(total)}',
+      '共 3 个文件 · ${formatBytes(total)}',
     );
 
     // 三个文件按修改时间倒序排列。
@@ -310,12 +344,12 @@ void main() {
       tester
           .widget<Text>(find.byKey(const ValueKey<String>('files-summary')))
           .data,
-      '共 3 个文件 · 总大小 ${formatBytes(total)}',
+      '共 3 个文件 · ${formatBytes(total)}',
     );
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('筛选结果为空：显示对应空状态，并可一键查看全部文件', (tester) async {
+  testWidgets('筛选结果为空：显示对应短空状态，并可一键查看全部', (tester) async {
     _writeFile(library, 'only_recording.zz', 'zz');
     final task = FakeMappingTask(outputDirectory: library.path);
     addTearDown(task.dispose);
@@ -327,13 +361,12 @@ void main() {
     await tester.pump();
     expect(find.byType(RecordedFileCard), findsNothing);
     expect(find.byKey(const ValueKey<String>('files-empty')), findsOneWidget);
-    expect(find.text('还没有 PCD 点云'), findsOneWidget);
-    expect(find.textContaining('实时建图'), findsOneWidget);
+    expect(find.text('暂无 PCD 文件'), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('files-empty-show-all')),
       findsOneWidget,
     );
-    expect(find.text('查看全部文件'), findsOneWidget);
+    expect(find.text('查看全部'), findsOneWidget);
 
     await tester.tap(
       find.byKey(const ValueKey<String>('files-empty-show-all')),
@@ -343,12 +376,23 @@ void main() {
     expect(find.text('only_recording.zz'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('files-empty')), findsNothing);
 
-    // 只有点云时，录包筛选为空 → 对应空状态。
-    await tester.tap(find.byKey(const ValueKey<String>('files-filter-all')));
+    // 只有点云时，录包筛选为空 → 「暂无录包文件」。
+    final pcdOnly = Directory(
+      '${sandbox.path}${Platform.pathSeparator}onlyPcd',
+    );
+    pcdOnly.createSync(recursive: true);
+    _writeFile(pcdOnly, 'only.pcd', _pcd(points: 2));
+    final task2 = FakeMappingTask(outputDirectory: pcdOnly.path);
+    addTearDown(task2.dispose);
+    await _pumpPage(tester, task2);
+    await _waitIdleList(tester, 1);
+    expect(find.text('only.pcd'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('files-filter-archive')),
+    );
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey<String>('files-filter-map')));
-    await tester.pump();
-    expect(find.text('还没有 PCD 点云'), findsOneWidget);
+    expect(find.text('暂无录包文件'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('filesRevision 变化自动刷新；普通 tick 不重扫；刷新按钮重新扫描', (tester) async {
@@ -358,14 +402,10 @@ void main() {
     await _pumpPage(tester, task);
     await _waitLoaded(tester);
     expect(find.byType(RecordedFileCard), findsOneWidget);
-    final firstSize = File(
-      '${library.path}${Platform.pathSeparator}first.zz',
-    ).lengthSync();
 
     // 新文件落盘但任务未递增版本 → 不自动出现（普通 tick 也不重扫）。
     _writeFile(library, 'second.pcd', _pcd(points: 5));
     task.tick();
-    // 给足真实时间让任何被误触发的扫描都能完成。
     for (var i = 0; i < 12; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 15)),
@@ -387,14 +427,12 @@ void main() {
       find.byKey(const ValueKey<String>('file-card-second.pcd')),
       findsOneWidget,
     );
-    final total = _dirBytes(library);
     expect(
       tester
           .widget<Text>(find.byKey(const ValueKey<String>('files-summary')))
           .data,
-      '共 2 个文件 · 总大小 ${formatBytes(total)}',
+      '共 2 个文件 · ${formatBytes(_dirBytes(library))}',
     );
-    expect(total, greaterThan(firstSize));
 
     // 直接落盘第三个文件 → 点刷新按钮重新扫描。
     _writeFile(library, 'third.pcap', 'pcap');
@@ -412,7 +450,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('点击 .pcd 进入 PCD 查看器；返回后列表刷新；点击 .zz 打开录包信息弹层', (tester) async {
+  testWidgets('点击 .pcd 进入 PCD 查看器；返回后列表刷新；点击 .zz 打开紧凑录包信息弹层', (tester) async {
     final pcd = _writeFile(library, 'demo.pcd', _pcd(points: 6));
     final zz = _writeFile(library, 'recording.zz', 'zz-content');
     final task = FakeMappingTask(outputDirectory: library.path);
@@ -434,7 +472,12 @@ void main() {
       () => find.byType(LegendCard).evaluate().isNotEmpty,
     );
     expect(loaded, isTrue);
-    expect(find.text('demo.pcd'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-title')))
+          .data,
+      'demo.pcd',
+    );
 
     // 查看器里返回 → 回到文件列表（返回后会触发刷新转圈，不能 pumpAndSettle）。
     await tester.binding.handlePopRoute();
@@ -449,7 +492,7 @@ void main() {
     );
     expect(listReady, isTrue);
 
-    // 点录包 → 底部信息弹层。
+    // 点录包 → 紧凑底部信息弹层（无说明段落、无回放测试）。
     await tester.tap(
       find.byKey(const ValueKey<String>('file-card-recording.zz')),
     );
@@ -468,8 +511,11 @@ void main() {
           .data,
       'recording.zz',
     );
-    expect(find.text('录包文件（PCAP 封装为 .zz）'), findsWidgets);
     expect(find.text(formatBytes(zz.lengthSync())), findsWidgets);
+    expect(
+      find.text(formatLocalDateTime(File(zz.path).lastModifiedSync())),
+      findsOneWidget,
+    );
     expect(find.textContaining(library.path), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('archive-sheet-share')),
@@ -483,7 +529,14 @@ void main() {
       find.byKey(const ValueKey<String>('archive-sheet-delete')),
       findsOneWidget,
     );
-    expect(find.textContaining('不会上传到任何服务器'), findsOneWidget);
+    // 未提供 onReplayFile：不显示回放测试；不再有说明性脚注。
+    expect(
+      find.byKey(const ValueKey<String>('archive-sheet-replay')),
+      findsNothing,
+    );
+    expect(find.text('回放测试'), findsNothing);
+    expect(find.textContaining('不会上传到任何服务器'), findsNothing);
+    expect(find.textContaining('采集到的原始数据包'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.byKey(const ValueKey<String>('archive-sheet-close')));
@@ -497,7 +550,7 @@ void main() {
     expect(pcd.existsSync() && zz.existsSync(), isTrue);
   });
 
-  testWidgets('录包弹层：删除 → 二次确认 → 文件删除并刷新列表', (tester) async {
+  testWidgets('录包弹层：删除 → 二次确认 → 文件删除并刷新列表、短提示', (tester) async {
     final zz = _writeFile(library, 'drop_me.zz', 'zz');
     _writeFile(library, 'keep.pcd', _pcd(points: 2));
     final task = FakeMappingTask(outputDirectory: library.path);
@@ -523,7 +576,8 @@ void main() {
       findsOneWidget,
     );
     await tester.tap(find.byKey(const ValueKey<String>('file-delete-confirm')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
 
     final removed = await _waitFor(
       tester,
@@ -532,7 +586,8 @@ void main() {
           find
               .byKey(const ValueKey<String>('file-card-drop_me.zz'))
               .evaluate()
-              .isEmpty,
+              .isEmpty &&
+          find.text('已删除 drop_me.zz').evaluate().isNotEmpty,
     );
     expect(removed, isTrue);
     expect(
@@ -548,10 +603,10 @@ void main() {
     await _flushSnackBars(tester);
   });
 
-  testWidgets('从设备导入：仅入库 .zz/.pcap/.pcd、重名加 (2)、跳过不支持/不存在、结果 SnackBar 并刷新', (
+  testWidgets('从设备导入：仅入库 .zz/.pcap/.pcd、重名加 (2)、跳过不支持 / 不存在、短 Toast 并刷新', (
     tester,
   ) async {
-    // 目标库已有同名 a.zz。
+    // 目标库已有同名 imported.zz。
     _writeFile(library, 'imported.zz', 'old-local-zz');
     final srcZz = _writeFile(incoming, 'imported.zz', 'new-zz');
     final srcPcd = _writeFile(incoming, 'incoming.pcd', _pcd(points: 9));
@@ -574,7 +629,7 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
     expect(find.byType(RecordedFileCard), findsOneWidget);
 
-    // 选中文件但拿不到路径 → 提示。
+    // 选中文件但拿不到路径 → 短提示。
     picked = <String>[];
     await tester.tap(find.byKey(const ValueKey<String>('files-import')));
     await tester.pump();
@@ -595,10 +650,7 @@ void main() {
     final done = await _waitFor(
       tester,
       () =>
-          find
-              .text('导入完成：成功 3，跳过 2（仅支持 .zz / .pcap / .pcd）')
-              .evaluate()
-              .isNotEmpty &&
+          find.text('已导入 3 个文件，跳过 2 个').evaluate().isNotEmpty &&
           find.byType(RecordedFileCard).evaluate().length == 4,
     );
     expect(done, isTrue);
@@ -647,8 +699,20 @@ void main() {
       tester
           .widget<Text>(find.byKey(const ValueKey<String>('files-summary')))
           .data,
-      '共 4 个文件 · 总大小 ${formatBytes(total)}',
+      '共 4 个文件 · ${formatBytes(total)}',
     );
+    await _flushSnackBars(tester);
+
+    // 全部不支持 → 短提示，不产生新文件。
+    picked = <String>[srcBin.path];
+    await tester.tap(find.byKey(const ValueKey<String>('files-import')));
+    await tester.pump();
+    final none = await _waitFor(
+      tester,
+      () => find.text('没有可导入的文件').evaluate().isNotEmpty,
+    );
+    expect(none, isTrue);
+    expect(find.byType(RecordedFileCard), findsNWidgets(4));
     await _flushSnackBars(tester);
   });
 
@@ -680,7 +744,8 @@ void main() {
     );
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('file-rename-confirm')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     final renamed = await _waitFor(
       tester,
       () =>
@@ -688,7 +753,8 @@ void main() {
           File(
             '${library.path}${Platform.pathSeparator}new_run.zz',
           ).existsSync() &&
-          _hasKey('file-card-new_run.zz'),
+          _hasKey('file-card-new_run.zz') &&
+          find.text('已重命名为 new_run.zz').evaluate().isNotEmpty,
     );
     expect(renamed, isTrue);
     expect(
@@ -720,8 +786,6 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey<String>('file-delete-confirm')));
-    // 不用 pumpAndSettle：确认后要等真实删除 IO 与列表重扫，SnackBar 只有 3 秒，
-    // 用固定帧 + 轮询同时等待「文件删除 + 卡片移除 + 提示出现」。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     final removed = await _waitFor(
@@ -748,7 +812,137 @@ void main() {
     await _flushSnackBars(tester);
   });
 
-  testWidgets('360×800 + 1.3× 字体：长文件名与元信息自动换行不溢出；筛选 / 导入 / 录包弹层可用', (
+  testWidgets('回放测试：未提供 onReplayFile 时全部隐藏；提供后仅 .zz/.pcap 的菜单与弹层出现并回调路径', (
+    tester,
+  ) async {
+    final zz = _writeFile(library, 'play.zz', 'zz');
+    final pcap = _writeFile(library, 'sensor.pcap', 'pcap');
+    _writeFile(library, 'map.pcd', _pcd(points: 4));
+
+    // A) 无回调 → 不出现「回放测试」。
+    final taskA = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(taskA.dispose);
+    await _pumpPage(tester, taskA);
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+
+    await _openMenu(tester, 'play.zz');
+    expect(
+      find.byKey(const ValueKey<String>('file-action-replay-play.zz')),
+      findsNothing,
+    );
+    expect(find.text('回放测试'), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('file-action-delete-play.zz')),
+      findsOneWidget,
+    );
+    await _dismissMenu(tester);
+
+    await tester.tap(find.byKey(const ValueKey<String>('file-card-play.zz')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(
+      find.byKey(const ValueKey<String>('archive-info-card')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('archive-sheet-replay')),
+      findsNothing,
+    );
+    expect(find.text('回放测试'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('archive-sheet-close')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // B) 提供回调 → 录包菜单 / 弹层出现「回放测试」，点击后回调路径；点云没有。
+    final calls = <String>[];
+    final taskB = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(taskB.dispose);
+    await _pumpPage(
+      tester,
+      taskB,
+      onReplayFile: (path) async {
+        calls.add(path);
+      },
+    );
+    await _waitIdleList(tester, 3);
+
+    // 点云菜单没有回放测试。
+    await _openMenu(tester, 'map.pcd');
+    expect(
+      find.byKey(const ValueKey<String>('file-action-replay-map.pcd')),
+      findsNothing,
+    );
+    expect(find.text('回放测试'), findsNothing);
+    await _dismissMenu(tester);
+
+    // .zz 菜单 → 回放测试 → 关闭菜单并回调路径。
+    await _openMenu(tester, 'play.zz');
+    expect(
+      find.byKey(const ValueKey<String>('file-action-replay-play.zz')),
+      findsOneWidget,
+    );
+    expect(find.text('回放测试'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-action-replay-play.zz')),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, <String>[zz.path]);
+    expect(
+      find.byKey(const ValueKey<String>('file-action-replay-play.zz')),
+      findsNothing,
+      reason: '点击后菜单应关闭',
+    );
+    expect(tester.takeException(), isNull);
+
+    // .pcap 弹层 → 回放测试 → 关闭弹层并回调路径。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-card-sensor.pcap')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(
+      find.byKey(const ValueKey<String>('archive-sheet-replay')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('archive-sheet-replay')),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, <String>[zz.path, pcap.path]);
+    expect(
+      find.byKey(const ValueKey<String>('archive-info-card')),
+      findsNothing,
+      reason: '点击后弹层应关闭',
+    );
+    expect(tester.takeException(), isNull);
+
+    // C) 回调抛异常 → 短提示「回放失败」，页面不崩溃。
+    final taskC = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(taskC.dispose);
+    await _pumpPage(
+      tester,
+      taskC,
+      onReplayFile: (path) async {
+        throw StateError('replay failed');
+      },
+    );
+    await _waitIdleList(tester, 3);
+    await _openMenu(tester, 'play.zz');
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-action-replay-play.zz')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('回放失败'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('800×360 + 1.3× 字体：长文件名与元信息自动换行不溢出；筛选 / 导入 / 录包弹层可用', (
     tester,
   ) async {
     final longName =
@@ -770,7 +964,9 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // 筛选行 + 导入按钮在 1.3× 字体下仍可见（自动换行）。
+    // 页头 / 筛选 / 导入在 1.3× 字体下仍可见且可点。
+    expect(find.text('文件'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('files-summary')), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('files-filter-all')),
       findsOneWidget,
