@@ -136,26 +136,34 @@ void main() {
     });
 
     test(
-      'samples with stride ceil(source / maxPoints) and keeps the raw count',
+      'v0.21 parses ALL rows (no count-based sampling) and keeps the raw count',
       () async {
         final lines = StringBuffer();
         for (var i = 0; i < 10; i++) {
           lines.writeln('${i.toDouble()} 0 0 0');
         }
         final path = await writePcd(
-          'sample.pcd',
+          'all_ascii.pcd',
           '${asciiHeader(points: 10, width: 10)}$lines'.codeUnits,
         );
 
-        final result = await PcdFileParser().parse(path, maxPoints: 3);
-        // stride = ceil(10 / 3) = 4 → rows 0, 4, 8.
-        expect(result.points, hasLength(3));
-        expect(result.points.map((p) => p.position.x), <double>[0, 4, 8]);
+        final result = await PcdFileParser().parse(path);
+        // Every row is returned; density is decided later by the viewer's
+        // voxel grid, never by truncating the parser output.
+        expect(result.points, hasLength(10));
+        expect(result.points.map((p) => p.position.x), <double>[
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+        ]);
         expect(result.sourcePointCount, 10);
-
-        final all = await PcdFileParser().parse(path, maxPoints: 100);
-        expect(all.points, hasLength(10));
-        expect(all.sourcePointCount, 10);
       },
     );
 
@@ -171,7 +179,7 @@ void main() {
                 '9 10 11 0\r\n'
             .codeUnits,
       );
-      final result = await PcdFileParser().parse(path, maxPoints: 100);
+      final result = await PcdFileParser().parse(path);
       // Capture counts every non-empty data line as source; malformed rows are
       // skipped when building points.
       expect(result.sourcePointCount, 5, reason: 'non-empty data lines');
@@ -249,18 +257,17 @@ void main() {
       expect(result.points.every((p) => p.color == null), isTrue);
     });
 
-    test('samples binary rows with the same stride rule', () async {
+    test('v0.21 parses ALL binary rows (no count sampling)', () async {
       final rows = <List<num>>[
         for (var i = 0; i < 5; i++) <num>[i.toDouble(), 0, 0],
       ];
       final path = await writePcd(
-        'binary_sample.pcd',
+        'binary_all.pcd',
         await binaryPcd(xyz: rows, declaredPoints: 5),
       );
-      final result = await PcdFileParser().parse(path, maxPoints: 2);
-      // stride = ceil(5 / 2) = 3 → rows 0, 3.
-      expect(result.points, hasLength(2));
-      expect(result.points.map((p) => p.position.x), <double>[0, 3]);
+      final result = await PcdFileParser().parse(path);
+      expect(result.points, hasLength(5));
+      expect(result.points.map((p) => p.position.x), <double>[0, 1, 2, 3, 4]);
       expect(result.sourcePointCount, 5);
     });
 

@@ -38,7 +38,7 @@ void main() {
     });
 
     test(
-      'first load samples with the default 2.5万 budget, counts, stats and default legend',
+      'first load parses all points, applies the default standard voxel density, stats and default legend',
       () async {
         final parser = FakePcdParser(sourceCount: 1000000);
         final c = PointCloudViewerController(parser: parser);
@@ -48,7 +48,6 @@ void main() {
         expect(ok, isTrue);
         expect(parser.calls, hasLength(1));
         expect(parser.calls.single.path, '/fake/snapshot.pcd');
-        expect(parser.calls.single.maxPoints, 25000);
         expect(parser.calls.single.pointWidth, 1.2);
 
         expect(c.hasData, isTrue);
@@ -340,7 +339,7 @@ void main() {
     });
 
     test(
-      'display budget: snaps, reloads the current snapshot with new maxPoints and keeps the camera',
+      'density: voxel sampling from ALL source points, no count cap, no PCD re-read, camera kept',
       () async {
         final parser = FakePcdParser(
           points: FakePcdParser.largeCloud(count: 30000),
@@ -350,8 +349,11 @@ void main() {
 
         await c.loadSnapshot('/fake/big.pcd');
         expect(c.sourcePointCount, 30000);
-        expect(c.displayPointCount, 15000);
-        expect(parser.calls.single.maxPoints, 25000);
+        // largeCloud spans x 0.1–10.1 m, z -1–1 m, y=0 → 369 occupied 0.25 m
+        // voxels (not 15,000 stride-sampled points as under the old budget).
+        expect(c.displayPointCount, 369);
+        expect(c.renderedPointCount, 369);
+        expect(parser.calls, hasLength(1));
 
         c.camera.update(
           rotationX: 15,
@@ -360,36 +362,41 @@ void main() {
           userScale: 1.4,
         );
 
-        expect(await c.setDisplayBudget(50000), isTrue);
-        expect(c.settings.displayBudget, 50000);
-        expect(parser.calls.last.maxPoints, 50000);
-        expect(parser.calls.last.path, '/fake/big.pcd');
-        expect(c.displayPointCount, 30000);
-        expect(c.renderedPointCount, 30000);
+        // Denser: more of the same 30,000 source points are shown; the PCD is
+        // NOT re-parsed and the camera/pivot stay put.
+        c.setDisplayDensity(ViewerDensity.ultra);
+        await _flush();
+        expect(c.settings.density, ViewerDensity.ultra);
+        expect(c.displayPointCount, 3267);
+        expect(c.renderedPointCount, 3267);
         expect(c.sourcePointCount, 30000);
+        expect(
+          parser.calls,
+          hasLength(1),
+          reason: 'density change re-samples retained points; no file reload',
+        );
         expect(c.rotationX, 15);
         expect(c.rotationY, 210);
         expect(c.translation, const Offset(4, 4));
         expect(c.userScale, 1.4);
 
-        // Non-option snaps to nearest (150000 → 200000? no: 120000 → 100000).
-        expect(await c.setDisplayBudget(120000), isTrue);
-        expect(c.settings.displayBudget, 100000);
-        expect(parser.calls.last.maxPoints, 100000);
-        expect(c.displayPointCount, 30000);
-        expect(c.rotationX, 15);
+        // Coarser: fewer representatives, still whole-area coverage.
+        c.setDisplayDensity(ViewerDensity.sparse);
+        await _flush();
+        expect(c.displayPointCount, 156);
+        expect(c.renderedPointCount, 156);
+        expect(c.sourcePointCount, 30000);
+        expect(parser.calls, hasLength(1));
 
-        // Reload failure keeps old data and the new budget setting.
-        parser.failNext = true;
-        expect(await c.setDisplayBudget(200000), isFalse);
-        expect(c.settings.displayBudget, 200000);
-        expect(c.displayPointCount, 30000);
-        expect(c.lastError, contains('PCD 加载失败'));
+        c.setDisplayDensity(ViewerDensity.dense);
+        await _flush();
+        expect(c.displayPointCount, 952);
+        expect(c.rotationX, 15);
       },
     );
 
     test(
-      'display budget before any data is stored but does not parse',
+      'density chosen before any data is stored and applied on load; no reload afterwards',
       () async {
         final parser = FakePcdParser(
           points: FakePcdParser.largeCloud(count: 30000),
@@ -397,18 +404,26 @@ void main() {
         final c = PointCloudViewerController(parser: parser);
         addTearDown(c.dispose);
 
-        expect(await c.setDisplayBudget(100000), isTrue);
+        expect(c.settings.density, ViewerDensity.standard);
+        c.setDisplayDensity(ViewerDensity.ultra);
+        expect(c.settings.density, ViewerDensity.ultra);
         expect(parser.calls, isEmpty);
-        expect(c.settings.displayBudget, 100000);
 
         await c.loadSnapshot('/fake/big.pcd');
-        expect(parser.calls.single.maxPoints, 100000);
-        expect(c.displayPointCount, 30000);
+        expect(parser.calls, hasLength(1));
+        expect(c.sourcePointCount, 30000);
+        expect(c.displayPointCount, 3267);
+
+        c.setDisplayDensity(ViewerDensity.sparse);
+        await _flush();
+        expect(c.displayPointCount, 156);
+        expect(parser.calls, hasLength(1));
+        expect(c.sourcePointCount, 30000);
       },
     );
 
     test(
-      'restoreDefaults: Capture defaults, selection off, widths restored, camera kept, budget reload + message',
+      'restoreDefaults: Capture defaults (standard density, trajectory on), selection off, widths restored, camera kept, no reload + message',
       () async {
         final parser = FakePcdParser(
           points: FakePcdParser.largeCloud(count: 30000),
@@ -424,7 +439,8 @@ void main() {
         c.setColorMode(ViewerColorMode.height);
         c.setBackground(ViewerBackground.deepBlue);
         c.setShowAxes(false);
-        await c.setDisplayBudget(100000);
+        c.setShowTrajectory(false);
+        c.setDisplayDensity(ViewerDensity.ultra);
         c.camera.update(
           rotationX: 40,
           rotationY: 120,
@@ -442,7 +458,8 @@ void main() {
         expect(c.settings.colorMode, ViewerColorMode.distance);
         expect(c.settings.background, ViewerBackground.black);
         expect(c.settings.showAxes, isTrue);
-        expect(c.settings.displayBudget, 25000);
+        expect(c.settings.showTrajectory, isTrue);
+        expect(c.settings.density, ViewerDensity.standard);
         expect(c.selectionModeEnabled, isFalse);
         expect(c.hasSelection, isFalse);
         expect(c.renderedPoints.every((p) => p.width == 1.2), isTrue);
@@ -456,11 +473,13 @@ void main() {
         expect(first.color, viewerDistanceColor(ratio));
         expect(c.buildFigures(), hasLength(5));
         expect(
-          parser.calls.last.maxPoints,
-          25000,
-          reason: 'budget reset reloads 2.5万',
+          parser.calls,
+          hasLength(1),
+          reason:
+              'restoring default density re-samples retained points; no PCD reload',
         );
-        expect(c.displayPointCount, 15000);
+        expect(c.displayPointCount, 369);
+        expect(c.sourcePointCount, 30000);
         expect(c.rotationX, 40);
         expect(c.rotationY, 120);
         expect(c.translation, const Offset(9, 9));
@@ -561,7 +580,7 @@ void main() {
 
   group('PointCloudViewerController — live preview streaming & trajectory', () {
     test(
-      'begin/append live preview grows smoothly, keeps camera and respects the budget',
+      'begin/append live preview grows smoothly (voxel density), keeps camera; no count cap, old points never evicted',
       () async {
         final c = PointCloudViewerController(parser: FakePcdParser());
         addTearDown(c.dispose);
@@ -622,27 +641,141 @@ void main() {
         expect(c.rotationY, 190);
         expect(c.translation, const Offset(12, -8));
 
-        // Large burst: live preview stays within its own 1.2万 budget (cheap
-        // 10 Hz repaints; the saved PCD later loads with the full 2.5万 budget)
-        // while the source counter tracks the full preview total.
+        // v0.21: NO point-count cap and NO halving of old geometry. Append
+        // 26,000 points in a wide new region (50 cm grid → all distinct at the
+        // default 0.25 m voxels): every new voxel is represented and the old
+        // three points remain visible — the display grows beyond the old
+        // 12,000 cap instead of thinning the earlier model.
         final burst = <List<double>>[
-          for (var i = 0; i < 26000; i++) <double>[i * 0.01, 0, i * 0.02],
+          for (var i = 0; i < 26000; i++)
+            <double>[(i % 500) * 0.5, 10.0, (i ~/ 500) * 0.5],
         ];
         c.appendLivePreviewPoints(_previewBytes(burst), totalPoints: 26003);
         await _flush();
-        expect(c.displayPointCount, kLivePreviewDisplayBudget);
-        expect(c.displayPointCount, lessThan(25000));
+        expect(c.displayPointCount, 26003);
+        expect(
+          c.displayPointCount,
+          greaterThan(12000),
+          reason: 'no fixed point-count cap for large scans',
+        );
         expect(c.sourcePointCount, 26003);
         expect(c.renderedPointCount, c.displayPointCount);
         expect(c.isLivePreview, isTrue);
-        // Loading the final saved PCD restores the full post-viewer budget.
+        expect(c.userScale, 6.0, reason: 'camera kept across the big append');
+        final positions = c.renderedPoints.map((p) => p.position).toList();
+        expect(
+          positions.any((v) => v.x == 0.0 && v.y == 0.0 && v.z == 0.0),
+          isTrue,
+          reason: 'old origin point is never optimised away',
+        );
+        expect(
+          positions.any((v) => v.x == 1.0 && v.y == 3.0 && v.z == -2.0),
+          isTrue,
+          reason: 'old (1,2,3) point kept',
+        );
+        expect(
+          positions.any((v) => v.x == 3.0 && v.y == 9.0 && v.z == -6.0),
+          isTrue,
+          reason: 'old (3,6,9) point kept',
+        );
+
+        // A new point inside an already-occupied voxel is ignored for display;
+        // the older representative is kept (no replace/evict) while the raw
+        // point is still retained for future density changes.
+        c.appendLivePreviewPoints(
+          _previewBytes(<List<double>>[
+            <double>[0.10, 0.10, 0.10],
+          ]),
+          totalPoints: 26004,
+        );
+        await _flush();
+        expect(c.displayPointCount, 26003);
+        expect(c.sourcePointCount, 26004);
+        expect(
+          c.renderedPoints.first.position.x,
+          0.0,
+          reason: 'old origin representative stays',
+        );
+
+        // Loading the final saved PCD keeps the camera and uses the same
+        // density rule on all parser points (12-point fake cloud).
         await c.loadSnapshot('/fake/final.pcd');
         expect(c.isLivePreview, isFalse);
         expect(c.displayPointCount, 12);
+        expect(c.sourcePointCount, 12);
+        expect(c.userScale, 6.0);
+        expect(c.rotationX, 25);
 
-        // A cached display set remains usable when switching to distance/height.
+        // A cached display set remains usable when switching to height colour.
         c.setColorMode(ViewerColorMode.height);
         expect(c.settings.colorMode, ViewerColorMode.height);
+      },
+    );
+
+    test(
+      'live preview: density changes re-sample the retained cumulative cloud both ways (old area stays complete)',
+      () async {
+        final c = PointCloudViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        c.beginLivePreview();
+        c.appendLivePreviewPoints(
+          _previewBytes(<List<double>>[
+            <double>[0, 0, 0],
+            <double>[1, 2, 3],
+            <double>[3, 6, 9],
+          ]),
+          totalPoints: 3,
+        );
+        // 100×100 grid at 12 cm spacing, y=10 m (separate from the old points).
+        final grid = <List<double>>[
+          for (var i = 0; i < 10000; i++)
+            <double>[(i % 100) * 0.12, 10.0, (i ~/ 100) * 0.12],
+        ];
+        c.appendLivePreviewPoints(_previewBytes(grid), totalPoints: 10003);
+        await _flush();
+        // standard 0.25 m → 2,307 occupied voxels incl. the 3 old points.
+        expect(c.displayPointCount, 2307);
+        expect(c.sourcePointCount, 10003);
+        expect(c.isLivePreview, isTrue);
+
+        c.camera.update(userScale: 4.2, rotationX: 18);
+
+        // Finer: all 10,000 grid points are distinct at 0.08 m + 3 old → 10,003.
+        c.setDisplayDensity(ViewerDensity.ultra);
+        await _flush();
+        expect(c.settings.density, ViewerDensity.ultra);
+        expect(c.displayPointCount, 10003);
+        expect(c.sourcePointCount, 10003);
+        expect(c.renderedPointCount, 10003);
+        expect(c.userScale, 4.2, reason: 'density change keeps camera');
+        expect(c.rotationX, 18);
+        expect(c.isLivePreview, isTrue);
+        // Old points are still there after the finer re-sample.
+        expect(
+          c.renderedPoints.any(
+            (p) =>
+                p.position.x == 1.0 &&
+                p.position.y == 3.0 &&
+                p.position.z == -2.0,
+          ),
+          isTrue,
+        );
+
+        // Coarser: old + new area merged → 903 voxels; coverage retained, no
+        // fallback to the old point-count/halving scheme.
+        c.setDisplayDensity(ViewerDensity.sparse);
+        await _flush();
+        expect(c.displayPointCount, 903);
+        expect(c.sourcePointCount, 10003);
+        expect(c.renderedPoints.any((p) => p.position.x == 0.0), isTrue);
+        expect(c.renderedPointCount, 903);
+
+        // The raw points are still retained for another finer change.
+        c.setDisplayDensity(ViewerDensity.standard);
+        await _flush();
+        expect(c.displayPointCount, 2307);
+        expect(c.sourcePointCount, 10003);
+        expect(c.userScale, 4.2);
       },
     );
 
@@ -687,6 +820,27 @@ void main() {
           (l) => l.color == const Color(0xFFFFB300),
         );
         expect(pathLines.length, 2);
+        expect(c.trajectoryVisible, isTrue);
+
+        // Trajectory is optional: hide keeps the data, drops only the overlay.
+        c.setShowTrajectory(false);
+        await _flush();
+        expect(c.settings.showTrajectory, isFalse);
+        expect(c.trajectoryVisible, isFalse);
+        expect(c.hasTrajectory, isTrue);
+        expect(c.trajectoryPointCount, 3);
+        final hiddenFigures = _innerFigures(c.buildFigures());
+        expect(
+          hiddenFigures.whereType<Line3D>().length,
+          3,
+          reason: 'only axes remain when trajectory is hidden',
+        );
+        expect(hiddenFigures, hasLength(5));
+        // Toggle back on: same data immediately drawn again.
+        c.setShowTrajectory(true);
+        await _flush();
+        expect(c.trajectoryVisible, isTrue);
+        expect(_innerFigures(c.buildFigures()).whereType<Line3D>().length, 5);
 
         // 适配 / resetView keeps the path; loading the final PCD keeps it too.
         c.resetView();

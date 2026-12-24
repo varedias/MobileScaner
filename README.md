@@ -1,11 +1,29 @@
 # MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）
 
-> **0.20.0+29** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI · 默认全屏 · 距离着色（无图例）· 右侧竖排信息 · 控制左上 · PCD 查看器全屏 · 回放速度可调（默认 0.75×）· 10 Hz 增量流式出图 · 路径/轨迹显示**
+> **0.21.0+30** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI（Capture 雷达图标）· 默认全屏 · 距离着色（无图例）· 右侧竖排信息 · 控制左上 · PCD 查看器全屏（适配/显示/全屏）· 回放中调速度（默认 0.75×）· 10 Hz 增量流式出图 · 体素密度控制（不按点数、不丢旧点）· 路径/轨迹可开关 · 文件多选/全选**
 > Capture 的采集 / 文件管理 / PCD 查看器 / 注册码 + PointTrail 的 C++ SLAM 算法，融合为一个**无服务器、无登录**的实时建图应用。
 
-一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.20）验证记录见 **[`docs/evidence/0.20/verification.txt`](docs/evidence/0.20/verification.txt)** 与 [`docs/evidence/0.20/README.md`](docs/evidence/0.20/README.md)**；0.19（距离着色恢复/右侧竖排/控制左上/后查看全屏）在 `docs/evidence/0.19/`，0.18 在 `docs/evidence/0.18/`，0.17 在 `docs/evidence/0.17/`，0.16 在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
+一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **回放 `.zz` / `.pcap` 建图**：从 **文件 → 录包卡片 → 回放测试** 进入（建图首页不再放导入按钮）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.21）验证记录见 **[`docs/evidence/0.21/verification.txt`](docs/evidence/0.21/verification.txt)** 与 [`docs/evidence/0.21/README.md`](docs/evidence/0.21/README.md)**；0.20（速度可调/流式出图/路径）在 `docs/evidence/0.20/`，0.19 在 `docs/evidence/0.19/`，0.18 在 `docs/evidence/0.18/`，0.17 在 `docs/evidence/0.17/`，0.16 在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
 
 > 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。
+
+### 0.21.0 更新（简洁建图首页 · 回放中调速度 · 文件全选 · Capture 图标 · 去 PCD 分享 · 密度控制/不丢旧点 · 轨迹可开关）
+
+- **建图首页更简洁**：开始卡只剩 `待机/状态` → `实时建图 | 保存录包` → `开始建图/开始录包`；**移除 `导入测试` 按钮与 `回放速度` 行**。回放改由 **文件 → 录包卡片 → 弹层蓝色主操作 `回放测试`** 启动（仍走 AppShell → `task.startReplay`）。`导入测试` 也从终端控制面板/窗口化 dock 移除。`live-import-test`、`live-idle-speed-*`、`live-dock-speed-*` 不再存在。
+- **回放速度只在播放中调**：`回放速度` 五档（0.5×/0.75×/1×/1.5×/2×，默认 0.75×）仅在回放**正在采集**时出现于全屏 `控制` 面板（`live-control-speed-*`）与窗口化 HUD（`live-hud-speed-*`）；右栏 `live-replay-speed` 也只在采集中显示。待机、收尾、结束后的终端面板/dock 均无速度行/读数；结束时仍沿用上次选择的 `task.replaySpeed` 供再次建图。
+- **文件页多选 + 全选**：页头 `选择`（`files-select`）或长按卡片进入多选；卡片变圆形勾选框、隐藏 3 点菜单、点击切换；页头 `已选 N 个` + `完成`；选择条含 **`全选` / `取消全选`**（`files-select-all`，仅作用于当前筛选可见文件，其它筛选的选中保留）、`分享`（`files-batch-share`，一次 `Share.shareXFiles` 分享全部选中）、`删除`（`files-batch-delete`，确认 `删除 N 个文件？` → 逐个删除并容错 → `已删除 N 个` / `已删除 X 个，失败 Y 个`）。重扫会剔除已消失文件的选中；列表空自动退出。实测 24 个文件一键全选；批量分享/删除由 17 项文件页测试覆盖（未在模拟器真实删除）。
+- **APP 图标/品牌改为 Capture 同款**：启动图标整组替换为 Capture 的蓝色雷达准星图标（`mipmap-*/ic_launcher.png`、`mipmap-anydpi-v26/ic_launcher.xml`、`drawable-*/ic_launcher_foreground.png`、`ic_launcher_background=#FFFFFF`）；应用内 `BrandMark`（启动页等）改用 `assets/branding/capture_logo.jpg`（= Capture `LoGo.jpg`）。系统 App info 截图已确认新图标（14）；应用名仍为 MobileScaner。
+- **PCD 查看器去掉分享**：`pcd-viewer-share` 与分享逻辑移除；右下常驻工具改为 **3 个：适配 / 显示 / 全屏|退出全屏**（窗口/全屏一致，右对齐）。文件页的单文件分享与批量分享保留。
+- **显示改为“点云密度”，不再按点数截断、不丢已建模型**：
+  - 删除 `displayBudget / setDisplayBudget / kViewerDisplayBudget* / viewer-budget-* / kLivePreviewDisplayBudget(12k)`；`PcdFileParser` 不再做 maxPoints 步进抽样，**解析全部源点**。
+  - 新增 `ViewerDensity`：**稀疏 0.40m · 标准 0.25m（默认）· 密集 0.15m · 超密 0.08m**（体素间距）；`ViewerSettings.density`、`setDisplayDensity`、显示设置 `点云密度` chips（`viewer-density-{sparse,standard,dense,ultra}`）。`显示点数` 仅作为统计文字保留，不再是设置项。
+  - **体素采样**：保留**全部源点**（PCD 全量 / 预览累计收到的全部注册点 `_sourcePoints`）；显示集为“每个被占用的体素保留一个代表点”（按注册顺序保留第一个）。点数随扫描面积增长，**无总点数上限、不会为了容纳新点而减半/淘汰旧点**；已占体素里的新点不会替换旧代表点，只新增新体素的代表点；新区域持续加入。实测：旧 3 点 + 26,000 个新体素点 → 显示 26,003（超过旧 12,000 上限），旧 3 点仍在；在原点同体素再追加点不会替换旧代表点（源计数仍增加）。
+  - 改密度时从保留的全量源点按新体素间距重采样（变密可恢复细节、变疏仍全区域覆盖），**不重新读 PCD、不重置相机/pivot/轨迹/选区**。模拟器后查看 283,385 源点：标准 → **20,707**；稀疏 → **9,443**；超密 → **112,186**；源点始终 283,385。测试：30k 点云 稀疏 156 / 标准 369 / 密集 952 / 超密 3,267；live 10,003 源点标准 2,307 / 超密 10,003 / 稀疏 903。
+  - 仅手势拖动期间保留 Capture 的临时交互 LOD（>25,000 显示点临时步进采样，松手约 180ms 后恢复完整密度集）；源点/密度不变，不是模型优化或丢弃。
+- **轨迹可选择性显示**：`ViewerSettings.showTrajectory`（默认 true）、`setShowTrajectory`、`trajectoryVisible`；显示设置 `点云显示` 新增 `轨迹` 开关（`viewer-toggle-trajectory`），实时与后查看共用。关闭后画布不画暖金折线/最新位姿标记（`buildFigures` 仅留点云+坐标轴+支点），但轨迹数据仍保留、`hasTrajectory` 为真、后查看概览仍显示 `轨迹: N 点`；再打开立即恢复，不重载 PCD。
+- **实测（最终构建，2400×1080 模拟器，宿主机空闲）**：文件页 `选择 → 全选` 选中 24/24；`回放测试` 启动默认 0.75×；00:12 已 87,074 点 / 672 匹配 / 22.2ms；结束 `L_20261224_120344_H.pcd` **279,980 点 / 737 匹配 / 28.9 ms**（用时 00:33），`pointReceived 45,798/47,096=97.2%`、IMU 4,548、inputDropped 1、processed 227、tracked=true；预览 111 次读取 / 93 个非空增量块（2,320→8,192 点）、仅 2 次回退 `snapshotPcd`。另一干净运行 `L_20261224_115817_H`：283,385 点 / 742 / 26.3ms（46,456=98.6%，tracked=true），PCD 4,534,319 B / SHA-256 `A28BE876…B18105`；后查看 原始 283,385 · 显示 20,707 · 轨迹 208 点；稀疏 9,443 / 超密 112,186。中途 3 次 0.75× 运行在宿主机跑测试/构建或执行 `uiautomator dump` 时丢包导致引擎失步（见 verification，未隐瞒）；宿主空闲后两次干净运行均跟踪。
+- **版本/校验**：`0.21.0+30`；`flutter analyze` 无问题；`flutter test` **240 项全过**（acq 20 / live 33 / files+license 105 / engine 10 / task 21 / viewer+root 51）；`dart format` 71 文件 0 变更；APK `releases/mobilescaner-0.21.0-debug.apk` 134,288,094 B，SHA-256 `352F5D05…EECEDE7`（无 zip 空洞）。
+- **限制**：仅 Android 模拟器实测；模拟器对宿主机负载敏感，回放期间避免同时跑构建/测试/uiautomator；默认仍 0.75×（1× 在 0.20 的模拟器诊断丢 ~21% 包，0.21 未重测）；同进程「再次建图」二次回放限制仍未修复/未重测（仅 mock 测试）；实时密度选密集/超密时渲染开销更大（慢设备建议稀疏/标准）；轨迹仅叠加+应用私有侧车（0600），不进 PCD、不随分享导出；旧 PCD 无侧车无路径；批量删除/系统分享面板仅 widget 测试，未在模拟器真实执行；真机本轮未测；未推送 GitHub。
 
 ### 0.20.0 更新（回放速度可调 · 连续流畅出图 · 路径显示）
 

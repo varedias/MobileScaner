@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pointtrail_flutter/core/formatters.dart';
 import 'package:pointtrail_flutter/theme.dart';
+import 'package:pointtrail_flutter/ui/files/capture_style.dart';
 import 'package:pointtrail_flutter/ui/files/file_manager_page.dart';
 import 'package:pointtrail_flutter/ui/files/recorded_file_card.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
@@ -57,6 +58,7 @@ Future<void> _pumpPage(
   FakeMappingTask task, {
   FilePathPicker? pickFiles,
   ReplayFileCallback? onReplayFile,
+  ShareFilesCallback? shareFiles,
   Size size = const Size(800, 360),
   double textScale = 1.0,
 }) async {
@@ -79,6 +81,7 @@ Future<void> _pumpPage(
           task: task,
           pickFiles: pickFiles,
           onReplayFile: onReplayFile,
+          shareFiles: shareFiles,
         ),
       ),
     ),
@@ -141,6 +144,77 @@ Future<void> _dismissMenu(WidgetTester tester) async {
   await tester.tapAt(const Offset(8, 100));
   await tester.pumpAndSettle();
 }
+
+/// 点一张文件卡片（多选模式下切换选中；普通模式打开查看器 / 弹层）。
+Future<void> _tapCard(WidgetTester tester, String fileName) async {
+  final finder = find.byKey(ValueKey<String>('file-card-$fileName'));
+  expect(finder, findsOneWidget, reason: 'missing card $fileName');
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pump(const Duration(milliseconds: 80));
+}
+
+/// 长按一张文件卡片（进入多选并选中该文件）。
+Future<void> _longPressCard(WidgetTester tester, String fileName) async {
+  final finder = find.byKey(ValueKey<String>('file-card-$fileName'));
+  expect(finder, findsOneWidget, reason: 'missing card $fileName');
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.longPress(finder);
+  await tester.pump(const Duration(milliseconds: 80));
+}
+
+/// 点一个带 key 的按钮（自动滚动到可见）。
+Future<void> _tapKey(WidgetTester tester, String key) async {
+  final finder = find.byKey(ValueKey<String>(key));
+  expect(finder, findsOneWidget, reason: 'missing key $key');
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pump(const Duration(milliseconds: 80));
+}
+
+String _textOfKey(WidgetTester tester, String key) =>
+    tester.widget<Text>(find.byKey(ValueKey<String>(key))).data ?? '';
+
+bool _cardSelected(WidgetTester tester, String fileName) {
+  final finder = find.byKey(ValueKey<String>('file-card-$fileName'));
+  expect(finder, findsOneWidget, reason: 'card $fileName not built');
+  return tester.widget<RecordedFileCard>(finder).selected;
+}
+
+/// 懒加载列表里若该卡片当前未构建则跳过（选中总数 / 文案断言仍覆盖全部已选）。
+void _expectSelectedIfBuilt(
+  WidgetTester tester,
+  String fileName,
+  bool expected,
+) {
+  final finder = find.byKey(ValueKey<String>('file-card-$fileName'));
+  final matches = finder.evaluate().toList();
+  if (matches.isEmpty) return;
+  expect(
+    (matches.single.widget as RecordedFileCard).selected,
+    expected,
+    reason: fileName,
+  );
+}
+
+bool _pillEnabled(WidgetTester tester, String key) =>
+    tester
+        .widget<CapturePillButton>(find.byKey(ValueKey<String>(key)))
+        .onPressed !=
+    null;
+
+String _selectAllLabel(WidgetTester tester) => tester
+    .widget<CaptureTextButton>(
+      find.byKey(const ValueKey<String>('files-select-all')),
+    )
+    .label;
+
+/// 当前多选状态下的已选数量（选择条文字 `已选 N 个`）。
+String _selectionCount(WidgetTester tester) =>
+    _textOfKey(tester, 'files-selection-count');
 
 void main() {
   late Directory sandbox;
@@ -1019,6 +1093,705 @@ void main() {
     );
     await tester.pump();
     expect(find.byType(RecordedFileCard), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+
+    // 1.3× 字体 + 多选：选择条 / 全选 / 分享 / 删除仍在 800×360 内、不溢出。
+    await _tapKey(tester, 'files-select');
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsOneWidget,
+    );
+    expect(_selectionCount(tester), '已选 0 个');
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 2 个');
+    expect(_selectAllLabel(tester), '取消全选');
+    expect(find.text('已选 2 个'), findsWidgets);
+    for (final key in const <String>[
+      'files-select-all',
+      'files-batch-share',
+      'files-batch-delete',
+    ]) {
+      final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
+      expect(rect.right, lessThanOrEqualTo(800), reason: '$key right @1.3x');
+      expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key bottom @1.3x');
+      expect(rect.left, greaterThanOrEqualTo(0), reason: '$key left @1.3x');
+    }
+    expect(_pillEnabled(tester, 'files-batch-share'), isTrue);
+    expect(_pillEnabled(tester, 'files-batch-delete'), isTrue);
+    expect(tester.takeException(), isNull);
+    await _tapKey(tester, 'files-select-done');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('多选：页头「选择」/ 长按进入；勾选切换、已选计数、完成退出清空；非多选点按行为不变', (tester) async {
+    final a = _writeFile(
+      library,
+      'a.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    final b = _writeFile(
+      library,
+      'b.pcd',
+      _pcd(points: 3),
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    final c = _writeFile(
+      library,
+      'c.pcap',
+      'pcap-c',
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(tester, task);
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+    expect(a.existsSync() && b.existsSync() && c.existsSync(), isTrue);
+
+    // 普通模式：选择入口可见；无选择条 / 勾选框 / 已选计数；3 点菜单在。
+    expect(find.byKey(const ValueKey<String>('files-select')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-count')),
+      findsNothing,
+    );
+    for (final name in const <String>['a.zz', 'b.pcd', 'c.pcap']) {
+      expect(find.byKey(ValueKey<String>('file-check-$name')), findsNothing);
+      expect(find.byKey(ValueKey<String>('file-more-$name')), findsOneWidget);
+      expect(_cardSelected(tester, name), isFalse);
+    }
+    expect(
+      _textOfKey(tester, 'files-summary'),
+      '共 3 个文件 · ${formatBytes(_dirBytes(library))}',
+    );
+
+    // 页头「选择」进入多选。
+    await _tapKey(tester, 'files-select');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey<String>('files-select')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('files-select-done')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey<String>('files-import')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('files-refresh')), findsNothing);
+    expect(_selectionCount(tester), '已选 0 个');
+    expect(_textOfKey(tester, 'files-summary'), '已选 0 个');
+    expect(_selectAllLabel(tester), '全选');
+    expect(_pillEnabled(tester, 'files-batch-share'), isFalse);
+    expect(_pillEnabled(tester, 'files-batch-delete'), isFalse);
+    for (final name in const <String>['a.zz', 'b.pcd', 'c.pcap']) {
+      expect(find.byKey(ValueKey<String>('file-check-$name')), findsOneWidget);
+      expect(find.byKey(ValueKey<String>('file-more-$name')), findsNothing);
+      expect(_cardSelected(tester, name), isFalse);
+    }
+
+    // 点卡片 = 切换选中（不会打开查看器 / 录包弹层）。
+    await _tapCard(tester, 'a.zz');
+    expect(_cardSelected(tester, 'a.zz'), isTrue);
+    expect(
+      find.byKey(const ValueKey<String>('archive-info-card')),
+      findsNothing,
+    );
+    expect(_selectionCount(tester), '已选 1 个');
+    expect(_textOfKey(tester, 'files-summary'), '已选 1 个');
+    expect(_pillEnabled(tester, 'files-batch-share'), isTrue);
+    expect(_pillEnabled(tester, 'files-batch-delete'), isTrue);
+    await _tapCard(tester, 'b.pcd');
+    expect(_cardSelected(tester, 'b.pcd'), isTrue);
+    expect(
+      find.byType(PcdViewerPage),
+      findsNothing,
+      reason: '多选模式下点 PCD 不进入查看器',
+    );
+    expect(_selectionCount(tester), '已选 2 个');
+
+    // 再点取消选中 → 归零后批量按钮禁用。
+    await _tapCard(tester, 'a.zz');
+    await _tapCard(tester, 'b.pcd');
+    expect(_selectionCount(tester), '已选 0 个');
+    expect(_pillEnabled(tester, 'files-batch-share'), isFalse);
+    expect(_pillEnabled(tester, 'files-batch-delete'), isFalse);
+
+    // 空选时点批量按钮无效（不弹确认框 / 不触发任何操作）。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('files-batch-delete')),
+      warnIfMissed: false,
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(
+      find.byKey(const ValueKey<String>('files-batch-delete-dialog')),
+      findsNothing,
+    );
+    expect(a.existsSync() && b.existsSync() && c.existsSync(), isTrue);
+
+    // 「完成」退出：选择清空，普通模式恢复（3 点菜单 / 选择入口回来）。
+    await _tapKey(tester, 'files-select-done');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey<String>('files-select')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('files-select-done')),
+      findsNothing,
+    );
+    expect(
+      _textOfKey(tester, 'files-summary'),
+      '共 3 个文件 · ${formatBytes(_dirBytes(library))}',
+    );
+    for (final name in const <String>['a.zz', 'b.pcd', 'c.pcap']) {
+      expect(_cardSelected(tester, name), isFalse);
+      expect(find.byKey(ValueKey<String>('file-check-$name')), findsNothing);
+      expect(find.byKey(ValueKey<String>('file-more-$name')), findsOneWidget);
+    }
+
+    // 长按卡片进入多选并只选中该文件（不弹录包弹层）。
+    await _longPressCard(tester, 'c.pcap');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsOneWidget,
+    );
+    expect(_selectionCount(tester), '已选 1 个');
+    expect(_cardSelected(tester, 'c.pcap'), isTrue);
+    expect(_cardSelected(tester, 'a.zz'), isFalse);
+    expect(_cardSelected(tester, 'b.pcd'), isFalse);
+    expect(
+      find.byKey(const ValueKey<String>('archive-info-card')),
+      findsNothing,
+    );
+    await _tapKey(tester, 'files-select-done');
+    expect(_cardSelected(tester, 'c.pcap'), isFalse);
+
+    // 非多选点按行为不变：点 .zz 打开录包弹层；关闭；点 .pcd 进入查看器。
+    await _tapCard(tester, 'a.zz');
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(
+      find.byKey(const ValueKey<String>('archive-info-card')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('archive-sheet-close')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await _tapCard(tester, 'b.pcd');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(PcdViewerPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final back = await _waitFor(
+      tester,
+      () =>
+          find.byType(PcdViewerPage).evaluate().isEmpty &&
+          find.byType(RecordedFileCard).evaluate().length == 3 &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty,
+    );
+    expect(back, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('多选 + 筛选：全选 / 取消全选只作用于当前可见文件（filter-aware），其它筛选的已选保留', (
+    tester,
+  ) async {
+    _writeFile(
+      library,
+      'a.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 4),
+    );
+    _writeFile(
+      library,
+      'b.pcap',
+      'pcap-b',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    _writeFile(
+      library,
+      'c.pcd',
+      _pcd(points: 2),
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    _writeFile(
+      library,
+      'd.pcd',
+      _pcd(points: 3),
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(tester, task);
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 4,
+    );
+    await _tapKey(tester, 'files-select');
+    expect(_selectionCount(tester), '已选 0 个');
+    expect(_selectAllLabel(tester), '全选');
+
+    // 全部：全选 → 4 个都选中；再取消全选 → 0。
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 4 个');
+    expect(_selectAllLabel(tester), '取消全选');
+    // 已选 4 个 = 全部文件；对当前已构建的卡片逐个确认选中态。
+    for (final n in const <String>['a.zz', 'b.pcap', 'c.pcd', 'd.pcd']) {
+      _expectSelectedIfBuilt(tester, n, true);
+    }
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 0 个');
+    expect(_selectAllLabel(tester), '全选');
+
+    // 全部 → 全选（4）；切到 录包：仍 4 已选、可见全部选中 → 取消全选。
+    await _tapKey(tester, 'files-select-all');
+    await _tapKey(tester, 'files-filter-archive');
+    expect(find.byType(RecordedFileCard), findsNWidgets(2));
+    expect(_selectionCount(tester), '已选 4 个', reason: '筛选切换保留其它类别的选中');
+    expect(_selectAllLabel(tester), '取消全选');
+    // 取消全选（仅录包）→ 已选剩 2 个点云；录包可见 0 选中。
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 2 个');
+    expect(_selectAllLabel(tester), '全选');
+    expect(_cardSelected(tester, 'a.zz'), isFalse);
+    expect(_cardSelected(tester, 'b.pcap'), isFalse);
+    // 在录包筛选下全选 → 4；切到 点云：仍全部选中 → 取消全选只清点云。
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 4 个');
+    await _tapKey(tester, 'files-filter-map');
+    expect(find.byType(RecordedFileCard), findsNWidgets(2));
+    expect(_selectionCount(tester), '已选 4 个');
+    expect(_selectAllLabel(tester), '取消全选');
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 2 个', reason: '取消全选只清当前点云筛选，录包仍选中');
+    expect(_cardSelected(tester, 'c.pcd'), isFalse);
+    expect(_cardSelected(tester, 'd.pcd'), isFalse);
+    expect(_selectAllLabel(tester), '全选');
+
+    // 回到全部：录包 2 个仍选中、点云 2 个未选 → 全选补上 → 4；再取消全选 → 0。
+    await _tapKey(tester, 'files-filter-all');
+    expect(_selectionCount(tester), '已选 2 个');
+    expect(_selectAllLabel(tester), '全选');
+    _expectSelectedIfBuilt(tester, 'a.zz', true);
+    _expectSelectedIfBuilt(tester, 'b.pcap', true);
+    _expectSelectedIfBuilt(tester, 'c.pcd', false);
+    _expectSelectedIfBuilt(tester, 'd.pcd', false);
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 4 个');
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 0 个');
+    expect(_selectAllLabel(tester), '全选');
+    await _tapKey(tester, 'files-select-done');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('批量分享：全选后一次性把全部已选路径交给分享回调；部分选择 / 空选禁用；完成后清空；单文件分享仍可用', (
+    tester,
+  ) async {
+    final a = _writeFile(
+      library,
+      'a.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    final b = _writeFile(
+      library,
+      'b.pcap',
+      'pcap-b',
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    final c = _writeFile(
+      library,
+      'c.pcd',
+      _pcd(points: 4),
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final shareCalls = <List<String>>[];
+    var throwOnShare = false;
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(
+      tester,
+      task,
+      shareFiles: (files) async {
+        shareCalls.add(files.map((f) => f.path).toList());
+        if (throwOnShare) throw StateError('share failed');
+      },
+    );
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+
+    await _tapKey(tester, 'files-select');
+    expect(_pillEnabled(tester, 'files-batch-share'), isFalse);
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 3 个');
+    await _tapKey(tester, 'files-batch-share');
+    expect(shareCalls, hasLength(1));
+    expect(shareCalls.single, <String>[a.path, b.path, c.path]);
+    // 分享后保持多选与选中（方便继续操作）；按钮恢复可用。
+    expect(_selectionCount(tester), '已选 3 个');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsOneWidget,
+    );
+    expect(_pillEnabled(tester, 'files-batch-share'), isTrue);
+    expect(_pillEnabled(tester, 'files-batch-delete'), isTrue);
+    expect(find.text('分享失败'), findsNothing);
+
+    // 取消选中 b.pcap → 只分享剩余 2 个（顺序按列表）。
+    await _tapCard(tester, 'b.pcap');
+    expect(_selectionCount(tester), '已选 2 个');
+    await _tapKey(tester, 'files-batch-share');
+    expect(shareCalls, hasLength(2));
+    expect(shareCalls.last, <String>[a.path, c.path]);
+
+    // 分享回调抛错 → 短提示「分享失败」，选中保留、可重试。
+    throwOnShare = true;
+    await _tapKey(tester, 'files-batch-share');
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('分享失败'), findsOneWidget);
+    expect(shareCalls, hasLength(3));
+    expect(_selectionCount(tester), '已选 2 个');
+    expect(_pillEnabled(tester, 'files-batch-share'), isTrue);
+    await _flushSnackBars(tester);
+    throwOnShare = false;
+
+    // 完成退出后重新进入：空选时分享按钮不可点。
+    await _tapKey(tester, 'files-select-done');
+    await _tapKey(tester, 'files-select');
+    expect(_selectionCount(tester), '已选 0 个');
+    expect(_pillEnabled(tester, 'files-batch-share'), isFalse);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('files-batch-share')),
+      warnIfMissed: false,
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(shareCalls, hasLength(3));
+    await _tapKey(tester, 'files-select-done');
+
+    // 单文件分享（3 点菜单）仍走同一回调，只传该文件。
+    await _openMenu(tester, 'a.zz');
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-action-share-a.zz')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(shareCalls, hasLength(4));
+    expect(shareCalls.last, <String>[a.path]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('批量删除：确认取消不改动；确认后逐个删除、Toast「已删除 N 个」、退出多选并刷新为空', (tester) async {
+    final a = _writeFile(
+      library,
+      'a.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    final b = _writeFile(
+      library,
+      'b.pcap',
+      'pcap-b',
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    final c = _writeFile(
+      library,
+      'c.pcd',
+      _pcd(points: 4),
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(tester, task);
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+
+    // 长按进入（选中 1 个）→ 全选（3 个）。
+    await _longPressCard(tester, 'a.zz');
+    expect(_selectionCount(tester), '已选 1 个');
+    expect(_pillEnabled(tester, 'files-batch-delete'), isTrue);
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 3 个');
+
+    // 打开确认框 → 取消：文件与选中态保持不变。
+    await _tapKey(tester, 'files-batch-delete');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('files-batch-delete-dialog')),
+      findsOneWidget,
+    );
+    expect(find.text('删除 3 个文件？'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('files-batch-delete-cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('files-batch-delete-dialog')),
+      findsNothing,
+    );
+    expect(a.existsSync() && b.existsSync() && c.existsSync(), isTrue);
+    expect(_selectionCount(tester), '已选 3 个');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsOneWidget,
+    );
+
+    // 再次确认删除 → 三个文件全部删除；退出多选；空列表；Toast。
+    await _tapKey(tester, 'files-batch-delete');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('files-batch-delete-confirm')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final removed = await _waitFor(
+      tester,
+      () =>
+          !a.existsSync() &&
+          !b.existsSync() &&
+          !c.existsSync() &&
+          find
+              .byKey(const ValueKey<String>('files-empty'))
+              .evaluate()
+              .isNotEmpty &&
+          find.text('已删除 3 个').evaluate().isNotEmpty,
+    );
+    expect(removed, isTrue);
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('files-select-done')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey<String>('files-empty')), findsOneWidget);
+    expect(find.text('暂无文件'), findsOneWidget);
+    expect(_textOfKey(tester, 'files-summary'), '共 0 个文件 · 0 B');
+    expect(find.text('已删除 3 个'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('批量删除容错：个别文件已被外部移除时继续删除其余文件并提示失败数量', (tester) async {
+    final a = _writeFile(
+      library,
+      'a.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    final b = _writeFile(
+      library,
+      'b.pcap',
+      'pcap-b',
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    final c = _writeFile(
+      library,
+      'c.pcd',
+      _pcd(points: 4),
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(tester, task);
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+    await _tapKey(tester, 'files-select');
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 3 个');
+
+    // 确认前 b.pcap 被外部删除：批量删除继续删掉 a / c，并报告 1 个失败。
+    b.deleteSync();
+    await _tapKey(tester, 'files-batch-delete');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<String>('files-batch-delete-confirm')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final done = await _waitFor(
+      tester,
+      () =>
+          !a.existsSync() &&
+          !c.existsSync() &&
+          find.text('已删除 2 个，失败 1 个').evaluate().isNotEmpty &&
+          _hasKey('files-empty') &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty,
+    );
+    expect(done, isTrue);
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey<String>('files-empty')), findsOneWidget);
+    expect(find.text('已删除 2 个，失败 1 个'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('多选状态清理：重新扫描剔除已消失文件的选中；列表清空时自动退出多选', (tester) async {
+    final a = _writeFile(
+      library,
+      'a.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    final b = _writeFile(
+      library,
+      'b.pcap',
+      'pcap-b',
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    final c = _writeFile(
+      library,
+      'c.pcd',
+      _pcd(points: 4),
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(tester, task);
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+    await _tapKey(tester, 'files-select');
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 3 个');
+
+    // 外部删除 b.pcap → 任务版本变化触发重新扫描 → 选中数仅剩 2。
+    b.deleteSync();
+    task.bumpRevision();
+    await tester.pump();
+    final pruned = await _waitFor(
+      tester,
+      () =>
+          _selectionCount(tester) == '已选 2 个' &&
+          _hasKey('file-card-a.zz') &&
+          !_hasKey('file-card-b.pcap'),
+    );
+    expect(pruned, isTrue);
+    expect(_cardSelected(tester, 'a.zz'), isTrue);
+    expect(_cardSelected(tester, 'c.pcd'), isTrue);
+    expect(_selectAllLabel(tester), '取消全选');
+    expect(_textOfKey(tester, 'files-summary'), '已选 2 个');
+
+    // 再外部删除剩余 a / c 并刷新 → 列表为空 → 自动退出多选（选择条消失）。
+    a.deleteSync();
+    c.deleteSync();
+    task.bumpRevision();
+    await tester.pump();
+    final exited = await _waitFor(
+      tester,
+      () =>
+          _hasKey('files-empty') &&
+          !_hasKey('files-selection-bar') &&
+          !_hasKey('files-select-done'),
+    );
+    expect(exited, isTrue);
+    expect(_hasKey('files-select'), isFalse, reason: '空列表不显示选择入口');
+    expect(find.text('暂无文件'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('1280×720 + 1.3× 字体：多选选择条 / 全选 / 批量按钮不溢出，批量分享可用', (tester) async {
+    _writeFile(
+      library,
+      'a_long_recording_name_for_overflow_check.zz',
+      'zz-a',
+      modified: DateTime(2026, 12, 24, 12, 3),
+    );
+    _writeFile(
+      library,
+      'b_long_map_name_for_overflow_check.pcd',
+      _pcd(points: 12),
+      modified: DateTime(2026, 12, 24, 12, 2),
+    );
+    _writeFile(
+      library,
+      'c_capture.pcap',
+      'pcap-c',
+      modified: DateTime(2026, 12, 24, 12, 1),
+    );
+    final shareCalls = <List<String>>[];
+    final task = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(task.dispose);
+    await _pumpPage(
+      tester,
+      task,
+      size: const Size(1280, 720),
+      textScale: 1.3,
+      shareFiles: (files) async {
+        shareCalls.add(files.map((f) => f.path).toList());
+      },
+    );
+    await _waitLoaded(tester);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+    expect(tester.takeException(), isNull);
+    await _tapKey(tester, 'files-select');
+    expect(tester.takeException(), isNull);
+    expect(_selectionCount(tester), '已选 0 个');
+    await _tapKey(tester, 'files-select-all');
+    expect(_selectionCount(tester), '已选 3 个');
+    // 选择条与批量按钮在 1280×720 内、右下区域正常显示且不溢出。
+    final barRect = tester.getRect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+    );
+    expect(barRect.left, greaterThanOrEqualTo(0));
+    expect(barRect.right, lessThanOrEqualTo(1280));
+    expect(barRect.bottom, lessThanOrEqualTo(720));
+    for (final key in const <String>[
+      'files-select-all',
+      'files-batch-share',
+      'files-batch-delete',
+    ]) {
+      final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
+      expect(rect.right, lessThanOrEqualTo(1280), reason: key);
+      expect(rect.bottom, lessThanOrEqualTo(720), reason: key);
+      expect(rect.left, greaterThanOrEqualTo(0), reason: key);
+    }
+    expect(tester.takeException(), isNull);
+    await _tapKey(tester, 'files-batch-share');
+    expect(shareCalls, hasLength(1));
+    expect(shareCalls.single, hasLength(3));
+    expect(tester.takeException(), isNull);
+    await _tapKey(tester, 'files-select-done');
+    expect(
+      find.byKey(const ValueKey<String>('files-selection-bar')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
   });
 }

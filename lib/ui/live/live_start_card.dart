@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
@@ -7,32 +5,28 @@ import '../../task/mapping_task_controller.dart';
 import '../../theme.dart';
 import 'live_widgets.dart';
 
-/// Idle left control card (Capture-style white card): status + 状态, mode
-/// segmented control (实时建图 / 保存录包), green 开始建图/开始录包, outlined
-/// 导入测试. No engine selector (the SLAM engine is internal — always the
-/// default), no explanatory prose.
+/// Idle left control card (Capture-style white card, v0.21 simplified):
+/// status + 状态 → mode segmented control (实时建图 / 保存录包) → green
+/// 开始建图/开始录包. No engine selector, no 导入测试 (replay is started from the
+/// 文件 tab → 录包卡片 → 回放测试), no replay-speed chips while idle, no prose.
 class LiveStartCard extends StatelessWidget {
   const LiveStartCard({
     super.key,
     required this.task,
     required this.onModeSelected,
     required this.onStart,
-    required this.onImportTest,
     required this.onStatusTap,
-    this.importing = false,
   });
 
   final MappingTaskController task;
   final ValueChanged<CaptureOutputMode> onModeSelected;
   final VoidCallback onStart;
-  final VoidCallback onImportTest;
   final VoidCallback onStatusTap;
-  final bool importing;
 
   @override
   Widget build(BuildContext context) {
     final live = task.mode == CaptureOutputMode.liveMapping;
-    final canStart = task.canStart && !task.bootstrapping && !importing;
+    final canStart = task.canStart && !task.bootstrapping;
 
     return Container(
       key: const ValueKey<String>('live-start-card'),
@@ -64,7 +58,7 @@ class LiveStartCard extends StatelessWidget {
           const SizedBox(height: 10),
           LiveModeSwitch(
             mode: task.mode,
-            enabled: !task.isActive && !importing,
+            enabled: !task.isActive,
             onSelected: onModeSelected,
           ),
           const SizedBox(height: 12),
@@ -76,26 +70,6 @@ class LiveStartCard extends StatelessWidget {
                 : Icons.fiber_manual_record_rounded,
             height: 44,
             onPressed: canStart ? onStart : null,
-          ),
-          const SizedBox(height: 8),
-          // Replay speed choice for the next 导入测试 replay (default 1×). Stored
-          // on the task; no bridge call until a replay is actually running.
-          ReplaySpeedRow(
-            keyPrefix: 'live-idle-speed-',
-            selected: task.replaySpeed,
-            enabled: !importing && !task.isActive,
-            onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
-          ),
-          const SizedBox(height: 8),
-          LiveActionButton(
-            key: const ValueKey<String>('live-import-test'),
-            label: importing ? '导入中…' : '导入测试',
-            icon: Icons.file_open_outlined,
-            outline: true,
-            height: 38,
-            onPressed: (importing || task.isActive || !task.bootstrapped)
-                ? null
-                : onImportTest,
           ),
         ],
       ),

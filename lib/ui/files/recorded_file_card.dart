@@ -16,8 +16,9 @@ enum RecordedFileAction {
 
 /// Capture 风格的白色文件卡片（文件 / 地图库共用）。
 ///
-/// 结构：点阵 / 录包图标 · 文件名 · 类别徽标 + `POINTS n`（点云）+ 大小 + 修改
-/// 时间 · 右侧 3 点菜单（分享 / 回放测试 / 重命名 / 删除）。整卡可点。
+/// 结构：点阵 / 录包图标（多选模式下换成圆形勾选框）· 文件名 · 类别徽标 +
+/// `POINTS n`（点云）+ 大小 + 修改时间 · 右侧 3 点菜单（分享 / 回放测试 /
+/// 重命名 / 删除；多选模式下隐藏）。整卡可点，可长按进入多选。
 /// 元信息行使用 [Wrap]，在 1.3× 字体下自动换行，不产生溢出。
 class RecordedFileCard extends StatelessWidget {
   const RecordedFileCard({
@@ -27,6 +28,9 @@ class RecordedFileCard extends StatelessWidget {
     required this.onAction,
     this.pointCount,
     this.showReplay = false,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onLongPress,
   });
 
   /// 文件模型。
@@ -38,8 +42,17 @@ class RecordedFileCard extends StatelessWidget {
   /// 是否在「更多」菜单里显示「回放测试」（仅录包 + 宿主提供回调时为 true）。
   final bool showReplay;
 
-  /// 点按整卡。
+  /// 多选模式：左侧显示圆形勾选框、隐藏 3 点菜单；点按由宿主切换选中。
+  final bool selectionMode;
+
+  /// 多选模式下当前文件是否已选中（高亮边框 + 浅蓝底 + 勾选）。
+  final bool selected;
+
+  /// 点按整卡（普通模式：打开查看器 / 录包弹层；多选模式：切换选中）。
   final VoidCallback onTap;
+
+  /// 长按整卡（文件管理页用于进入多选并选中该文件）。
+  final VoidCallback? onLongPress;
 
   /// 「更多」菜单选择后的回调。
   final ValueChanged<RecordedFileAction> onAction;
@@ -54,15 +67,36 @@ class RecordedFileCard extends StatelessWidget {
       file.formattedTime,
       if (pointCount != null) 'POINTS $pointCount',
     ];
+    final decoration = selected
+        ? BoxDecoration(
+            color: const Color(0xFFEAF3FB),
+            borderRadius: BorderRadius.circular(CaptureRadii.card),
+            border: Border.all(
+              color: CaptureColors.primary.withValues(alpha: 0.55),
+              width: 1.3,
+            ),
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x0D000000),
+                blurRadius: 10,
+                offset: Offset(0, 2),
+              ),
+            ],
+          )
+        : captureCardDecoration();
     return Semantics(
       button: true,
-      label: semanticParts.join('，'),
+      selected: selectionMode ? selected : null,
+      label: selectionMode
+          ? '${selected ? '已选中' : '未选中'}，${semanticParts.join('，')}'
+          : semanticParts.join('，'),
       child: Material(
         color: Colors.transparent,
         child: Ink(
-          decoration: captureCardDecoration(),
+          decoration: decoration,
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             borderRadius: BorderRadius.circular(CaptureRadii.card),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 2, 10),
@@ -73,7 +107,12 @@ class RecordedFileCard extends StatelessWidget {
                     width: 36,
                     height: 36,
                     child: Center(
-                      child: isMap
+                      child: selectionMode
+                          ? _SelectionCheck(
+                              key: ValueKey<String>('file-check-${file.name}'),
+                              selected: selected,
+                            )
+                          : isMap
                           ? const CaptureDotsIcon(size: 26)
                           : const Icon(
                               Icons.inventory_2_outlined,
@@ -137,64 +176,67 @@ class RecordedFileCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  PopupMenuButton<RecordedFileAction>(
-                    key: ValueKey<String>('file-more-${file.name}'),
-                    tooltip: '更多操作',
-                    padding: EdgeInsets.zero,
-                    icon: const Icon(
-                      Icons.more_vert_rounded,
-                      size: 22,
-                      color: CaptureColors.muted,
-                    ),
-                    color: CaptureColors.surface,
-                    surfaceTintColor: Colors.transparent,
-                    elevation: 6,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: CaptureColors.border),
-                    ),
-                    onSelected: onAction,
-                    itemBuilder: (context) =>
-                        <PopupMenuEntry<RecordedFileAction>>[
-                          _actionItem(
-                            key: ValueKey<String>(
-                              'file-action-share-${file.name}',
-                            ),
-                            action: RecordedFileAction.share,
-                            icon: Icons.ios_share_rounded,
-                            label: '分享',
-                            color: CaptureColors.textSoft,
-                          ),
-                          if (showReplay && file.isArchive)
+                  if (selectionMode)
+                    const SizedBox(width: 12)
+                  else
+                    PopupMenuButton<RecordedFileAction>(
+                      key: ValueKey<String>('file-more-${file.name}'),
+                      tooltip: '更多操作',
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(
+                        Icons.more_vert_rounded,
+                        size: 22,
+                        color: CaptureColors.muted,
+                      ),
+                      color: CaptureColors.surface,
+                      surfaceTintColor: Colors.transparent,
+                      elevation: 6,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: const BorderSide(color: CaptureColors.border),
+                      ),
+                      onSelected: onAction,
+                      itemBuilder: (context) =>
+                          <PopupMenuEntry<RecordedFileAction>>[
                             _actionItem(
                               key: ValueKey<String>(
-                                'file-action-replay-${file.name}',
+                                'file-action-share-${file.name}',
                               ),
-                              action: RecordedFileAction.replay,
-                              icon: Icons.play_circle_outline_rounded,
-                              label: '回放测试',
-                              color: CaptureColors.primary,
+                              action: RecordedFileAction.share,
+                              icon: Icons.ios_share_rounded,
+                              label: '分享',
+                              color: CaptureColors.textSoft,
                             ),
-                          _actionItem(
-                            key: ValueKey<String>(
-                              'file-action-rename-${file.name}',
+                            if (showReplay && file.isArchive)
+                              _actionItem(
+                                key: ValueKey<String>(
+                                  'file-action-replay-${file.name}',
+                                ),
+                                action: RecordedFileAction.replay,
+                                icon: Icons.play_circle_outline_rounded,
+                                label: '回放测试',
+                                color: CaptureColors.primary,
+                              ),
+                            _actionItem(
+                              key: ValueKey<String>(
+                                'file-action-rename-${file.name}',
+                              ),
+                              action: RecordedFileAction.rename,
+                              icon: Icons.drive_file_rename_outline_rounded,
+                              label: '重命名',
+                              color: CaptureColors.textSoft,
                             ),
-                            action: RecordedFileAction.rename,
-                            icon: Icons.drive_file_rename_outline_rounded,
-                            label: '重命名',
-                            color: CaptureColors.textSoft,
-                          ),
-                          _actionItem(
-                            key: ValueKey<String>(
-                              'file-action-delete-${file.name}',
+                            _actionItem(
+                              key: ValueKey<String>(
+                                'file-action-delete-${file.name}',
+                              ),
+                              action: RecordedFileAction.delete,
+                              icon: Icons.delete_outline_rounded,
+                              label: '删除',
+                              color: CaptureColors.danger,
                             ),
-                            action: RecordedFileAction.delete,
-                            icon: Icons.delete_outline_rounded,
-                            label: '删除',
-                            color: CaptureColors.danger,
-                          ),
-                        ],
-                  ),
+                          ],
+                    ),
                 ],
               ),
             ),
@@ -231,6 +273,36 @@ class RecordedFileCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 多选模式下的圆形勾选框（Capture 浅色风格）：选中 = 主色实心 + 白色对勾。
+class _SelectionCheck extends StatelessWidget {
+  const _SelectionCheck({super.key, required this.selected});
+
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return ExcludeSemantics(
+      child: Container(
+        width: 22,
+        height: 22,
+        decoration: BoxDecoration(
+          color: selected ? CaptureColors.primary : CaptureColors.surface,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: selected
+                ? CaptureColors.primary
+                : CaptureColors.borderStrong,
+            width: 1.6,
+          ),
+        ),
+        child: selected
+            ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
+            : null,
       ),
     );
   }

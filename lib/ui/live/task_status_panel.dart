@@ -221,9 +221,9 @@ class TaskStatusPanel extends StatelessWidget {
           title: '查看',
           children: <Widget>[
             LiveInfoRow(
-              label: '显示预算',
-              value: formatThousands(v.settings.displayBudget),
-              valueKey: const ValueKey<String>('live-status-budget'),
+              label: '点云密度',
+              value: v.settings.density.chipLabel,
+              valueKey: const ValueKey<String>('live-status-density'),
             ),
             LiveInfoRow(
               label: '显示点数',

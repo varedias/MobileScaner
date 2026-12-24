@@ -9,6 +9,7 @@ import 'package:pointtrail_flutter/engine/engine_models.dart';
 import 'package:pointtrail_flutter/task/mapping_task_controller.dart';
 import 'package:pointtrail_flutter/task/task_phase.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 
 import '../support/fake_capture_acquisition.dart';
 import '../support/fake_mapping_bridge.dart';
@@ -116,7 +117,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.20.0');
+      expect(task.version, '0.21.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -214,7 +215,8 @@ void main() {
       expect(task.lastSnapshotAt, isNotNull);
       expect(task.lastSnapshotPoints, viewer.displayPointCount);
       expect(task.lastSnapshotPoints, greaterThan(0));
-      expect(viewer.settings.displayBudget, 25000);
+      expect(viewer.settings.density, ViewerDensity.standard);
+      expect(viewer.settings.showTrajectory, isTrue);
 
       // Stop: acquisition stops first, then native stop saves the final PCD and
       // the same viewer is refreshed from the final file.

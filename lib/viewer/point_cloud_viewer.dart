@@ -36,12 +36,6 @@ const double kViewerInitialRotationZ = 0;
 /// the canvas; the user can still pinch out / 适配-zoom to inspect them.
 const double kViewerDefaultUserScale = 3.0;
 
-/// Live-preview display cap while a task is capturing. Lower than the post-hoc
-/// viewer budget (2.5万) so 10 Hz incremental repaints stay cheap on the
-/// emulator and leave CPU for packet ingest/SLAM; the saved PCD is still shown
-/// with the full [ViewerSettings.displayBudget] after stop.
-const int kLivePreviewDisplayBudget = 12000;
-
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
 const Duration kViewerInteractionRestoreDelay = Duration(milliseconds: 180);
@@ -117,7 +111,6 @@ class PointCloudViewerController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   PcdParseResult? _result;
-  String? _lastLoadedPath;
   String? _lastError;
   bool _isLoading = false;
   bool _disposed = false;
@@ -130,6 +123,16 @@ class PointCloudViewerController extends ChangeNotifier {
 
   /// Trajectory in viewer axes (x, z, -y); drawn as a warm-gold polyline.
   final List<vm.Vector3> _trajectory = <vm.Vector3>[];
+
+  /// ALL source points in PCD/world coordinates available for density sampling:
+  /// every parsed point of a loaded PCD, or the cumulative registered points of
+  /// the live preview stream. Old points are retained here for the whole task
+  /// (density changes re-sample from this list; live appends never evict it).
+  List<Point3D> _sourcePoints = <Point3D>[];
+
+  /// Voxel keys currently represented in [_displayPoints] (one point per
+  /// occupied voxel at the selected [ViewerSettings.density]).
+  final Set<int> _activeVoxelKeys = <int>{};
 
   List<Point3D> _displayPoints = <Point3D>[];
   List<Point3D> _distancePoints = <Point3D>[];
@@ -196,13 +199,21 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get isLivePreview => _livePreview;
 
   int get trajectoryPointCount => _trajectory.length;
+
+  /// Trajectory data exists (regardless of the show/hide setting).
   bool get hasTrajectory => _trajectory.length >= 2;
+
+  /// Trajectory is drawn on the canvas (data exists AND the user setting is on).
+  bool get trajectoryVisible =>
+      _settings.showTrajectory && _trajectory.length >= 2;
 
   /// Trajectory points in viewer axes (read-only view for tests / embedding).
   List<vm.Vector3> get trajectoryViewer =>
       List<vm.Vector3>.unmodifiable(_trajectory);
 
-  /// Points sampled into the display set (`<= displayBudget`).
+  /// Points sampled into the display set: one representative per occupied
+  /// voxel at the selected [ViewerSettings.density]. Not a fixed point budget —
+  /// it grows with the scanned area (old occupied voxels stay represented).
   int get displayPointCount => _displayPoints.length;
 
   /// Points in the current render list: the display set, the selection subset
@@ -261,8 +272,9 @@ class PointCloudViewerController extends ChangeNotifier {
   // Loading / clearing
   // ---------------------------------------------------------------------------
 
-  /// Parses [path] with Capture's [PcdFileParser] using the current
-  /// `displayBudget` and swaps it in as the displayed cloud.
+  /// Parses [path] with Capture's [PcdFileParser] (ALL source points) and
+  /// rebuilds the density-sampled display cloud from them. Density is spatial
+  /// (voxel grid), not a count cap, so the whole scan stays covered.
   ///
   /// * first load after construction / [clear] resets the camera to Capture's
   ///   defaults, resets the pivot and drops any selection;
@@ -281,11 +293,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify();
     PcdParseResult result;
     try {
-      result = await _parser.parse(
-        trimmed,
-        maxPoints: _settings.displayBudget,
-        pointWidth: _settings.pointWidth,
-      );
+      result = await _parser.parse(trimmed, pointWidth: _settings.pointWidth);
     } catch (e) {
       if (_disposed || seq != _loadSeq) return false;
       _lastError = 'PCD 加载失败: $e';
@@ -295,12 +303,12 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     if (_disposed || seq != _loadSeq) return false;
 
-    _lastLoadedPath = trimmed;
     _lastError = null;
     _result = result;
     _livePreview = false;
     _previewSourceCount = 0;
-    _rebuildDisplayPoints(result.points);
+    _sourcePoints = List<Point3D>.of(result.points, growable: true);
+    _rebuildDensityView();
     if (firstLoad) {
       _applyDefaultCamera();
       _pivotCenter = vm.Vector3.zero();
@@ -342,12 +350,13 @@ class PointCloudViewerController extends ChangeNotifier {
   void clear() {
     if (_disposed) return;
     _loadSeq++;
-    _lastLoadedPath = null;
     _result = null;
     _lastError = null;
     _isLoading = false;
     _livePreview = false;
     _previewSourceCount = 0;
+    _sourcePoints = <Point3D>[];
+    _activeVoxelKeys.clear();
     _trajectory.clear();
     _displayPoints = <Point3D>[];
     _distancePoints = <Point3D>[];
@@ -383,10 +392,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _loadSeq++;
     _livePreview = true;
     _result = null;
-    _lastLoadedPath = null;
     _lastError = null;
     _isLoading = false;
     _previewSourceCount = 0;
+    _sourcePoints = <Point3D>[];
+    _activeVoxelKeys.clear();
     _displayPoints = <Point3D>[];
     _activePoints = <Point3D>[];
     _minDistance = 0;
@@ -406,77 +416,57 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   /// Appends new native preview points (16 bytes each: float32 x,y,z,intensity
-  /// in PCD/world axes) to the live cloud. The display set is kept within
-  /// `displayBudget` by halving the older points when needed, so newest points
-  /// are always shown and the cloud grows smoothly without full snapshot
-  /// writes/parses. Camera, pivot and trajectory are preserved.
+  /// in PCD/world axes) to the cumulative live cloud.
+  ///
+  /// Every received point is retained in [_sourcePoints] (never evicted). The
+  /// visible set keeps **one point per occupied voxel** at the selected
+  /// [ViewerSettings.density]; a voxel that was already represented by an older
+  /// point is left untouched, and new points only add representatives for new
+  /// voxels. There is no point-count cap and no halving of previously built
+  /// geometry: the cloud grows with the scanned area, so completeness can be
+  /// judged from the full shape. Camera, pivot and trajectory are preserved.
   void appendLivePreviewPoints(Uint8List bytes, {required int totalPoints}) {
     if (_disposed) return;
     final n = bytes.length ~/ 16;
     if (n <= 0) return;
     if (!_livePreview) {
-      if (_displayPoints.isEmpty) {
+      if (_sourcePoints.isEmpty) {
         beginLivePreview();
       } else {
-        // A fallback PCD snapshot already populated the cloud: keep it and
-        // switch to incremental appends (do not reset camera/pivot here).
+        // A fallback PCD snapshot already populated the cloud: keep ALL its
+        // source points and switch to incremental appends (no camera reset).
         _livePreview = true;
         _loadSeq++;
         _result = null;
-        _lastLoadedPath = null;
         _isLoading = false;
+        _previewSourceCount = _sourcePoints.length;
+        _rebuildDensityView();
       }
     }
     final width = _settings.pointWidth;
+    final cell = _settings.density.voxelMeters;
     final data = ByteData.sublistView(bytes);
-    final incoming = List<Point3D>.generate(n, (i) {
+    final added = <Point3D>[];
+    for (var i = 0; i < n; i++) {
       final o = i * 16;
       final x = data.getFloat32(o, Endian.little);
       final y = data.getFloat32(o + 4, Endian.little);
       final z = data.getFloat32(o + 8, Endian.little);
-      return Point3D(
-        _toViewerAxes(vm.Vector3(x, y, z)),
-        color: Colors.white,
-        width: width,
-      );
-    }, growable: false);
-
-    final budget = math.min(_settings.displayBudget, kLivePreviewDisplayBudget);
-    var existing = _displayPoints;
-    var fresh = incoming;
-    // Keep the newest points in full; halve the older display set until the
-    // combined size fits the budget. If the incoming chunk itself is larger
-    // than the remaining room, stride-sample it to exactly fill the budget.
-    while (existing.length > 1 && existing.length + fresh.length > budget) {
-      final thinned = <Point3D>[];
-      for (var i = 0; i < existing.length; i += 2) {
-        thinned.add(existing[i]);
+      if (!x.isFinite || !y.isFinite || !z.isFinite) continue;
+      final source = vm.Vector3(x, y, z);
+      _sourcePoints.add(Point3D(source, width: width, color: null));
+      if (_activeVoxelKeys.add(_voxelKey(x, y, z, cell))) {
+        added.add(Point3D(_toViewerAxes(source), color: null, width: width));
       }
-      existing = thinned;
     }
-    var room = budget - existing.length;
-    if (room <= 0) {
-      existing = <Point3D>[];
-      room = budget;
+    _previewSourceCount = math.max(totalPoints, _sourcePoints.length);
+    if (added.isNotEmpty) {
+      _displayPoints = <Point3D>[..._displayPoints, ...added];
+      _rebuildColorLists();
+      _rebuildSceneBounds();
+      _refreshActive();
+      _safeNotify(scene: true);
     }
-    if (fresh.length > room) {
-      final source = fresh;
-      fresh = <Point3D>[
-        for (var i = 0; i < room; i++)
-          source[math.min(
-            source.length - 1,
-            (i * source.length / room).floor(),
-          )],
-      ];
-    }
-    _displayPoints = <Point3D>[...existing, ...fresh];
-    _previewSourceCount = totalPoints > 0
-        ? totalPoints
-        : _previewSourceCount + n;
-    _rebuildColorLists();
-    _rebuildSceneBounds();
-    _refreshActive();
-    _safeNotify(scene: true);
   }
 
   /// Replaces the displayed trajectory from native/SLAM world coordinates
@@ -537,44 +527,48 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
-  /// Changes the display budget; when a snapshot is loaded it is re-parsed with
-  /// the new `maxPoints` (camera / pivot / selection are preserved because this
-  /// is a live reload, not a first load). Failures keep the old data.
-  Future<bool> setDisplayBudget(int budget) async {
-    final next = snapViewerDisplayBudget(budget);
-    if (next == _settings.displayBudget) return true;
-    _settings = _settings.copyWith(displayBudget: next);
-    _safeNotify();
-    final path = _lastLoadedPath;
-    if (_result == null || path == null) return true;
-    return loadSnapshot(path);
+  /// Changes the point-cloud **density** (voxel spacing). The display set is
+  /// re-sampled from the complete retained source cloud — no PCD re-read, no
+  /// loss of scanned area (coarser density intentionally merges voxels; finer
+  /// density restores detail because all source points are kept). Camera,
+  /// pivot, active polygon selection and the trajectory are preserved.
+  void setDisplayDensity(ViewerDensity density) {
+    if (density == _settings.density) return;
+    _settings = _settings.copyWith(density: density);
+    _rebuildDensityView();
+    _rebuildSceneBounds();
+    if (_selectionPolygon != null) {
+      if (!_reapplySelectionWithPredictedScale(_selectionPolygon!)) {
+        _selectedIndices = null;
+        _selectionNeedsReapply = true;
+      }
+    }
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
+
+  /// Shows / hides the trajectory overlay. The trajectory data is retained, so
+  /// toggling it back on restores the same path immediately.
+  void setShowTrajectory(bool show) {
+    if (show == _settings.showTrajectory) return;
+    _settings = _settings.copyWith(showTrajectory: show);
+    _safeNotify(scene: true);
   }
 
   /// Capture defaults: point width 1.2, distance colouring, pure black
-  /// background, axes on, 5 万 display points, selection off. Reloads the
-  /// current snapshot when the budget changed; camera/pivot stay as they are.
+  /// background, axes on, trajectory visible, standard voxel density,
+  /// selection off. Rebuilds the display from the retained source cloud;
+  /// camera/pivot stay as they are.
   Future<void> restoreDefaults() async {
-    final previous = _settings;
     _settings = ViewerSettings.defaults;
     _clearSelectionState();
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
-    if (_displayPoints.isNotEmpty) {
-      _displayPoints = List<Point3D>.generate(_displayPoints.length, (i) {
-        final p = _displayPoints[i];
-        return Point3D(p.position, color: p.color, width: _settings.pointWidth);
-      }, growable: false);
-      _rebuildColorLists();
-    }
+    _rebuildDensityView();
+    _rebuildSceneBounds();
     _refreshActive();
     _safeNotify(scene: true);
-    if (previous.displayBudget != _settings.displayBudget) {
-      final path = _lastLoadedPath;
-      if (_result != null && path != null) {
-        await loadSnapshot(path);
-      }
-    }
     _emit('已恢复默认显示设置');
   }
 
@@ -751,16 +745,34 @@ class PointCloudViewerController extends ChangeNotifier {
     return sampled;
   }
 
-  void _rebuildDisplayPoints(List<Point3D> sourcePoints) {
+  /// Integer key of the voxel containing (x, y, z) at [cell] metres. 21 bits
+  /// per axis (≈ ±2 km at 0.001 m resolution) — plenty for Mid-360 scans.
+  static int _voxelKey(double x, double y, double z, double cell) {
+    const limit = 1 << 20;
+    final ix = math.max(-limit, math.min(limit - 1, (x / cell).floor()));
+    final iy = math.max(-limit, math.min(limit - 1, (y / cell).floor()));
+    final iz = math.max(-limit, math.min(limit - 1, (z / cell).floor()));
+    return ((ix + limit) << 42) | ((iy + limit) << 21) | (iz + limit);
+  }
+
+  /// Rebuilds [_displayPoints] from ALL retained [_sourcePoints] using the
+  /// current voxel density: iterate in registration order, keep the first
+  /// point of every occupied voxel. Coverage is spatial (point count grows
+  /// with area); old occupied voxels stay represented; no point-count cap.
+  void _rebuildDensityView() {
+    _activeVoxelKeys.clear();
+    final cell = _settings.density.voxelMeters;
     final width = _settings.pointWidth;
-    _displayPoints = List<Point3D>.generate(sourcePoints.length, (index) {
-      final source = sourcePoints[index];
-      return Point3D(
-        _toViewerAxes(source.position),
-        color: source.color,
-        width: width,
-      );
-    }, growable: false);
+    final display = <Point3D>[];
+    for (final source in _sourcePoints) {
+      final p = source.position;
+      if (_activeVoxelKeys.add(_voxelKey(p.x, p.y, p.z, cell))) {
+        display.add(
+          Point3D(_toViewerAxes(p), color: source.color, width: width),
+        );
+      }
+    }
+    _displayPoints = display;
     _rebuildColorLists();
   }
 
@@ -946,7 +958,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final renderPoints = _activePoints;
     final center = _pivotCenter;
     final figures = <Model3D>[Group3D(renderPoints)];
-    if (_trajectory.length >= 2) {
+    if (_settings.showTrajectory && _trajectory.length >= 2) {
       // Trajectory overlay (the original PointTrail algorithm showed a path).
       // Warm gold polyline + a brighter marker at the newest pose; drawn under
       // the axes/pivot so it does not hide orientation cues.

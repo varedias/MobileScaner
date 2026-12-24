@@ -2,10 +2,10 @@ import 'dart:io';
 
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pointtrail_flutter/core/formatters.dart';
 import 'package:pointtrail_flutter/theme.dart';
+import 'package:pointtrail_flutter/ui/files/capture_style.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/ui/viewer_settings_page.dart';
 import 'package:pointtrail_flutter/ui/widgets/overlay_panel.dart';
@@ -55,6 +55,34 @@ String _asciiPcd({int points = 4}) {
 File _writePcd(Directory dir, String name, {int points = 4}) {
   final file = File('${dir.path}${Platform.pathSeparator}$name');
   file.writeAsStringSync(_asciiPcd(points: points));
+  return file;
+}
+
+/// 写一条沿 x 轴、间距 [step] 米的密集点列（默认 40 点 / 0.02 m）：用于验证
+/// 「密度 = 体素间距」而非固定点数上限 —— 稀疏→超密时显示点数递增、源点不丢。
+File _writeLinePcd(
+  Directory dir,
+  String name, {
+  int count = 40,
+  double step = 0.02,
+}) {
+  final file = File('${dir.path}${Platform.pathSeparator}$name');
+  final buffer = StringBuffer()
+    ..writeln('# .PCD v0.7 - Point Cloud Data file format')
+    ..writeln('VERSION 0.7')
+    ..writeln('FIELDS x y z')
+    ..writeln('SIZE 4 4 4')
+    ..writeln('TYPE F F F')
+    ..writeln('COUNT 1 1 1')
+    ..writeln('WIDTH $count')
+    ..writeln('HEIGHT 1')
+    ..writeln('VIEWPOINT 0 0 0 1 0 0 0')
+    ..writeln('POINTS $count')
+    ..writeln('DATA ascii');
+  for (var i = 0; i < count; i++) {
+    buffer.writeln('${(i * step).toStringAsFixed(3)} 0 0');
+  }
+  file.writeAsStringSync(buffer.toString());
   return file;
 }
 
@@ -198,6 +226,16 @@ Future<void> _openOverlay(WidgetTester tester) async {
   expect(find.byKey(_overlayKey), findsOneWidget);
 }
 
+/// 点显示面板内的控件（按需在面板滚动区内滚动到可见再点）。
+Future<void> _tapPanelKey(WidgetTester tester, String key) async {
+  final finder = find.byKey(ValueKey<String>(key));
+  expect(finder, findsOneWidget, reason: 'missing panel key $key');
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pump(const Duration(milliseconds: 120));
+}
+
 /// 横屏右侧面板：左侧未被遮挡的画布点按坐标（800×360 布局）。
 const Offset _mapTap = Offset(120, 235);
 
@@ -257,7 +295,7 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // 顶栏：仅返回箭头 + 文件名；顶栏不再有 适配 / 显示 / 分享 图标。
+    // 顶栏：仅返回箭头 + 文件名；顶栏不再有 适配 / 显示 图标。
     expect(find.text('demo.pcd'), findsOneWidget);
     expect(
       tester
@@ -290,29 +328,35 @@ void main() {
       findsNothing,
     );
 
-    // 右下角常驻工具簇：适配 / 显示 / 分享 / 全屏 直接可见，无需先开菜单或面板。
+    // 右下角常驻工具簇：适配 / 显示 / 全屏 三枚直接可见，无需先开菜单或面板。
+    // v0.21：查看器已移除「分享」按钮（文件分享保留在「文件」页）。
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.textContaining('近 '), findsNothing);
     expect(find.textContaining('远 '), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-share')),
+      findsNothing,
+    );
+    expect(find.text('分享'), findsNothing);
     const toolKeys = <String>[
       'pcd-viewer-fit',
       'pcd-viewer-display',
-      'pcd-viewer-share',
       'pcd-viewer-fullscreen',
     ];
     for (final key in toolKeys) {
       final finder = find.byKey(ValueKey<String>(key));
       expect(finder, findsOneWidget, reason: key);
       final rect = tester.getRect(finder);
-      // 四个工具都在右下角（800×360 屏幕内、y 超过中线、x 在右半屏）。
+      // 三个工具都在右下角（800×360 屏幕内、y 超过中线、x 在右半屏）。
       expect(rect.right, lessThanOrEqualTo(800), reason: '$key right');
       expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key bottom');
       expect(rect.left, greaterThan(380), reason: '$key left');
       expect(rect.top, greaterThan(250), reason: '$key top');
     }
+    // 右下工具簇只有 3 个按钮（适配 / 显示 / 全屏），没有分享。
+    expect(find.byType(CapturePillButton), findsNWidgets(3));
     expect(find.text('适配'), findsOneWidget);
     expect(find.text('显示'), findsOneWidget);
-    expect(find.text('分享'), findsOneWidget);
     expect(find.text('全屏'), findsOneWidget);
     expect(find.text('退出全屏'), findsNothing);
     // 工具为白 / 蓝 Capture 胶囊：显示=蓝底，其余白底。
@@ -486,11 +530,10 @@ void main() {
     expect(find.byType(ViewerSettingsPanel), findsNothing);
     expect(find.byKey(_overviewKey), findsOneWidget);
     expect(find.byType(PcdViewerPage), findsOneWidget);
-    // 面板关闭后右下工具簇恢复可见（适配 / 显示 / 分享 / 全屏）。
+    // 面板关闭后右下工具簇恢复可见（适配 / 显示 / 全屏）。
     for (final key in const <String>[
       'pcd-viewer-fit',
       'pcd-viewer-display',
-      'pcd-viewer-share',
       'pcd-viewer-fullscreen',
     ]) {
       expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
@@ -993,7 +1036,6 @@ void main() {
     for (final key in const <String>[
       'pcd-viewer-fit',
       'pcd-viewer-display',
-      'pcd-viewer-share',
       'pcd-viewer-fullscreen',
     ]) {
       final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
@@ -1085,7 +1127,6 @@ void main() {
     for (final key in const <String>[
       'pcd-viewer-fit',
       'pcd-viewer-display',
-      'pcd-viewer-share',
       'pcd-viewer-fullscreen',
     ]) {
       expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
@@ -1124,13 +1165,12 @@ void main() {
       Colors.black,
     );
 
-    // 工具仍在右下角：适配 / 显示 / 分享 / 退出全屏。
+    // 工具仍在右下角：适配 / 显示 / 退出全屏。
     expect(find.text('退出全屏'), findsOneWidget);
     expect(find.text('全屏'), findsNothing);
     for (final key in const <String>[
       'pcd-viewer-fit',
       'pcd-viewer-display',
-      'pcd-viewer-share',
       'pcd-viewer-fullscreen',
     ]) {
       final finder = find.byKey(ValueKey<String>(key));
@@ -1269,7 +1309,6 @@ void main() {
     for (final key in const <String>[
       'pcd-viewer-fit',
       'pcd-viewer-display',
-      'pcd-viewer-share',
       'pcd-viewer-fullscreen',
     ]) {
       expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
@@ -1382,63 +1421,6 @@ void main() {
     expect(find.text('打开查看器'), findsOneWidget);
     expect(controller.hasData, isTrue, reason: '外部控制器不被 dispose');
   });
-
-  testWidgets(
-    '分享：右下「分享」调用 Share.shareXFiles（shareFiles 通道）并传文件路径 / 标题 / MIME；全屏下同样可用',
-    (tester) async {
-      final file = _writePcd(sandbox, 'share_me.pcd', points: 4);
-      _setSurface(tester);
-      final calls = <MethodCall>[];
-      final messenger = tester.binding.defaultBinaryMessenger;
-      const channel = MethodChannel('dev.fluttercommunity.plus/share');
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        calls.add(call);
-        return 'mock.share.target';
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
-      await tester.pumpWidget(
-        _wrap(PcdViewerPage(filePath: file.path, fileName: 'share_me.pcd')),
-      );
-      await tester.pump();
-      await _waitForOutcome(tester);
-
-      // 窗口模式：点右下「分享」。
-      expect(
-        find.byKey(const ValueKey<String>('pcd-viewer-share')),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const ValueKey<String>('pcd-viewer-share')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 80));
-      expect(calls, hasLength(1));
-      expect(calls.single.method, 'shareFiles');
-      var args = Map<String, dynamic>.from(calls.single.arguments as Map);
-      expect(args['paths'], <String>[file.path]);
-      expect(args['text'], 'share_me.pcd');
-      expect((args['mimeTypes'] as List).first, 'application/octet-stream');
-      expect(find.text('分享失败'), findsNothing);
-      expect(tester.takeException(), isNull);
-
-      // 进入全屏后「分享」仍在右下并可再次触发。
-      await tester.tap(
-        find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
-      expect(
-        find.byKey(const ValueKey<String>('pcd-viewer-share')),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const ValueKey<String>('pcd-viewer-share')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 80));
-      expect(calls, hasLength(2));
-      args = Map<String, dynamic>.from(calls.last.arguments as Map);
-      expect(args['paths'], <String>[file.path]);
-      expect(args['text'], 'share_me.pcd');
-      expect(tester.takeException(), isNull);
-    },
-  );
 
   testWidgets(
     '轨迹侧车：加载后 hasTrajectory / 轨迹 N 点 / 暖金折线 + 最新位姿标记；全屏、设置、适配后仍保留且不重载',
@@ -1556,7 +1538,6 @@ void main() {
       for (final key in const <String>[
         'pcd-viewer-fit',
         'pcd-viewer-display',
-        'pcd-viewer-share',
         'pcd-viewer-fullscreen',
       ]) {
         expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
@@ -1673,6 +1654,9 @@ void main() {
       expect(controller.trajectoryViewer, isEmpty);
       expect(controller.loads, 1);
       expect(controller.settings.colorMode, ViewerColorMode.distance);
+      expect(controller.settings.density, ViewerDensity.standard);
+      expect(controller.settings.showTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isFalse, reason: '无轨迹数据时不可见');
       final figures = _trajectoryFigures(controller);
       expect(figures.pathLines, 0);
       expect(figures.markers, 0);
@@ -1717,6 +1701,27 @@ void main() {
         find.byKey(const ValueKey<String>('viewer-color-flat')),
         findsOneWidget,
       );
+      // v0.21：密度 chips / 轨迹开关存在；旧点数档位（budget）控件已移除。
+      for (final density in const <String>[
+        'sparse',
+        'standard',
+        'dense',
+        'ultra',
+      ]) {
+        expect(
+          find.byKey(ValueKey<String>('viewer-density-$density')),
+          findsOneWidget,
+          reason: 'viewer-density-$density',
+        );
+      }
+      expect(
+        find.byKey(const ValueKey<String>('viewer-toggle-trajectory')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-budget-25000')),
+        findsNothing,
+      );
       await tester.tapAt(_mapTap);
       await _waitOverlayClosed(tester);
 
@@ -1734,7 +1739,6 @@ void main() {
       for (final key in const <String>[
         'pcd-viewer-fit',
         'pcd-viewer-display',
-        'pcd-viewer-share',
         'pcd-viewer-fullscreen',
       ]) {
         expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
@@ -1808,6 +1812,381 @@ void main() {
     expect(find.byKey(_legendKey), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    '点云密度（体素间距，非点数上限）：标准→稀疏→超密→密集→标准，显示点数随密度变化、源点全保留、不重新解析；相机 / 旋转中心 / 轨迹保留；无旧显示点数 / budget 控件',
+    (tester) async {
+      // 40 个间距 0.02 m 的密集点：体素越细 → 显示点数越多，但源点始终 40 个。
+      final file = _writeLinePcd(sandbox, 'density.pcd', count: 40, step: 0.02);
+      _writeTrajectorySidecar(sandbox, 'density.pcd');
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'density.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      final trajLoaded = await _waitFor(tester, () => controller.hasTrajectory);
+      expect(trajLoaded, isTrue);
+      expect(controller.loads, 1);
+
+      // 默认：标准密度（0.25m）；全量源点 40；显示点 = 体素抽样数（>0 且 < 40）。
+      expect(controller.settings.density, ViewerDensity.standard);
+      expect(ViewerDensity.values, <ViewerDensity>[
+        ViewerDensity.sparse,
+        ViewerDensity.standard,
+        ViewerDensity.dense,
+        ViewerDensity.ultra,
+      ]);
+      expect(ViewerDensity.sparse.voxelMeters, 0.40);
+      expect(ViewerDensity.standard.voxelMeters, 0.25);
+      expect(ViewerDensity.dense.voxelMeters, 0.15);
+      expect(ViewerDensity.ultra.voxelMeters, 0.08);
+      expect(controller.sourcePointCount, 40);
+      final dStandard = controller.displayPointCount;
+      expect(dStandard, greaterThanOrEqualTo(2));
+      expect(dStandard, lessThan(40), reason: '标准密度应把密集点按 0.25m 体素合并');
+      expect(controller.hasData, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
+
+      // 改相机 + 选非原点旋转中心：密度切换后必须原样保留。
+      controller.camera.update(
+        rotationX: 30,
+        rotationY: 120,
+        translation: const Offset(6, -4),
+        userScale: 5.0,
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      final center = Offset(
+        controller.viewerSize.width / 2,
+        controller.viewerSize.height / 2,
+      );
+      Offset? nearest;
+      var best = double.infinity;
+      for (final p in controller.renderedPoints) {
+        if (p.position.length < 0.05) continue;
+        final screen = controller.projectToScreen(p.position);
+        if (screen == null) continue;
+        final d = (screen - center).distanceSquared;
+        if (d < best) {
+          best = d;
+          nearest = screen;
+        }
+      }
+      expect(nearest, isNotNull);
+      controller.pickPivotAt(nearest!);
+      await tester.pump();
+      expect(controller.pivotViewer.length, greaterThan(0));
+      final pivotBefore = controller.pivotSource.clone();
+
+      // 展开概览：原始 40、显示 = 体素抽样数；着色距离着色；轨迹 4 点仍在。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 40 · 显示: $dStandard',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
+            )
+            .data,
+        formatThousands(controller.renderedPointCount),
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 打开显示面板：4 个密度 chip 存在；旧的 budget chip 全部不存在。
+      await _openOverlay(tester);
+      for (final density in const <String>[
+        'sparse',
+        'standard',
+        'dense',
+        'ultra',
+      ]) {
+        expect(
+          find.byKey(ValueKey<String>('viewer-density-$density')),
+          findsOneWidget,
+          reason: 'viewer-density-$density',
+        );
+      }
+      for (final oldBudget in const <String>[
+        'viewer-budget-25000',
+        'viewer-budget-50000',
+        'viewer-budget-100000',
+        'viewer-budget-200000',
+      ]) {
+        expect(
+          find.byKey(ValueKey<String>(oldBudget)),
+          findsNothing,
+          reason: '旧点数档位控件 $oldBudget 应已移除',
+        );
+      }
+      expect(find.text('点云密度'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-toggle-trajectory')),
+        findsOneWidget,
+      );
+
+      void expectCameraAndPivotKept() {
+        expect(controller.rotationX, 30);
+        expect(controller.rotationY, 120);
+        expect(controller.translation, const Offset(6, -4));
+        expect(controller.userScale, 5.0);
+        expect(controller.pivotSource.x, closeTo(pivotBefore.x, 1e-9));
+        expect(controller.pivotSource.y, closeTo(pivotBefore.y, 1e-9));
+        expect(controller.pivotSource.z, closeTo(pivotBefore.z, 1e-9));
+      }
+
+      // 稀疏（0.40m）：比标准更少；源点仍 40；不重新加载；轨迹 / 相机 / pivot 保留。
+      await _tapPanelKey(tester, 'viewer-density-sparse');
+      expect(controller.settings.density, ViewerDensity.sparse);
+      final dSparse = controller.displayPointCount;
+      expect(dSparse, greaterThanOrEqualTo(1));
+      expect(dSparse, lessThan(dStandard));
+      expect(controller.sourcePointCount, 40, reason: '粗密度只合并显示体素，不丢源点');
+      expect(controller.loads, 1, reason: '密度切换不应重新解析 PCD');
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      expectCameraAndPivotKept();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 40 · 显示: $dSparse',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
+            )
+            .data,
+        formatThousands(controller.renderedPointCount),
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 超密（0.08m）：最多，但不超过源点 40；依然不解析、保留状态。
+      await _tapPanelKey(tester, 'viewer-density-ultra');
+      expect(controller.settings.density, ViewerDensity.ultra);
+      final dUltra = controller.displayPointCount;
+      expect(dUltra, greaterThan(dStandard));
+      expect(dUltra, lessThanOrEqualTo(40));
+      expect(controller.sourcePointCount, 40);
+      expect(controller.loads, 1);
+      expect(controller.hasTrajectory, isTrue);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      expectCameraAndPivotKept();
+
+      // 密集（0.15m）：介于标准与超密之间。
+      await _tapPanelKey(tester, 'viewer-density-dense');
+      expect(controller.settings.density, ViewerDensity.dense);
+      final dDense = controller.displayPointCount;
+      expect(dDense, greaterThan(dStandard));
+      expect(dDense, lessThan(dUltra));
+      expect(controller.sourcePointCount, 40);
+      expect(controller.loads, 1);
+      expect(controller.trajectoryVisible, isTrue);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      expectCameraAndPivotKept();
+
+      // 回标准：显示点数恢复为 dStandard（同一份全量源点重新体素抽样）。
+      await _tapPanelKey(tester, 'viewer-density-standard');
+      expect(controller.settings.density, ViewerDensity.standard);
+      expect(controller.displayPointCount, dStandard);
+      expect(controller.sourcePointCount, 40);
+      expect(controller.loads, 1);
+      expect(controller.hasTrajectory, isTrue);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      expectCameraAndPivotKept();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 40 · 显示: $dStandard',
+      );
+
+      // 关闭面板：概览事实（渲染 = 当前渲染点数）、着色、轨迹仍正确；无图例。
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
+            )
+            .data,
+        formatThousands(controller.renderedPointCount),
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+            )
+            .data,
+        '距离着色',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+      expect(find.byKey(_legendKey), findsNothing);
+      expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '轨迹开关：默认显示暖金路径；显示面板关闭轨迹 → trajectoryVisible=false、无暖金线 / 标记但数据与「轨迹 N 点」仍在；再开恢复；不重载',
+    (tester) async {
+      final file = _writePcd(sandbox, 'trail_toggle.pcd', points: 6);
+      _writeTrajectorySidecar(sandbox, 'trail_toggle.pcd');
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'trail_toggle.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      final loadedTrajectory = await _waitFor(
+        tester,
+        () => controller.hasTrajectory,
+      );
+      expect(loadedTrajectory, isTrue);
+      expect(controller.loads, 1);
+
+      // 默认：showTrajectory = true，路径可见（3 段暖金线 + 1 个最新位姿标记）。
+      expect(controller.settings.showTrajectory, isTrue);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      var figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 3);
+      expect(figures.markers, 1);
+      expect(figures.axisLines, 3);
+
+      // 展开概览：轨迹事实 = 4 点。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 显示面板 → 关闭「轨迹」开关：路径不画，但数据与概览事实仍在。
+      await _openOverlay(tester);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-toggle-trajectory')),
+        findsOneWidget,
+      );
+      await _tapPanelKey(tester, 'viewer-toggle-trajectory');
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.settings.showTrajectory, isFalse);
+      expect(controller.trajectoryVisible, isFalse);
+      expect(controller.hasTrajectory, isTrue, reason: '隐藏轨迹不丢数据');
+      expect(controller.trajectoryPointCount, 4);
+      figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 0, reason: '关闭后不绘制暖金折线');
+      expect(figures.markers, 0, reason: '关闭后不绘制最新位姿标记');
+      expect(figures.axisLines, 3, reason: '坐标轴仍正常');
+      // 概览事实（数据）不随可见性消失。
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 关闭面板：仍为隐藏态；无图例 / 无暖金线；不重新加载。
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+      expect(controller.settings.showTrajectory, isFalse);
+      expect(controller.trajectoryVisible, isFalse);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      expect(_trajectoryFigures(controller).pathLines, 0);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+      expect(find.byKey(_legendKey), findsNothing);
+      expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+      expect(controller.loads, 1);
+
+      // 重新打开开关 → 同一份轨迹立即恢复显示（无需重新加载）。
+      await _openOverlay(tester);
+      await _tapPanelKey(tester, 'viewer-toggle-trajectory');
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.settings.showTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 3);
+      expect(figures.markers, 1);
+      expect(figures.axisLines, 3);
+      expect(controller.loads, 1);
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+      expect(find.byKey(_legendKey), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 /// 记录 `loadSnapshot` 调用次数：进入 / 退出全屏、开关面板、改设置都不应重新加载。

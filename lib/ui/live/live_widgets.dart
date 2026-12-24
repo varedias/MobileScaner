@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../../task/mapping_task_controller.dart';
 import '../../theme.dart';
@@ -195,7 +195,7 @@ class LiveActionButton extends StatelessWidget {
   /// Amber "stop and save" / "retry" style instead of the green primary style.
   final bool warning;
 
-  /// Outlined blue secondary style (导入测试 / 查看地图 / 查看文件).
+  /// Outlined blue secondary style (查看地图 / 查看文件 / 切换模式).
   final bool outline;
   final double height;
   final bool expand;
@@ -415,12 +415,15 @@ String _replaySpeedKey(double speed) {
   return s;
 }
 
-/// Compact `回放速度` row: label + 5 small chips (0.5× / 0.75× / 1× / 1.5× / 2×).
-/// Selected chip = light-blue fill + bold blue text. No prose / no toast.
+/// Compact `回放速度` row: label + 5 small chips (0.5× / 0.75× / 1× / 1.5× /
+/// 2×). Selected chip = light-blue fill + bold blue text. No prose / no toast.
 ///
-/// Keys: `<keyPrefix><value>`, e.g. `live-idle-speed-0.75`,
-/// `live-control-speed-0.5`, `live-hud-speed-1.5`, `live-dock-speed-1.0`;
-/// the row itself is `<keyPrefix>row`.
+/// Only shown while an active replay is capturing: in the fullscreen `控制`
+/// panel (`live-control-speed-*`) and the windowed HUD (`live-hud-speed-*`).
+/// Never in idle / terminal states.
+///
+/// Keys: `<keyPrefix><value>`, e.g. `live-control-speed-0.5`,
+/// `live-hud-speed-1.5`; the row itself is `<keyPrefix>row`.
 class ReplaySpeedRow extends StatelessWidget {
   const ReplaySpeedRow({
     super.key,

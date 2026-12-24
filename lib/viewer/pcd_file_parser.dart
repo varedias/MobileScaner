@@ -1,6 +1,7 @@
 // Ported from Capture: Capture_github/WithoutRealtime/Mid360_Pcap_Capture/lib/services/pcd_file_parser.dart
 // (point cloud PCD parser for the embedded Capture PCD viewer — ASCII/binary x y z [+rgb/rgba],
-// POINTS/WIDTH, maxPoints stride sampling). Keep in sync with the upstream Capture parser.
+// POINTS/WIDTH). v0.21: parses ALL source points; density sampling is spatial (voxel grid) in
+// PointCloudViewerController, never a point-count stride here, so coverage is never truncated.
 //
 
 import 'dart:io';
@@ -27,9 +28,11 @@ class PcdParseResult {
 }
 
 class PcdFileParser {
+  /// Parses the whole file (no count-based sampling). The viewer applies the
+  /// user-selected voxel [ViewerDensity] afterwards, keeping every occupied
+  /// area represented even when the scan covers a large space.
   Future<PcdParseResult> parse(
     String filePath, {
-    int maxPoints = 200000,
     double pointWidth = 1.2,
   }) async {
     final file = File(filePath);
@@ -45,20 +48,10 @@ class PcdFileParser {
     final header = _parseHeader(bytes);
     final dataType = header.dataType.toLowerCase();
     if (dataType == 'ascii') {
-      return _parseAscii(
-        bytes,
-        header,
-        maxPoints: maxPoints,
-        pointWidth: pointWidth,
-      );
+      return _parseAscii(bytes, header, pointWidth: pointWidth);
     }
     if (dataType == 'binary') {
-      return _parseBinary(
-        bytes,
-        header,
-        maxPoints: maxPoints,
-        pointWidth: pointWidth,
-      );
+      return _parseBinary(bytes, header, pointWidth: pointWidth);
     }
     throw Exception('暂不支持 DATA ${header.dataType}（当前支持 ascii 和 binary）');
   }
@@ -66,7 +59,6 @@ class PcdFileParser {
   PcdParseResult _parseAscii(
     Uint8List bytes,
     _PcdHeader header, {
-    required int maxPoints,
     required double pointWidth,
   }) {
     final tail = bytes.sublist(header.dataOffset);
@@ -86,11 +78,10 @@ class PcdFileParser {
       );
     }
 
-    final stride = math.max(1, (sourceCount / maxPoints).ceil());
     final points = <Point3D>[];
     var hasColor = false;
 
-    for (var i = 0; i < sourceCount; i += stride) {
+    for (var i = 0; i < sourceCount; i++) {
       final values = rawDataLines[i]
           .trim()
           .split(RegExp(r'\s+'))
@@ -133,7 +124,6 @@ class PcdFileParser {
   PcdParseResult _parseBinary(
     Uint8List bytes,
     _PcdHeader header, {
-    required int maxPoints,
     required double pointWidth,
   }) {
     final stride = header.pointStride;
@@ -164,7 +154,6 @@ class PcdFileParser {
       );
     }
 
-    final sampleStride = math.max(1, (sourceCount / maxPoints).ceil());
     final bd = ByteData.sublistView(bytes);
     final points = <Point3D>[];
     var hasColor = false;
@@ -173,7 +162,7 @@ class PcdFileParser {
     final yOffset = header.fieldOffset(header.yIdx);
     final zOffset = header.fieldOffset(header.zIdx);
 
-    for (var i = 0; i < sourceCount; i += sampleStride) {
+    for (var i = 0; i < sourceCount; i++) {
       final base = header.dataOffset + i * stride;
 
       final x = _readNumberAsDouble(

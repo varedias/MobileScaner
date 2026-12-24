@@ -1,29 +1,25 @@
-import 'dart:math' as math;
-
 import 'package:ditredi/ditredi.dart';
 import 'package:pointtrail_flutter/viewer/pcd_file_parser.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 /// One recorded [FakePcdParser.parse] call.
 class FakePcdParseCall {
-  const FakePcdParseCall(this.path, this.maxPoints, this.pointWidth);
+  const FakePcdParseCall(this.path, this.pointWidth);
 
   final String path;
-  final int maxPoints;
   final double pointWidth;
 
   @override
-  String toString() =>
-      'parse($path, maxPoints: $maxPoints, width: $pointWidth)';
+  String toString() => 'parse($path, width: $pointWidth)';
 }
 
 /// In-memory replacement for the real Capture [PcdFileParser].
 ///
 /// Widget tests must not touch real files or real async I/O (widget tests run
 /// in fake async), so the snapshot feeder's `viewer.loadSnapshot(path)` is
-/// served from memory. The sampling rule mirrors the real parser's stride
-/// (`ceil(sourceCount / maxPoints)`) so budget / count behaviour is faithful;
-/// the real ASCII/binary parsing is covered by `pcd_file_parser_test.dart`.
+/// served from memory. Like the real parser (v0.21) it returns **all** source
+/// points; the viewer's voxel-density sampling decides what is displayed.
+/// The real ASCII/binary parsing is covered by `pcd_file_parser_test.dart`.
 class FakePcdParser extends PcdFileParser {
   FakePcdParser({List<Point3D>? points, int? sourceCount})
     : points = points ?? defaultCloud(),
@@ -53,10 +49,9 @@ class FakePcdParser extends PcdFileParser {
   @override
   Future<PcdParseResult> parse(
     String filePath, {
-    int maxPoints = 200000,
     double pointWidth = 1.2,
   }) async {
-    calls.add(FakePcdParseCall(filePath, maxPoints, pointWidth));
+    calls.add(FakePcdParseCall(filePath, pointWidth));
     final hook = beforeReturn;
     if (hook != null) await hook();
     if (failNext || failCount > 0) {
@@ -65,18 +60,14 @@ class FakePcdParser extends PcdFileParser {
       throw Exception('PCD 文件不存在: $filePath');
     }
     final all = points;
-    final stride = all.isEmpty
-        ? 1
-        : math.max(1, (all.length / maxPoints).ceil());
-    final sampled = <Point3D>[];
-    for (var i = 0; i < all.length; i += stride) {
-      final p = all[i];
-      sampled.add(
+    final parsed = <Point3D>[];
+    for (final p in all) {
+      parsed.add(
         Point3D(vm.Vector3.copy(p.position), color: p.color, width: pointWidth),
       );
     }
     return PcdParseResult(
-      points: sampled,
+      points: parsed,
       sourcePointCount: sourceCountOverride ?? all.length,
       hasColor: false,
       dataType: 'ascii',

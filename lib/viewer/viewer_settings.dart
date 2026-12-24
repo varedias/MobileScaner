@@ -21,24 +21,10 @@ const double kViewerMaxPointWidth = 5.0;
 /// Point-size slider step.
 const double kViewerPointWidthStep = 0.1;
 
-/// Default / selectable `maxPoints` budgets for the PCD parser (display only).
-///
-/// Tuned for live display on the emulator: 25,000 points by default keeps the
-/// per-frame vertex count (6 vertices / point) and the SwiftShader fill cost
-/// manageable while a replay is running; the larger options remain available
-/// in 显示设置 → 显示点数.
-const int kViewerDefaultDisplayBudget = 25000;
-const List<int> kViewerDisplayBudgetOptions = <int>[
-  25000,
-  50000,
-  100000,
-  200000,
-];
-
 /// While a one/two-finger camera gesture is active the cloud is drawn at most
-/// this many points (Capture `_interactionPointLimit`; lowered to 25,000 so
-/// gestures stay responsive when a larger display budget is selected),
-/// restoring the full display set ~180 ms after the gesture ends.
+/// this many points (Capture `_interactionPointLimit`; a temporary gesture LOD
+/// only — the full density-sampled display set is restored ~180 ms after the
+/// gesture ends; the stored/source cloud is never modified).
 const int kViewerInteractionPointLimit = 25000;
 
 /// Double-tap pivot picking samples at most this many display points within a
@@ -85,6 +71,33 @@ const List<int> kViewerHeightStops = kHeightLegendColors;
 // Enums
 // ---------------------------------------------------------------------------
 
+/// User-selectable **point-cloud density**, expressed as the voxel spacing used
+/// to choose one representative point per occupied voxel. Smaller spacing =
+/// denser cloud. Density is spatial, not a point-count cap: the point count
+/// grows with the scanned area at the chosen spacing, so a large map stays
+/// fully covered instead of being progressively thinned; old occupied voxels
+/// never get evicted to make room for new points.
+enum ViewerDensity {
+  sparse('稀疏', 0.40),
+  standard('标准', 0.25),
+  dense('密集', 0.15),
+  ultra('超密', 0.08);
+
+  const ViewerDensity(this.label, this.voxelMeters);
+
+  final String label;
+
+  /// Edge length (metres) of one voxel in PCD/world coordinates.
+  final double voxelMeters;
+
+  /// Chip label, e.g. `标准 0.25m`.
+  String get chipLabel => '$label ${voxelMeters.toStringAsFixed(2)}m';
+}
+
+/// Default density: `标准 0.25 m` (~one point per 25 cm voxel). Chosen to keep
+/// the live 10 Hz preview smooth on the emulator while covering the whole map.
+const ViewerDensity kViewerDefaultDensity = ViewerDensity.standard;
+
 /// How display points are coloured. Default is Capture's distance colouring.
 enum ViewerColorMode {
   distance('距离着色'),
@@ -120,38 +133,44 @@ class ViewerSettings {
     this.colorMode = ViewerColorMode.distance,
     this.background = ViewerBackground.black,
     this.showAxes = true,
-    this.displayBudget = kViewerDefaultDisplayBudget,
+    this.showTrajectory = true,
+    this.density = kViewerDefaultDensity,
   }) : assert(
          pointWidth >= kViewerMinPointWidth &&
              pointWidth <= kViewerMaxPointWidth,
-       ),
-       assert(displayBudget > 0);
+       );
 
   /// Defaults = Capture viewer: point width 1.2, distance colouring, black
-  /// background, axes on, 2.5 万 display points (tuned for live display).
+  /// background, axes on, trajectory overlay on, standard voxel density.
   static const ViewerSettings defaults = ViewerSettings();
 
   final double pointWidth;
   final ViewerColorMode colorMode;
   final ViewerBackground background;
   final bool showAxes;
-  final int displayBudget;
+
+  /// Whether the trajectory overlay (warm-gold path + newest-pose marker) is
+  /// drawn when trajectory data is present. Data survives toggling off/on.
+  final bool showTrajectory;
+
+  /// Spatial density used to sample the cumulative source cloud for display.
+  final ViewerDensity density;
 
   ViewerSettings copyWith({
     double? pointWidth,
     ViewerColorMode? colorMode,
     ViewerBackground? background,
     bool? showAxes,
-    int? displayBudget,
+    bool? showTrajectory,
+    ViewerDensity? density,
   }) {
     return ViewerSettings(
       pointWidth: snapViewerPointWidth(pointWidth ?? this.pointWidth),
       colorMode: colorMode ?? this.colorMode,
       background: background ?? this.background,
       showAxes: showAxes ?? this.showAxes,
-      displayBudget: snapViewerDisplayBudget(
-        displayBudget ?? this.displayBudget,
-      ),
+      showTrajectory: showTrajectory ?? this.showTrajectory,
+      density: density ?? this.density,
     );
   }
 
@@ -162,17 +181,25 @@ class ViewerSettings {
         other.colorMode == colorMode &&
         other.background == background &&
         other.showAxes == showAxes &&
-        other.displayBudget == displayBudget;
+        other.showTrajectory == showTrajectory &&
+        other.density == density;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(pointWidth, colorMode, background, showAxes, displayBudget);
+  int get hashCode => Object.hash(
+    pointWidth,
+    colorMode,
+    background,
+    showAxes,
+    showTrajectory,
+    density,
+  );
 
   @override
   String toString() =>
       'ViewerSettings(width: $pointWidth, color: ${colorMode.name}, '
-      'bg: ${background.name}, axes: $showAxes, budget: $displayBudget)';
+      'bg: ${background.name}, axes: $showAxes, trajectory: $showTrajectory, '
+      'density: ${density.name})';
 }
 
 /// Snaps a point width to the 0.1 slider grid and clamps to 1.0–5.0.
@@ -182,27 +209,6 @@ double snapViewerPointWidth(double value) {
   final tenths = (value / kViewerPointWidthStep).round();
   final stepped = tenths / 10;
   return stepped.clamp(kViewerMinPointWidth, kViewerMaxPointWidth).toDouble();
-}
-
-/// Snaps a display budget to the nearest supported option.
-int snapViewerDisplayBudget(int value) {
-  var best = kViewerDisplayBudgetOptions.first;
-  var bestDelta = (value - best).abs();
-  for (final option in kViewerDisplayBudgetOptions) {
-    final delta = (value - option).abs();
-    if (delta < bestDelta) {
-      best = option;
-      bestDelta = delta;
-    }
-  }
-  return best;
-}
-
-/// Chinese label for a display budget, e.g. 50000 → `5万`, 25000 → `2.5万`.
-String viewerBudgetLabel(int budget) {
-  final wan = budget / 10000;
-  if (wan == wan.roundToDouble()) return '${wan.round()}万';
-  return '${wan.toStringAsFixed(1)}万';
 }
 
 // ---------------------------------------------------------------------------

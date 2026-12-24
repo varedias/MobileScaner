@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
@@ -30,8 +29,9 @@ import '../widgets/overlay_panel.dart';
 ///    LegendCard**，画布中心保持干净；默认按**距离着色**（彩虹）显示，
 ///    显示设置中可选 `距离着色`（默认）/ `高度着色` / `单色`；
 ///  * 右下角常驻浮动工具簇（窗口 / 全屏两种模式同一位置）：
-///    `适配`（白，resetView）、`显示`（蓝，打开右侧显示面板）、`分享`（白，
-///    `share_plus`）、`全屏` / `退出全屏`（白）；无需先开菜单即可直接操作；
+///    `适配`（白，resetView）、`显示`（蓝，打开右侧显示面板）、`全屏` /
+///    `退出全屏`（白）—— v0.21 已移除分享按钮（文件分享保留在「文件」页）；
+///    无需先开菜单即可直接操作；
 ///  * `显示` 打开非模态 [OverlayPanel] + [ViewerSettingsPanel]（点大小 /
 ///    着色 / 背景 / 坐标轴 / 显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 /
 ///    数据概览）；全屏下同样可用，关闭后回到全屏画布与工具；点未被遮挡的
@@ -226,16 +226,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _toggleOverview() =>
       setState(() => _overviewExpanded = !_overviewExpanded);
 
-  Future<void> _share() async {
-    try {
-      await Share.shareXFiles(<XFile>[
-        XFile(widget.filePath, mimeType: 'application/octet-stream'),
-      ], text: _title);
-    } catch (_) {
-      if (mounted) showCaptureSnack(context, '分享失败');
-    }
-  }
-
   /// 旋转中心（PCD 源坐标）短文本：`(x, y, z)`。
   String _pivotLabel(PointCloudViewerController c) {
     final pivot = c.pivotSource;
@@ -380,9 +370,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     );
   }
 
-  /// 右下角常驻浮动工具簇（窗口 / 全屏同一位置）：`适配`、`显示`、`分享`、
-  /// `全屏` / `退出全屏`。直接可见、无需先开菜单；用 [Wrap] 在极窄 / 大字体
-  /// 下自动换行并保持右对齐，避免横向溢出。
+  /// 右下角常驻浮动工具簇（窗口 / 全屏同一位置）：`适配`、`显示`、
+  /// `全屏` / `退出全屏`（3 个；v0.21 移除分享）。直接可见、无需先开菜单；
+  /// 用 [Wrap] 在极窄 / 大字体下自动换行并保持右对齐，避免横向溢出。
   Widget _buildTools(PointCloudViewerController c, EdgeInsets insets) {
     final maxWidth = math.min(520.0, MediaQuery.sizeOf(context).width - 24);
     return Positioned(
@@ -412,15 +402,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               height: 40,
               radius: 14,
               onPressed: _toggleOverlay,
-            ),
-            CapturePillButton(
-              key: const ValueKey<String>('pcd-viewer-share'),
-              label: '分享',
-              icon: Icons.ios_share_rounded,
-              tone: CaptureButtonTone.surface,
-              height: 40,
-              radius: 14,
-              onPressed: () => unawaited(_share()),
             ),
             CapturePillButton(
               key: const ValueKey<String>('pcd-viewer-fullscreen'),
@@ -482,7 +463,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
 /// 窗口模式的白色顶栏：仅返回箭头 + 文件名。
 ///
-/// 适配 / 显示 / 分享 / 全屏全部收进右下角常驻工具簇（不再放顶栏图标）。
+/// 适配 / 显示 / 全屏全部收进右下角常驻工具簇（不再放顶栏图标）。
 /// 全屏模式下整个顶栏隐藏（黑色画布铺满整屏）。
 class _ViewerHeader extends StatelessWidget {
   const _ViewerHeader({required this.title, required this.onBack});

@@ -53,13 +53,17 @@ class LiveActiveControlPanel extends StatelessWidget {
         children: <Widget>[
           if (task.isReplay) ...<Widget>[
             LiveReplayBlock(task: task),
-            const SizedBox(height: 6),
-            // On-the-fly playback speed (active replay only; hidden for live/archive).
-            ReplaySpeedRow(
-              keyPrefix: 'live-control-speed-',
-              selected: task.replaySpeed,
-              onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
-            ),
+            // On-the-fly playback speed — ONLY while the replay is actively
+            // capturing (hidden while starting / stopping / terminal, and for
+            // live/archive tasks).
+            if (task.phase == TaskPhase.capturing) ...<Widget>[
+              const SizedBox(height: 6),
+              ReplaySpeedRow(
+                keyPrefix: 'live-control-speed-',
+                selected: task.replaySpeed,
+                onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
+              ),
+            ],
             const SizedBox(height: 8),
           ],
           LiveMetricsStrip(task: task, keyPrefix: 'control-'),
@@ -89,8 +93,9 @@ class LiveActiveControlPanel extends StatelessWidget {
 
 /// Fullscreen floating control panel — terminal state after the result overlay
 /// was dismissed (or when it could not be shown): compact outcome + metrics,
-/// then the full action set (再次建图/再次录包/重试, 查看地图/查看文件, 导入测试,
-/// 切换模式, 状态, 显示, 适配, 退出全屏). No prose.
+/// then the action set (再次建图/再次录包/重试, 查看地图/查看文件, 切换模式, 状态,
+/// 显示, 适配, 退出全屏). No 导入测试 (replay starts from 文件 → 回放测试) and no
+/// 回放速度 row (speed is only adjustable while playback is active). No prose.
 class LiveTerminalControlPanel extends StatelessWidget {
   const LiveTerminalControlPanel({
     super.key,
@@ -98,24 +103,20 @@ class LiveTerminalControlPanel extends StatelessWidget {
     required this.onAgain,
     required this.onOpen,
     required this.onChangeMode,
-    required this.onImportTest,
     required this.onStatus,
     required this.onDisplay,
     required this.onFit,
     required this.onExitFullscreen,
-    this.importing = false,
   });
 
   final MappingTaskController task;
   final VoidCallback onAgain;
   final VoidCallback? onOpen;
   final VoidCallback onChangeMode;
-  final VoidCallback onImportTest;
   final VoidCallback onStatus;
   final VoidCallback onDisplay;
   final VoidCallback onFit;
   final VoidCallback onExitFullscreen;
-  final bool importing;
 
   @override
   Widget build(BuildContext context) {
@@ -218,15 +219,6 @@ class LiveTerminalControlPanel extends StatelessWidget {
           LiveMetricsStrip(task: task, keyPrefix: 'control-'),
           const SizedBox(height: 7),
           LiveSessionLine(task: task),
-          if (task.isReplay) ...<Widget>[
-            const SizedBox(height: 7),
-            // Terminal replay: pick the speed for 再次建图 / 重试 before restarting.
-            ReplaySpeedRow(
-              keyPrefix: 'live-control-speed-',
-              selected: task.replaySpeed,
-              onSelected: (speed) => unawaited(task.setReplaySpeed(speed)),
-            ),
-          ],
           const SizedBox(height: 10),
           Row(
             children: <Widget>[
@@ -258,29 +250,15 @@ class LiveTerminalControlPanel extends StatelessWidget {
               ],
             ],
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: LiveActionButton(
-                  key: const ValueKey<String>('live-import-test'),
-                  label: importing ? '导入中…' : '导入测试',
-                  icon: Icons.file_open_outlined,
-                  outline: true,
-                  height: 36,
-                  onPressed: (importing || task.isActive || !task.bootstrapped)
-                      ? null
-                      : onImportTest,
-                ),
-              ),
-              const SizedBox(width: 6),
-              LivePillButton(
-                key: const ValueKey<String>('live-dock-change-mode'),
-                label: '切换模式',
-                icon: Icons.swap_horiz_rounded,
-                onTap: onChangeMode,
-              ),
-            ],
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: LivePillButton(
+              key: const ValueKey<String>('live-dock-change-mode'),
+              label: '切换模式',
+              icon: Icons.swap_horiz_rounded,
+              onTap: onChangeMode,
+            ),
           ),
           const SizedBox(height: 8),
           ControlActions(

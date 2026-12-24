@@ -365,3 +365,56 @@ tools/
   * 实时预览 12,000 点上限（均匀抽样，最新点保留）；最终 PCD 载入恢复 25,000。10 Hz 为原生预览更新上限；首帧出现需 FAST-LIO2 约 3–4 s 初始化（占位 `等待数据输入` 期间）。
   * 轨迹仅为叠加显示，不写入 PCD、不随分享导出；侧车 0600 私有；录制运动幅度小时路径视觉上很短。
   * 未推送 GitHub（远端不可达；用户未授权 push）。
+
+---
+
+## 16. 0.21.0：简洁建图首页 · 回放中变速 · 文件全选 · Capture 图标 · PCD 去分享 · 体素密度（全量保留、不丢旧点）· 轨迹可开关（2026-12-24）
+
+证据：`docs/evidence/0.21/`。版本 `0.21.0+30`（APK 134,288,094 B，SHA-256 `352F5D05…EECEDE7`；`flutter test` 240 全过；`flutter analyze` clean）。用户要求：回放速度不要放建图首页、导入测试移出建图、页面简洁；文件系统全选；APP logo 换成 Capture 同款；PCD 查看器去分享；显示改“点云密度”并由用户选，不按点数截断、不在播放/建模时优化掉先前模型（关键是通过累计点云观察扫描完整性）；轨迹可选择性显示。
+
+### 16.1 建图首页与回放入口
+
+- `LiveStartCard`：待机/状态 → 实时建图|保存录包 → 开始建图/开始录包。删除 `导入测试`（含 live 页 `_importTest`、`pickReplayFiles`、`importing`、`file_picker` 引用）和空闲 `回放速度` 行；`live_mapping_page.dart` 不再有导入逻辑。回放唯一入口：文件 tab → 录包卡片（3 点菜单/弹层）→ **`回放测试`** → AppShell `_onReplayFile` → `task.startReplay(path)`。`MappingTaskController.importAndStartReplay` 保留但 UI 不再调用（测试仍覆盖）。
+- 速度 UI：`ReplaySpeedRow` 仅在 `task.isReplay && phase == capturing` 渲染于全屏 `控制` 面板（`live-control-speed-{0.5,0.75,1.0,1.5,2.0}`）和窗口化 `LiveHud`（`live-hud-speed-*`）；rail `live-replay-speed` 仅 capturing 显示。终端/空闲/非回放：无 chips、无读数、无 `live-import-test`；终端面板/dock 无导入、无速度（`live-dock-speed-*`、`live-idle-speed-*` 删除）。`再次建图/重试` 沿用 `task.replaySpeed`；`setReplaySpeed` 在活动回放时仍调 `bridge.setReplaySpeed`（0.20 的原生锚点重排不变；0.21 未改 Java 回放变速实现）。
+- 实测：idle 仅三块（01）；文件弹层 `回放测试` 为主操作（02c）；活动回放控制面板 5 chips（11）；终端无导入/速度（12/13）。
+
+### 16.2 文件页多选 / 全选
+
+- `FileManagerPage`：`_selecting/_selectedPaths/_batchBusy`；`选择`（`files-select`）或长按卡片进入；卡片 `RecordedFileCard(selectionMode, selected, onLongPress)` 显示圆形勾选（`file-check-<name>`）、隐藏 3 点；页头摘要 `已选 N 个` + `完成`（`files-select-done`）；选择条 `files-selection-bar`：`files-selection-count`、`files-select-all`（`全选`/`取消全选`，只对当前筛选可见文件；其它筛选选中保留）、`files-batch-share`、`files-batch-delete`。批量分享：一次 `Share.shareXFiles`（可注入 `shareFiles` 供测试）；批量删除：确认 `删除 N 个文件？`（`files-batch-delete-dialog/-cancel/-confirm`）→ 逐个 `deleteFile`、部分失败继续 → toast `已删除 N 个` / `已删除 X 个，失败 Y 个`。重扫剔除消失路径；空列表自动退出；批量中禁用；既有单文件操作不变。测试 `file_manager_page_test` 17 项（filter-aware 全选、批量分享顺序、删除确认/取消/容错、清理、1.3×）。
+- 实测：24 文件 → `全选` → 已选 24 个、取消全选、分享/删除可用（02/02b）。
+
+### 16.3 图标与 PCD 查看器
+
+- 启动图标：复制 Capture 的 `mipmap-*/ic_launcher.png`、`mipmap-anydpi-v26/ic_launcher.xml`、`drawable-*/ic_launcher_foreground.png`，加 `values/colors.xml` 的 `ic_launcher_background=#FFFFFF`；`BrandMark` 改渲染 `assets/branding/capture_logo.jpg`（Capture `LoGo.jpg`，pubspec assets 声明）。App info 截图确认（14）；应用名仍 MobileScaner。
+- `PcdViewerPage`：移除 `分享` 按钮、`_share`、share_plus 引用；右下三工具 `适配 / 显示 / 全屏|退出全屏`（`pcd-viewer-fit/display/fullscreen`）；文件页分享保留。`pcd_viewer_page_test` 17 项。
+
+### 16.4 点云密度（体素）取代点数预算：全量源点 + 空间采样 + 不淘汰旧点
+
+- **删除点数预算概念**：`ViewerSettings.displayBudget`、`kViewerDefaultDisplayBudget`、`kViewerDisplayBudgetOptions`、`snapViewerDisplayBudget`、`viewerBudgetLabel`、`setDisplayBudget`、设置 `viewer-budget-*`、实时 `kLivePreviewDisplayBudget` 全部移除。`PcdFileParser.parse` 不再接受 maxPoints，也不做步进抽样：ASCII/binary 均解析全部有效点（`PcdParseResult.points` 全量；`sourcePointCount` 仍为原始计数）。`显示点数` 仅作为显示统计存在。
+- **密度模型**：`enum ViewerDensity { sparse('稀疏',0.40), standard('标准',0.25), dense('密集',0.15), ultra('超密',0.08) }`（`voxelMeters`，`chipLabel` 如 `标准 0.25m`）；`ViewerSettings.density` 默认 standard；`setDisplayDensity(d)`。设置面板 `点云密度` 四 chips：`viewer-density-{sparse,standard,dense,ultra}`；`restoreDefaults` 重置为标准并重建（不重载 PCD）；状态面板 `live-status-density`。
+- **数据结构**（`PointCloudViewerController`）：
+  * `_sourcePoints: List<Point3D>` — 世界/PCD 坐标的**全部**源点：`loadSnapshot` 时 = 解析出的全部点；live 时 = 累计收到的全部注册点（每次 append 都追加，从不淘汰）。`_previewSourceCount = max(totalPoints, _sourcePoints.length)`。
+  * `_activeVoxelKeys: Set<int>` — 当前显示集占用的体素 key（`(ix<<42)|(iy<<21)|iz`，21 bit/轴，±2 km@1mm）。`_displayPoints` = 每占用体素按注册顺序保留的第一个代表点（转为 viewer 轴）。`_rebuildDensityView()` 遍历全部 `_sourcePoints` 以当前 `density.voxelMeters` 重建；`_rebuildColorLists/_rebuildSceneBounds/_refreshActive` 照旧。
+  * **live append**（`appendLivePreviewPoints`）：解析每个 16B 点（有限性检查）→ `_sourcePoints.add(...)` → 若 `_activeVoxelKeys.add(_voxelKey(...))` 则把该点加入显示集并重建颜色/边界/渲染集。已占体素的新点只入 `_sourcePoints`，**不替换旧代表点、不删除任何旧显示点**；无总点数上限，显示点数随新区域（新体素）增长。新区域持续加入 ⇒ 大范围扫描不会因固定点数预算而只显示局部/逐步稀疏化旧区。
+  * **density 变更**（`setDisplayDensity`）：清 `_activeVoxelKeys` → 从全部 `_sourcePoints` 按新间距重采样（sparse 合并旧体素；ultra 恢复细节，因为原始点均在）→ 重算颜色/边界/选区（有 polygon 则 `_reapplySelectionWithPredictedScale`）→ 刷新；**不读文件、不重置相机/pivot/轨迹**。`restoreDefaults` 同样从源点重建。
+  * `loadSnapshot` 仍重置 firstLoad 的相机/选区；`beginLivePreview` 清空 `_sourcePoints/_activeVoxelKeys/_displayPoints`（新 session/revision）；`clear()` 清全部；回退快照后若预览恢复：保留快照全部源点，转为 `_livePreview=true`、`_previewSourceCount=_sourcePoints.length`、按当前密度重建显示，再增量追加（`_result` 置空）。
+  * 交互临时 LOD 未变：`_currentRenderPoints` 在 `_isInteracting && length > kViewerInteractionPointLimit (25,000)` 时临时步进抽样，松手 180ms 后恢复完整显示集；`_sourcePoints` 与密度不变。
+- **测试**（controller/parser）：30,000 点 largeCloud（x 0.1–10.1m, z ±1m）：显示 稀疏 156 / 标准 369 / 密集 952 / 超密 3,267；源 30,000 不变；密度切换 parser.calls 仍 1、相机/旋转中心不变。live：旧 3 点 + 26,000 新体素点 → 显示 26,003（>旧 12,000 上限），旧 3 点在渲染集；同体素追加不增显示、源计数 26,004；10,003 源点（3 旧 + 100×100 12cm 网格）→ 标准 2,307 / 超密 10,003 / 稀疏 903 / 标准 2,307，旧点始终在。parser：ASCII/binary 全量、无步进。PCD 页：40 点密集云密度排序 `dSparse < dStandard < dDense < dUltra ≤ 40`、源点 40 不变、loadSnapshot 仍 1 次、相机/pivot/轨迹保留。
+- **实测（后查看 `L_20261224_115817_H.pcd` 283,385 源点）**：标准 0.25m → 显示 20,707（05）；稀疏 0.40m → 9,443（09）；超密 0.08m → 112,186（08）；源点与概览“原始”始终 283,385；轨迹 208 点在各密度保留。live 默认标准：00:12 源 87,074（03）→ 结束 279,980（clean run）。
+
+### 16.5 轨迹显示开关
+
+- `ViewerSettings.showTrajectory`（默认 true）；`copyWith/equality/toString` 更新；`PointCloudViewerController.setShowTrajectory(bool)`、`trajectoryVisible => showTrajectory && _trajectory.length >= 2`（`hasTrajectory` 仍只表示数据存在）；`buildFigures()` 仅在 `showTrajectory` 时加暖金线/最新位姿标记。显示设置 `点云显示`：`viewer-toggle-trajectory`（`轨迹` SwitchRow，位于坐标轴后，07）。数据/侧车/后查看加载逻辑不变（0.20）；隐藏不清数据、不重载，再开即恢复；概览 `轨迹: N 点` 保留（10：隐藏后画布无金线，概览仍 208 点）。live 测试验证开关；pages 测试验证隐藏/恢复与不重载。
+
+### 16.6 回放实测（0.75× 默认，51,666 条 .zz）与模拟器敏感性
+
+- **干净运行 A** `L_20261224_120344_H`（03/04，宿主机空闲）：pointReceived 45,798/47,096=97.2% · IMU 4,548 · inputDropped 1 · processed 227 · **totalPoints 279,980** · mapPoints 6,494 · matches 737 · 28.9ms · **tracked=true** · PCD 4,479,839 B；预览 111 次读取 / 93 个非空块（2,320→8,192）/ 仅 2 次 `snapshotPcd` 回退。
+- **干净运行 B** `L_20261224_115817_H`（05–10 的地图）：pointReceived 46,456=98.6% · 4,560 IMU · dropped 1 · processed 227 · 283,385 点 · mapPoints 6,439 · 742 匹配 · 26.3ms · tracked=true · PCD 4,534,319 B（`POINTS 283385`，SHA-256 `A28BE876…B18105`）。
+- **失败记录（诚实）**：0.75× 另有 3 次在宿主机同时跑代理测试/构建或执行 `uiautomator dump` 时丢包→FAST-LIO2 失步：`L_20261224_115501_H`（26,475 点，44,362 包，tracked=false）、`L_20261224_115626_H`（00:14 仍 98,635 点/706 匹配，后失步，115,192 点，44,487 包，tracked=false）、`L_20261224_120112_H`（活动面板截图 11 的运行；uiautomator dump 期间失步，94,761 点，45,633 包；00:10 时 65,318 点/1,009 匹配/166.7ms）。失败时默认体素显示仅 4.7k–10k 点（少于旧 12k 上限），说明主因是模拟器时序/宿主机负载，而非渲染量；宿主空闲后 A/B 均跟踪（97.2%/98.6%）。默认仍 0.75×；1× 在 0.20 诊断丢 ~21% 包，本轮未重测；真机本轮未测。
+- **变速**：0.21 仅将速度控件改为“仅回放采集中”；`setReplaySpeed`/原生锚点重排沿用 0.20（0.20 实测 0.75→0.5：97.5% 包、tracked=true、278,853 点）；0.21 live 测试 33 项覆盖 chips/bridge/rail；活动面板截图 11。本轮未再跑一次干净的 0.21 实时变速回放。
+
+### 16.7 测试、APK、限制
+
+- `dart format` 71 文件 0 变更；`flutter analyze` clean；`flutter test` **240 全过**（acq 20 / live 33 / files+license 105 / engine 10 / task 21 / viewer+root 51）。
+- `releases/mobilescaner-0.21.0-debug.apk`：134,288,094 B，SHA-256 `352F5D05D0262032AFC5B899D4D81DE2C0DBC2E9547EF90B1650D3332EECEDE7`（clean 重打包无 zip 空洞；`SHA256SUMS.txt` 追加）；APK 已安装启动。
+- 限制：仅 Android 模拟器；模拟器对宿主机负载/`uiautomator dump` 敏感（回放期间避免）；`再次建图` 同进程二次回放限制未修复未重测；实时密集/超密未做帧时间测量（慢设备选稀疏/标准）；轨迹叠加/私有侧车不进 PCD 不导出，旧 PCD 无路径；批量删除/系统分享面板仅 widget 测试；真机本轮未测；未推送 GitHub。

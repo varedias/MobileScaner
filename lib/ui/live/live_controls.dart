@@ -1,6 +1,4 @@
-import 'dart:async';
-
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
 import '../../core/formatters.dart';
@@ -39,8 +37,9 @@ String taskResultTitle(MappingTaskController task) {
 
 /// Left control card for the terminal state after the result overlay has been
 /// dismissed (or when it could not be shown): compact outcome, clean stat
-/// rows, and the next actions (再次建图/再次录包/重试, 查看地图/查看文件, 导入测试,
-/// 切换模式). White card, no explanatory prose.
+/// rows, and the next actions (再次建图/再次录包/重试, 查看地图/查看文件, 切换模式).
+/// White card, no explanatory prose. No 导入测试 (replay starts from 文件 →
+/// 回放测试) and no 回放速度 row (speed is only adjustable while active).
 class LiveTerminalDock extends StatelessWidget {
   const LiveTerminalDock({
     super.key,
@@ -48,10 +47,8 @@ class LiveTerminalDock extends StatelessWidget {
     required this.onAgain,
     required this.onOpen,
     required this.onChangeMode,
-    required this.onImportTest,
     required this.onStatusTap,
     this.onEnterFullscreen,
-    this.importing = false,
   });
 
   final MappingTaskController task;
@@ -65,15 +62,11 @@ class LiveTerminalDock extends StatelessWidget {
 
   /// 切换模式 → `task.clearResult()` back to the idle start card.
   final VoidCallback onChangeMode;
-
-  /// 导入测试 → pick .zz/.pcap and start a replay.
-  final VoidCallback onImportTest;
   final VoidCallback onStatusTap;
 
   /// 全屏 — shown when the host supports fullscreen (AppShell) and the user
   /// pressed 退出全屏 while the task was running / showing a result.
   final VoidCallback? onEnterFullscreen;
-  final bool importing;
 
   @override
   Widget build(BuildContext context) {
@@ -240,16 +233,6 @@ class LiveTerminalDock extends StatelessWidget {
                     value: elapsed,
                     valueKey: const ValueKey<String>('live-dock-elapsed'),
                   ),
-                  if (task.isReplay) ...<Widget>[
-                    const SizedBox(height: 8),
-                    // Windowed terminal replay: choose the speed for 再次建图/重试.
-                    ReplaySpeedRow(
-                      keyPrefix: 'live-dock-speed-',
-                      selected: task.replaySpeed,
-                      onSelected: (speed) =>
-                          unawaited(task.setReplaySpeed(speed)),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -284,29 +267,15 @@ class LiveTerminalDock extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: LiveActionButton(
-                  key: const ValueKey<String>('live-import-test'),
-                  label: importing ? '导入中…' : '导入测试',
-                  icon: Icons.file_open_outlined,
-                  outline: true,
-                  height: 36,
-                  onPressed: (importing || task.isActive || !task.bootstrapped)
-                      ? null
-                      : onImportTest,
-                ),
-              ),
-              const SizedBox(width: 6),
-              LivePillButton(
-                key: const ValueKey<String>('live-dock-change-mode'),
-                label: '切换模式',
-                icon: Icons.swap_horiz_rounded,
-                onTap: onChangeMode,
-              ),
-            ],
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: LivePillButton(
+              key: const ValueKey<String>('live-dock-change-mode'),
+              label: '切换模式',
+              icon: Icons.swap_horiz_rounded,
+              onTap: onChangeMode,
+            ),
           ),
         ],
       ),

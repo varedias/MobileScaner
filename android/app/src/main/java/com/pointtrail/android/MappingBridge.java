@@ -382,8 +382,6 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
             if (h == null || h.length != 6) throw new IllegalStateException("预览数据不可用");
             int n = (int) h[2];
             if (n < 0 || n > maxPoints) throw new IllegalStateException("预览分块格式无效");
-            android.util.Log.i(TAG, "preview chunk s=" + h[0] + " r=" + h[3] + " off=" + h[4]
-                    + " n=" + n + " total=" + h[5] + " reqS=" + session + " reqR=" + revision + " reqOff=" + offset);
             byte[] bytes = new byte[n * 16];
             direct.position(0);
             direct.get(bytes, 0, bytes.length);

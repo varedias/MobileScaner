@@ -5,21 +5,27 @@ import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 void main() {
   group('ViewerSettings defaults & copyWith', () {
     test(
-      'Capture defaults: 1.2 px, distance colouring, pure black, axes on, 5 万 budget',
+      'Capture defaults: 1.2 px, distance colouring, pure black, axes + trajectory on, standard voxel density',
       () {
         const s = ViewerSettings.defaults;
         expect(s.pointWidth, 1.2);
         expect(s.colorMode, ViewerColorMode.distance);
         expect(s.background, ViewerBackground.black);
         expect(s.showAxes, isTrue);
-        expect(s.displayBudget, 25000);
+        expect(s.showTrajectory, isTrue);
+        expect(s.density, ViewerDensity.standard);
+        expect(kViewerDefaultDensity, ViewerDensity.standard);
         expect(kViewerDefaultPointWidth, 1.2);
-        expect(kViewerDefaultDisplayBudget, 25000);
-        expect(kViewerDisplayBudgetOptions, <int>[
-          25000,
-          50000,
-          100000,
-          200000,
+        // Density is spatial (voxel spacing, metres) — never a point-count cap.
+        expect(ViewerDensity.sparse.voxelMeters, 0.40);
+        expect(ViewerDensity.standard.voxelMeters, 0.25);
+        expect(ViewerDensity.dense.voxelMeters, 0.15);
+        expect(ViewerDensity.ultra.voxelMeters, 0.08);
+        expect(ViewerDensity.values, <ViewerDensity>[
+          ViewerDensity.sparse,
+          ViewerDensity.standard,
+          ViewerDensity.dense,
+          ViewerDensity.ultra,
         ]);
         expect(kViewerSnapshotInterval, const Duration(milliseconds: 2000));
         expect(kViewerSnapshotFileName, 'pointtrail_viewer_snapshot.pcd');
@@ -29,48 +35,47 @@ void main() {
     );
 
     test(
-      'copyWith snaps point width to 0.1 steps within 1.0–5.0 and budget to options',
+      'copyWith snaps point width to 0.1 steps; copies density & trajectory',
       () {
         const s = ViewerSettings.defaults;
         expect(s.copyWith(pointWidth: 2.34).pointWidth, 2.3);
         expect(s.copyWith(pointWidth: 4.96).pointWidth, 5.0);
         expect(s.copyWith(pointWidth: 0.2).pointWidth, 1.0);
         expect(s.copyWith(pointWidth: double.nan).pointWidth, 1.2);
-        expect(s.copyWith(displayBudget: 120000).displayBudget, 100000);
-        expect(s.copyWith(displayBudget: 30000).displayBudget, 25000);
+        expect(
+          s.copyWith(density: ViewerDensity.sparse).density,
+          ViewerDensity.sparse,
+        );
+        expect(s.copyWith(showTrajectory: false).showTrajectory, isFalse);
 
         final custom = s.copyWith(
           pointWidth: 3.0,
           colorMode: ViewerColorMode.height,
           background: ViewerBackground.deepBlue,
           showAxes: false,
-          displayBudget: 200000,
+          showTrajectory: false,
+          density: ViewerDensity.ultra,
         );
         expect(custom.pointWidth, 3.0);
         expect(custom.colorMode, ViewerColorMode.height);
         expect(custom.background, ViewerBackground.deepBlue);
         expect(custom.showAxes, isFalse);
-        expect(custom.displayBudget, 200000);
+        expect(custom.showTrajectory, isFalse);
+        expect(custom.density, ViewerDensity.ultra);
         expect(custom, isNot(s));
         expect(custom, custom.copyWith());
         expect(custom.hashCode, custom.copyWith().hashCode);
         expect(const ViewerSettings().toString(), contains('width: 1.2'));
+        expect(custom.toString(), contains('density: ultra'));
+        expect(custom.toString(), contains('trajectory: false'));
       },
     );
 
-    test('snap helpers and budget labels', () {
+    test('snap point-width helper', () {
       expect(snapViewerPointWidth(1.0), 1.0);
       expect(snapViewerPointWidth(1.25), 1.3);
       expect(snapViewerPointWidth(5.0), 5.0);
       expect(snapViewerPointWidth(9.0), 5.0);
-      expect(snapViewerDisplayBudget(25000), 25000);
-      expect(snapViewerDisplayBudget(60000), 50000);
-      expect(snapViewerDisplayBudget(199999), 200000);
-      expect(snapViewerDisplayBudget(-1), 25000);
-      expect(viewerBudgetLabel(25000), '2.5万');
-      expect(viewerBudgetLabel(50000), '5万');
-      expect(viewerBudgetLabel(100000), '10万');
-      expect(viewerBudgetLabel(200000), '20万');
     });
 
     test('enum labels', () {
@@ -79,6 +84,10 @@ void main() {
       expect(ViewerColorMode.flat.label, '单色');
       expect(ViewerBackground.black.label, '纯黑');
       expect(ViewerBackground.deepBlue.label, '深蓝');
+      expect(ViewerDensity.sparse.chipLabel, '稀疏 0.40m');
+      expect(ViewerDensity.standard.chipLabel, '标准 0.25m');
+      expect(ViewerDensity.dense.chipLabel, '密集 0.15m');
+      expect(ViewerDensity.ultra.chipLabel, '超密 0.08m');
     });
   });
 

@@ -1,8 +1,8 @@
-﻿name: pointtrail_flutter
+name: pointtrail_flutter
 description: "MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）"
 publish_to: 'none'
 
-version: 0.20.0+29
+version: 0.21.0+30
 
 environment:
   sdk: ^3.9.2
@@ -26,6 +26,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/branding/capture_logo.jpg
 
   fonts:
     - family: InstrumentSans

@@ -1,0 +1,147 @@
+MobileScaner 0.21.0+30 — simpler home, active-replay speed control, file select-all, Capture logo, PCD viewer without share, voxel density (all points kept), optional trajectory
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader (app-icon shot is portrait App info).
+
+== Final APK ==
+releases/mobilescaner-0.21.0-debug.apk
+size 134,288,094 B · SHA-256 352F5D05D0262032AFC5B899D4D81DE2C0DBC2E9547EF90B1650D3332EECEDE7
+package com.pointtrail.flutter · versionCode 30 · versionName 0.21.0 · label MobileScaner
+native-code arm64-v8a + x86_64 · launcher icon = Capture's blue radar-reticle icon (legacy mipmaps + adaptive foreground/background)
+Final checks: dart format --output=none --set-exit-if-changed lib test → 71 files, 0 changed · flutter analyze → No issues found ·
+flutter test → **240 tests passed** (acq 20 / live 33 / files+license 105 / engine 10 / task 21 / viewer+root 51).
+Logs: build/test-0.21-final2.log, build/fusion-build-0.21-final.log. Final APK installed & launched on the emulator.
+Screenshots/evidence below come from the identical build immediately before removing one per-chunk debug Log.i line
+(MappingBridge preview logging); final APK differs only by that removed log line and a clean repackage (134,288,094 B, no zip hole).
+
+== What the user asked (0.21) and what changed ==
+1) "回放速度的调整不要放在建图首页，而是 PCD 播放的时候调整；导入测试按钮也不要保存在建图里面，页面尽可能简洁"
+   - 建图/首页 (LiveStartCard): only 待机/状态 → 实时建图 | 保存录包 → 开始建图/开始录包. Removed:
+     `导入测试` button + picker/import logic, `回放速度` row, `onImportTest`, `pickReplayFile`, file_picker usage. Keys gone:
+     `live-idle-speed-*`, `live-idle-speed-row`, `live-import-test`.
+   - Replay now starts ONLY from 文件 tab → 录包卡片 → sheet 的蓝色主操作 **回放测试** (AppShell._onReplayFile → task.startReplay;
+     same entry used by file manager's 3-dot menu). Screenshots 01 (idle), 02c (sheet), 02/02b (files).
+   - Speed chips appear ONLY while a replay is actually capturing (`task.isReplay && phase == capturing`):
+     fullscreen `控制` panel (`live-control-speed-0.5/0.75/1.0/1.5/2.0`) and windowed HUD (`live-hud-speed-*`);
+     right-rail readout `live-replay-speed` only while capturing. Idle, starting/stopping, terminal, live/archive panels,
+     terminal dock and HUD terminal have NO speed row / NO readout. Terminal panel now has 再次建图 / 查看地图 / 切换模式
+     + 状态/显示/适配/退出全屏 only (screenshots 11 active, 12 terminal, 13 terminal panel).
+   - Default remains 0.75× (5 options 0.5/0.75/1/1.5/2). On-the-fly `setReplaySpeed` logic unchanged from 0.20 (validated there:
+     0.75→0.5 mid-run, pointReceived 97.5%, tracked=true, 278,853 pts, 00:40); 0.21 live tests (33) cover bridge calls + rail/chip updates;
+     active panel screenshot 11 shows chips only in capturing. Not re-run as a clean 0.21 speed-change replay (emulator timing).
+
+2) "文件系统加一个全选"
+   - FileManagerPage: `选择` (files-select) header action / long-press a card enters multi-select; circular checkboxes, 3-dot hidden,
+     tap toggles; header `已选 N 个` + `完成`; selection bar: `已选 N 个`, **`全选` / `取消全选`** (files-select-all, filter-aware:
+     only currently visible files; selections in other filters kept), `分享` (files-batch-share), `删除` (files-batch-delete).
+   - Batch share: one `Share.shareXFiles` call with all selected files; batch delete: confirm `删除 N 个文件？` → delete each
+     (partial failure tolerant) → `已删除 N 个` / `已删除 X 个，失败 Y 个`; reload prunes vanished selections, empty list exits.
+     Measured on emulator: 24 files → 全选 → 已选 24 个, 取消全选, 分享/删除 enabled (02, 02b). Batch share/delete are covered by
+     widget tests (files+license 105; file_manager_page_test 17) — not executed on emulator real files (avoided deleting records).
+
+3) "APP 的 logo 换成和 Capture 一样的"
+   - Copied Capture's launcher resources exactly: mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png + adaptive
+     mipmap-anydpi-v26/ic_launcher.xml + drawable-*/ic_launcher_foreground.png + color ic_launcher_background #FFFFFF.
+     System App info screenshot 14 shows the blue radar-reticle icon (previously a teal cube).
+   - In-app `BrandMark` (boot splash / brand mark) now renders `assets/branding/capture_logo.jpg` (= Capture's LoGo.jpg),
+     declared in pubspec assets; rounded-square clip + soft glow. (Boot splash not screenshotted separately.)
+
+4) "PCD 查看器里面分享按钮去除"
+   - `PcdViewerPage`: removed `pcd-viewer-share`, `_share`, share_plus import. Bottom-right tools now **3**: 适配 (pcd-viewer-fit),
+     显示 (pcd-viewer-display), 全屏/退出全屏 (pcd-viewer-fullscreen); same in windowed & fullscreen; right-aligned. Evidence 05.
+     File manager's single/batch share remains. Tests assert `pcd-viewer-share`/`分享` absent and exactly 3 tools (17 viewer tests).
+
+5) "显示点数不应是控制点数；大范围扫描不能只显示部分；播放/建模时不能把先前建好的模型优化掉；应控制点云密度且用户可选"
+   - Removed the point-count display-budget concept entirely: `displayBudget`, `setDisplayBudget`, `kViewerDefaultDisplayBudget`,
+     `kViewerDisplayBudgetOptions`, `viewer-budget-*`, `snapViewerDisplayBudget`, `viewerBudgetLabel`, `kLivePreviewDisplayBudget`
+     (12,000 live cap) are gone. PCD parser now returns **ALL** valid points (no maxPoints stride sampling).
+   - New `ViewerDensity { sparse(0.40 m), standard(0.25 m, default), dense(0.15 m), ultra(0.08 m) }` = voxel spacing.
+     `ViewerSettings.density`; controller `setDisplayDensity`; settings panel `点云密度` chips
+     `viewer-density-{sparse,standard,dense,ultra}` labels `稀疏 0.40m / 标准 0.25m / 密集 0.15m / 超密 0.08m` (07).
+     No control called "显示点数" remains; `显示点数` only appears as a stats label (viewer-info-display / overview 显示).
+   - Algorithm: `_sourcePoints` holds ALL source points in world coords — every point of a loaded PCD, or the cumulative
+     registered points received from the preview stream. Display = voxel-grid sample: iterate in registration order and keep the
+     first point of every occupied voxel at the chosen spacing (`_activeVoxelKeys`). Point count therefore grows with the scanned
+     area; there is no cap and no halving of old geometry.
+     * Live append: every received point is appended to `_sourcePoints`; a new voxel adds its representative to `_displayPoints`;
+       a point in an already-occupied voxel does not replace/evict the older representative. Old points are never removed to make
+       room for new ones (tested: 3 old + 26,000 new distinct-voxel points → display 26,003 > old 12,000 cap; old origin/(1,2,3)/
+       (3,6,9) still rendered; a later point in the origin voxel is ignored for display; raw count still 26,004).
+     * Density change: rebuilds display from the retained `_sourcePoints` at the new spacing, both finer and coarser; no PCD
+       re-read (`parser.calls` stays 1); camera, pivot, polygon selection and trajectory preserved; `sourcePointCount` unchanged.
+       Tested with 30,000-point cloud: sparse 156 / standard 369 / dense 952 / ultra 3,267 displayed voxels. Live grid test:
+       10,003 raw → standard 2,307 / ultra 10,003 / sparse 903 / standard 2,307 (old 3 points survive every re-sample).
+     * Interaction LOD only: while one/two fingers are dragging, >25,000 rendered points are temporarily stride-sampled for
+       gesture responsiveness and restored ~180 ms after release (Capture behaviour); the stored source cloud and density are
+       untouched — this is not a model optimisation or eviction.
+   - Emulator post-viewer measurements on `L_20261224_115817_H.pcd` (283,385 source points, 0.25m default → 20,707 display):
+     **稀疏 0.40m → 9,443** (09), **超密 0.08m → 112,186** (08); source stays 283,385 in every state; 适配/显示/轨迹 preserved;
+     overview `原始/显示/渲染` updates. 07 shows 标准 selected; 05 shows default. Live run 03: 注册点数 87,074 at 00:12 with the
+     same default density; no count cap / no old-point halving (the cumulative source reached 279,980 at the end).
+   - Settings page: PanelSection title `点云密度`; `显示点数` stat rows remain in 数据概览, no budget control. `restoreDefaults`
+     resets density to standard & trajectory to visible, rebuilding from retained points (no reload); status panel row changed
+     `显示预算` → `点云密度` (`live-status-density`).
+
+6) "轨迹图的显示也是可以选择性的展示"
+   - `ViewerSettings.showTrajectory` (default true); controller `setShowTrajectory`, `trajectoryVisible` getter (data exists AND
+     visible); `hasTrajectory`/`trajectoryPointCount` still reflect data. `buildFigures()` adds gold path/marker only when
+     visible. Settings `点云显示` has a `轨迹` SwitchRow (`viewer-toggle-trajectory`) for live & post viewer (07 shows ON).
+   - Live: off hides path, data kept (task tests + live tests); on restores. Post viewer evidence 10: after switch OFF + close
+     panel, no gold line/marker on canvas; overview still `轨迹: 208 点`; turning ON restores path (pcd_viewer tests).
+   - Trajectory source/sidecar unchanged from 0.20 (native tracked CSV → warm-gold #FFFFB300 polyline + #FFFFE082 newest-pose
+     marker; sidecar <base>_trajectory.csv next to PCD; post viewer loads it; 208 tracked poses for 115817; 207 for 120344).
+
+== Emulator replay runs (all 0.75× default unless noted; 51,666-record .zz; MappingBridge final telemetry) ==
+CLEAN RUNS (host idle — no agents/tests/builds/uiautomator-dumps during replay):
+A. L_20261224_120344_H (screenshots 03 mid + 04 result): pointReceived 45,798/47,096 = 97.2% · imuReceived 4,548 ·
+   inputDropped 1 · processed 227 · totalPoints **279,980** · mapPoints 6,494 · matches **737** · 28.9 ms · tracked=true ·
+   PCD 4,479,839 B · 用时 00:33. Preview: 111 reads, 93 non-empty chunks (2,320 → 8,192), 2 snapshotPcd fallback calls
+   (preview-chunks-excerpt.log, replay-021-telemetry-clean.txt). Mid at 00:12: 回放 18673/51666, 注册点数 87,074,
+   有效匹配 672, 22.2 ms (03).
+B. L_20261224_115817_H (map used in 05–10): pointReceived 46,456 = 98.6% · imuReceived 4,560 · inputDropped 1 ·
+   processed 227 · totalPoints **283,385** · mapPoints 6,439 · matches **742** · 26.3 ms · tracked=true ·
+   PCD 4,534,319 B / POINTS 283,385 / SHA-256
+   A28BE8768C06D46E645D93084F3667FC6938C3CEC6A69C1ED8DCA5ACA4B18105; 用时 00:33 (result screenshot kept from run A;
+   this map's result was the same 283,385 / 742 / 26.3 ms). Post viewer: 原始 283,385 · 显示 20,707 · 轨迹 208 点.
+FAILED runs (recorded honestly):
+C. L_20261224_115501_H: pointReceived 44,362 (94.2%) · processed 225 · totalPoints 26,475 · tracked=false (engine aborted);
+   ran while agents' full test suites/build were active on the host. Display at 0.25m would have been 4,729 points (cheap),
+   so this was packet timing, not render load.
+D. L_20261224_115626_H: pointReceived 44,487 (94.5%) · processed 222 · totalPoints 115,192 · tracked=false at end;
+   mid 00:14 showed 98,635 pts / 706 matches, then lost sync (host still finishing agent tests). Display 10,025 at 0.25m.
+E. L_20261224_120112_H (active-control screenshot 11/terminal 12/13): pointReceived 45,633 · processed 224 · totalPoints 94,761 ·
+   tracked=false at end; mid 00:10 showed 65,318 pts / 1,009 matches / 166.7 ms; a `uiautomator dump` was issued during this run
+   (failed with "could not get idle state") — emulator load again. Speed chip row shown & wired; not changed in this run.
+=> The emulator AVD is timing sensitive: every failure occurred while the host was busy (tests/build) or while a uiautomator dump
+   ran; both clean runs with the host idle tracked at 97.2% / 98.6% packet delivery. 0.21 default remains 0.75×; 1.0× was not
+   retested on 0.21 (in 0.20 it lost ~21% packets and FAST-LIO2 aborted). Real phone not tested (device disconnected before use).
+
+== Static checks / tests ==
+dart format --output=none --set-exit-if-changed lib test → 71 files 0 changed
+flutter analyze → No issues found
+flutter test → **240 passed** in ~35 s: acq 20 · live 33 · files+license 105 (file_manager_page 17 incl. 7 multi-select tests,
+pcd_viewer 17 incl. density + trajectory-toggle tests, pcd_library 8, service 25, license 18+13+7) · engine 10 · task 21 ·
+viewer/root 51 (settings, controller incl. voxel/retention/density tests, widget, pcd parser all-points, trajectory CSV).
+New/updated tests include: live home has no 导入测试/no speed anywhere; replay started via controller path (file start);
+speed chips only capturing; terminal panel no import/speed; density chips replace budgets; trajectory toggle hides/shows while
+data kept; file 全选 (filter-aware), batch share/delete (confirm, tolerance, cleanup, 1.3×); PCD viewer 3 tools & no share;
+density re-sample from full retained cloud (no reload, camera/pivot/trajectory kept); live append retention (no cap/eviction).
+
+== Limits / notes ==
+- Only Android emulator executed; no real phone or other platform this round. Emulator replay timing sensitive as above;
+  avoid running heavy host tasks / uiautomator dumps during a replay; default 0.75×; if a run loses tracking choose 0.5×.
+- On-the-fly speed change in 0.21 was verified by tests & active UI wiring (screenshots 11); clean 0.21 replay runs kept 0.75×.
+  The last clean on-the-fly run was 0.20 (0.75→0.5, tracked 97.5%); code path unchanged.
+- `再次建图` (second replay in the same app process) limitation from 0.20 is not fixed/retested here; it is only mock-tested.
+  Fresh app start / re-import works (all clean runs above were fresh starts).
+- File batch delete & batch share were exercised by widget tests with injected callbacks (105 green); on the emulator only
+  全选/selection UI was driven (24 selected), not destructive deletion or the system share sheet.
+- On emulator, ultra density (112,186 displayed of 283,385 at 0.08 m) is a static post-viewer check; live ultra/dense will cost
+  more render time on the AVD — choose 稀疏/标准 if a run feels slow. Default standard 0.25 m (20,707 of 283,385 post; ~4.7k–10k
+  during early/mid live) tracked in both clean runs.
+- Interaction LOD (25,000 points while fingers are down) is temporary and does not alter source points or density; full density
+  set restored after ~180 ms.
+- Trajectory is an overlay only: not written into PCD, not exported by share; sidecar is app-private (0600) next to PCD;
+  old PCDs without sidecar show no path. The test recording's motion is short → gold path is a small loop near the pivot.
+- Logos: launcher icon verified in system App info; in-app BrandMark changed to Capture's LoGo.jpg asset (boot splash transient,
+  not separately screenshotted). App label remains MobileScaner.
+- Not pushed to GitHub (remote unreachable earlier; user has not authorised push).

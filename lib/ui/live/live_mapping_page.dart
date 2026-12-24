@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
@@ -31,36 +30,37 @@ enum _LiveOverlay { display, status, result, control }
 /// Two layouts:
 ///
 ///  * **Idle** (phase == idle): white left start card (status + 状态, 实时建图 /
-///    保存录包 switch, green 开始建图/开始录包, outlined 导入测试) beside a white
-///    viewer card with the black canvas. No engine selector; no prose.
+///    保存录包 switch, green 开始建图/开始录包) beside a white viewer card with
+///    the black canvas (or the light `等待数据输入` placeholder while empty). No
+///    engine selector, no 导入测试, no replay-speed chips; no prose.
 ///  * **Fullscreen** (`fullscreen == true && phase != idle`, driven by AppShell
 ///    for the whole mapping/result lifetime): the black [PointCloudViewer] fills
-///    the page edge to edge and the centre/left is pure canvas. **All** info &
-///    controls live in a single right-edge column (`live-right-info` modeling
-///    card: status pill, elapsed + task name, replay progress, 3 metrics; then
-///    the 「控制」 button `live-control-button` directly below it, right-aligned).
-///    No legend, no left chip, no rail. Everything else lives in the floating
-///    「控制」 panel (right-docked white card): metrics, replay progress, elapsed
-///    + task name, amber stop, 状态 · 显示 · 适配 · 退出全屏; terminal state adds
-///    再次建图/再次录包/重试, 查看地图/查看文件, 导入测试, 切换模式. The auto-opened
-///    result is a right-docked compact white card (cloud centre stays visible);
-///    X / back / map tap dismisses it to the full-canvas terminal view.
+///    the page edge to edge and the centre/left is pure canvas. Chrome sits at
+///    the two top corners: the 「控制」 pill (`live-control-button`, top-left)
+///    and the narrow vertical modeling-info rail (`live-right-info`, flush right:
+///    status pill, 用时, 任务, replay progress, each metric on its own row).
+///    No legend, no bottom rail. The `控制` panel opens left-docked beside the
+///    rail: metrics, replay progress, elapsed + task name, replay-speed chips
+///    **only while an active replay is capturing**, amber stop, 状态 · 显示 ·
+///    适配 · 退出全屏; terminal state adds 再次建图/再次录包/重试, 查看地图/查看文件,
+///    切换模式 (no 导入测试, no speed chips). The auto-opened result is a
+///    right-docked compact white card; X / back / map tap dismisses it.
 ///  * **Windowed active/terminal** (`fullscreen == false`, e.g. after 退出全屏):
 ///    the regular left control card (HUD / terminal dock) beside the viewer
 ///    card, with a 全屏 button (`live-enter-fullscreen`) to re-enter fullscreen.
-///    The 适配 / 显示 rail sits on the viewer card.
+///    The 适配 / 显示 rail sits on the viewer card. During an active replay the
+///    HUD offers the same 回放速度 chips as the fullscreen 控制 panel.
 ///
 /// `onExitFullscreen` / `onEnterFullscreen` are wired by AppShell (which hides
-/// the top tab bar while fullscreen); `pickReplayFile` is injectable for tests
-/// (default: `FilePicker.platform.pickFiles(type: FileType.any, allowMultiple:
-/// false)`). `导入测试` imports `.zz/.pcap` into the library and starts a replay.
+/// the top tab bar while fullscreen). Replay tests are started from the 文件 tab
+/// → 录包卡片 → 回放测试 (AppShell `_onReplayFile` → `task.startReplay`); the
+/// mapping page itself has no import/picker path.
 class LiveMappingPage extends StatefulWidget {
   const LiveMappingPage({
     super.key,
     required this.task,
     this.onOpenLibrary,
     this.onOpenFiles,
-    this.pickReplayFile,
     this.fullscreen = false,
     this.onEnterFullscreen,
     this.onExitFullscreen,
@@ -73,10 +73,6 @@ class LiveMappingPage extends StatefulWidget {
 
   /// 查看文件 — navigates to the file manager (saved `.zz` archives).
   final VoidCallback? onOpenFiles;
-
-  /// 导入测试 file picker override (tests / embedding). Returns picked file
-  /// paths, or `null` / empty when the user cancels.
-  final Future<List<String>?> Function()? pickReplayFile;
 
   /// Host-controlled fullscreen mode (AppShell hides its tab bar and passes
   /// `true` while a task is running / showing a result). Only takes effect
@@ -98,7 +94,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   late TaskPhase _lastPhase;
   StreamSubscription<String>? _taskMessageSub;
   StreamSubscription<String>? _viewerMessageSub;
-  bool _importing = false;
 
   MappingTaskController get _task => widget.task;
   bool get _fullscreenActive =>
@@ -224,12 +219,12 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   // ---------------------------------------------------------------------------
 
   void _selectMode(CaptureOutputMode mode) {
-    if (_task.isActive || _importing) return;
+    if (_task.isActive) return;
     _task.setMode(mode);
   }
 
   void _start() {
-    if (!_task.canStart || _importing) return;
+    if (!_task.canStart) return;
     unawaited(_task.startTask());
   }
 
@@ -255,7 +250,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   /// 切换模式: clear the result and return to the idle start card (viewer keeps
   /// the final cloud; AppShell auto-shows the tabs again because phase == idle).
   void _changeMode() {
-    if (_task.isActive || _importing) return;
+    if (_task.isActive) return;
     _task.clearResult();
   }
 
@@ -287,48 +282,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       return null;
     }
     return cb;
-  }
-
-  // ---------------------------------------------------------------------------
-  // 导入测试 (replay) — pick .zz / .pcap, import into the library & replay
-  // ---------------------------------------------------------------------------
-
-  Future<List<String>?> _pickReplayPaths() async {
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.any,
-      allowMultiple: false,
-    );
-    if (picked == null) return null;
-    return picked.files
-        .map((file) => file.path ?? '')
-        .where((path) => path.isNotEmpty)
-        .toList(growable: false);
-  }
-
-  Future<void> _importTest() async {
-    final task = _task;
-    if (_importing || task.isActive || !task.bootstrapped) return;
-    setState(() => _importing = true);
-    try {
-      List<String>? paths;
-      try {
-        paths = await (widget.pickReplayFile?.call() ?? _pickReplayPaths());
-      } catch (_) {
-        paths = null;
-      }
-      if (!mounted || paths == null || paths.isEmpty) return;
-      try {
-        final result = await task.importAndStartReplay(paths);
-        if (!mounted) return;
-        if (result.importedCount == 0) {
-          _showMessage('未导入可回放的 .zz / .pcap 文件');
-        }
-      } catch (_) {
-        if (mounted) _showMessage('未导入可回放的 .zz / .pcap 文件');
-      }
-    } finally {
-      if (mounted) setState(() => _importing = false);
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -569,9 +522,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
         task: task,
         onModeSelected: _selectMode,
         onStart: _start,
-        onImportTest: _importTest,
         onStatusTap: _toggleStatus,
-        importing: _importing,
       );
     }
     if (task.isActive) {
@@ -587,10 +538,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       onAgain: _againOrRetry,
       onOpen: _terminalOpenCallback,
       onChangeMode: _changeMode,
-      onImportTest: _importTest,
       onStatusTap: _toggleStatus,
       onEnterFullscreen: widget.onEnterFullscreen,
-      importing: _importing,
     );
   }
 
@@ -692,12 +641,10 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             onAgain: _againOrRetry,
             onOpen: _terminalOpenCallback,
             onChangeMode: _changeMode,
-            onImportTest: _importTest,
             onStatus: _openStatus,
             onDisplay: _openDisplay,
             onFit: _fitViewer,
             onExitFullscreen: _exitFullscreen,
-            importing: _importing,
           );
         }
         // Floating control card: **left-docked** near the top-left (under the
@@ -908,20 +855,24 @@ class _RightInfoRail extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-                // Current replay speed (updates immediately after a chip tap).
-                Text(
-                  replaySpeedLabel(task.replaySpeed),
-                  key: const ValueKey<String>('live-replay-speed'),
-                  maxLines: 1,
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    height: 1.2,
-                    color: PtColors.accent,
-                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                if (task.phase == TaskPhase.capturing) ...<Widget>[
+                  const SizedBox(width: 6),
+                  // Current replay speed while playback is active (updates
+                  // immediately after a chip tap). Hidden on stopping / terminal:
+                  // speed is only adjustable while an active replay is running.
+                  Text(
+                    replaySpeedLabel(task.replaySpeed),
+                    key: const ValueKey<String>('live-replay-speed'),
+                    maxLines: 1,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                      color: PtColors.accent,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ],

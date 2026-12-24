@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/formatters.dart';
 import '../../files/file_manager_service.dart';
@@ -25,6 +26,12 @@ typedef FilePathPicker = Future<List<String>?> Function();
 /// 由 AppShell 提供：切换到「建图」并开始回放；为 `null` 时隐藏「回放测试」。
 typedef ReplayFileCallback = Future<void> Function(String path);
 
+/// 批量 / 单文件分享回调：参数为要分享的文件（单文件分享传 1 个）。
+///
+/// 仅用于测试 / 嵌入注入；省略时使用 `share_plus` 的 `Share.shareXFiles`
+/// 一次性分享全部文件。
+typedef ShareFilesCallback = Future<void> Function(List<RecordedFile> files);
+
 /// 「文件」Tab：本机录包（`.zz` / `.pcap`）与点云成果（`.pcd`）管理器。
 ///
 /// Capture 浅色列表风格（无说明文案）：
@@ -37,6 +44,15 @@ typedef ReplayFileCallback = Future<void> Function(String path);
 ///    回放测试 / 重命名 / 删除）；
 ///  * **回放测试**：仅当传入 [onReplayFile] 时，`.zz` / `.pcap` 卡片的 3 点
 ///    菜单与信息弹层出现「回放测试」，点击后关闭菜单 / 弹层并 `await` 回调；
+///  * **多选 / 全选（v0.21）**：页头 `选择`（`files-select`）或长按任意卡片进入
+///    多选；多选模式下卡片左侧变圆形勾选框、隐藏 3 点菜单，点卡片切换选中；
+///    页头显示 `已选 N 个` + `完成`（`files-select-done`，退出并清空选择）；
+///    筛选下方选择条包含 `全选` / `取消全选`（`files-select-all`，只作用于当前
+///    筛选下可见文件，filter-aware；其它筛选的已选文件保留）、已选数量、
+///    `分享`（`files-batch-share`，一次性分享全部选中文件）与 `删除`
+///    （`files-batch-delete`，确认框 `删除 N 个文件？` → 逐个删除 → Toast
+///    `已删除 N 个`；部分失败容错；完成后退出多选）。无选中时批量按钮禁用；
+///    重新扫描会剔除已消失文件的选中状态，列表为空时自动退出多选；
 ///  * 监听 [MappingTaskController.filesRevision] 自动刷新。
 class FileManagerPage extends StatefulWidget {
   const FileManagerPage({
@@ -44,6 +60,7 @@ class FileManagerPage extends StatefulWidget {
     required this.task,
     this.pickFiles,
     this.onReplayFile,
+    this.shareFiles,
   });
 
   /// 全局建图任务控制器（只读取 `outputDirectory` / `filesRevision` 并监听变化）。
@@ -54,6 +71,9 @@ class FileManagerPage extends StatefulWidget {
 
   /// 可选的「回放测试」回调；为 `null` 时隐藏该操作。
   final ReplayFileCallback? onReplayFile;
+
+  /// 可选的分享回调覆盖（测试 / 嵌入）；省略时使用 `share_plus`。
+  final ShareFilesCallback? shareFiles;
 
   @override
   State<FileManagerPage> createState() => _FileManagerPageState();
@@ -79,6 +99,11 @@ class _FileManagerPageState extends State<FileManagerPage> {
   bool _refreshing = false;
   bool _importing = false;
   String? _error;
+
+  // 多选状态：`_selectedPaths` 保存已选文件的绝对路径；`_selecting` 为多选模式。
+  bool _selecting = false;
+  final Set<String> _selectedPaths = <String>{};
+  bool _batchBusy = false;
 
   String? _directory;
   int _revision = 0;
@@ -151,6 +176,9 @@ class _FileManagerPageState extends State<FileManagerPage> {
         _all = const <_FileEntry>[];
         _loading = false;
         _refreshing = false;
+        // 列表为空：退出多选并清空选择。
+        _selecting = false;
+        _selectedPaths.clear();
       });
       return;
     }
@@ -165,11 +193,18 @@ class _FileManagerPageState extends State<FileManagerPage> {
         ),
       );
       if (!mounted || seq != _loadSeq) return;
+      final livePaths = <String>{for (final file in files) file.path};
       setState(() {
         _all = <_FileEntry>[
           for (var i = 0; i < files.length; i++)
             _FileEntry(file: files[i], pointCount: counts[i]),
         ];
+        // 清理已消失文件的选中状态；文件全部消失时自动退出多选。
+        _selectedPaths.removeWhere((path) => !livePaths.contains(path));
+        if (_selecting && files.isEmpty) {
+          _selecting = false;
+          _selectedPaths.clear();
+        }
         _loading = false;
         _refreshing = false;
         _error = null;
@@ -189,6 +224,86 @@ class _FileManagerPageState extends State<FileManagerPage> {
       : _all
             .where((entry) => entry.file.kind == _filter.kind)
             .toList(growable: false);
+
+  // ---------------------------------------------------------------------------
+  // 多选 / 全选 / 批量操作
+  // ---------------------------------------------------------------------------
+
+  /// 当前选中的文件（按列表顺序；只包含仍存在的文件）。
+  List<_FileEntry> get _selectedEntries => _all
+      .where((entry) => _selectedPaths.contains(entry.file.path))
+      .toList(growable: false);
+
+  /// 当前筛选下可见的文件是否已全部选中（决定 `全选` / `取消全选` 文案）。
+  bool get _allVisibleSelected {
+    final visible = _visible;
+    return visible.isNotEmpty &&
+        visible.every((entry) => _selectedPaths.contains(entry.file.path));
+  }
+
+  /// 进入多选；[first] 非空时同时选中该文件（长按卡片入口）。
+  void _enterSelection({RecordedFile? first}) {
+    if (_batchBusy || _all.isEmpty || _selecting) return;
+    setState(() {
+      _selecting = true;
+      _selectedPaths.clear();
+      if (first != null) _selectedPaths.add(first.path);
+    });
+  }
+
+  /// 完成 / 退出多选：清空选择并恢复普通列表（3 点菜单、点按行为）。
+  void _exitSelection() {
+    if (_batchBusy || !_selecting) return;
+    setState(() {
+      _selecting = false;
+      _selectedPaths.clear();
+    });
+  }
+
+  void _toggleSelected(RecordedFile file) {
+    if (_batchBusy || !_selecting) return;
+    setState(() {
+      if (!_selectedPaths.remove(file.path)) _selectedPaths.add(file.path);
+    });
+  }
+
+  /// `全选` / `取消全选`：只作用于当前筛选下**可见**的文件（filter-aware）。
+  /// 其它筛选下已选中的文件保留，切回对应筛选时仍为选中状态。
+  void _toggleSelectAllVisible() {
+    if (_batchBusy || !_selecting) return;
+    final visible = _visible;
+    if (visible.isEmpty) return;
+    final allSelected = _allVisibleSelected;
+    setState(() {
+      for (final entry in visible) {
+        if (allSelected) {
+          _selectedPaths.remove(entry.file.path);
+        } else {
+          _selectedPaths.add(entry.file.path);
+        }
+      }
+    });
+  }
+
+  /// 卡片点按：多选模式切换选中；普通模式保持原行为（查看器 / 信息弹层）。
+  void _onCardTap(_FileEntry entry) {
+    if (_batchBusy) return;
+    if (_selecting) {
+      _toggleSelected(entry.file);
+      return;
+    }
+    unawaited(_onTapFile(entry.file));
+  }
+
+  /// 卡片长按：进入多选并选中该文件；已在多选模式则切换选中。
+  void _onCardLongPress(_FileEntry entry) {
+    if (_batchBusy) return;
+    if (_selecting) {
+      _toggleSelected(entry.file);
+    } else {
+      _enterSelection(first: entry.file);
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // 导入
@@ -285,12 +400,117 @@ class _FileManagerPageState extends State<FileManagerPage> {
     }
   }
 
+  /// 分享一组文件：优先使用注入的 [FileManagerPage.shareFiles]；否则调用
+  /// `share_plus` 的 `Share.shareXFiles` **一次性**分享全部文件。
+  Future<void> _shareFiles(List<RecordedFile> files) async {
+    if (files.isEmpty) return;
+    final callback = widget.shareFiles;
+    if (callback != null) {
+      await callback(files);
+      return;
+    }
+    await Share.shareXFiles(<XFile>[
+      for (final file in files)
+        XFile(file.path, name: file.name, mimeType: 'application/octet-stream'),
+    ], text: files.length == 1 ? files.single.name : '${files.length} 个文件');
+  }
+
   Future<void> _share(RecordedFile file) async {
     try {
-      await shareRecordedFile(file);
+      await _shareFiles(<RecordedFile>[file]);
     } catch (_) {
       if (mounted) showCaptureSnack(context, '分享失败');
     }
+  }
+
+  /// 批量分享全部已选文件（一次 `shareXFiles` 调用；失败短提示；保持多选）。
+  Future<void> _batchShare() async {
+    if (_batchBusy || _selectedEntries.isEmpty) return;
+    final files = _selectedEntries
+        .map((entry) => entry.file)
+        .toList(growable: false);
+    setState(() => _batchBusy = true);
+    try {
+      await _shareFiles(files);
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '分享失败');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  /// 批量删除确认框：`删除 N 个文件？`（取消 / 删除）。
+  Future<bool> _confirmBatchDelete(int count) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: const Color(0x42000000),
+      builder: (dialogContext) => captureDialog(
+        key: const ValueKey<String>('files-batch-delete-dialog'),
+        title: '删除 $count 个文件？',
+        content: const Text(
+          '此操作不可恢复。',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w400,
+            height: 1.55,
+            color: CaptureColors.textSoft,
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const ValueKey<String>('files-batch-delete-cancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            style: captureDialogButtonStyle(color: CaptureColors.muted),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const ValueKey<String>('files-batch-delete-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: captureDialogButtonStyle(color: CaptureColors.danger),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  /// 批量删除全部已选文件：确认后逐个 `deleteFile`（单个失败不中断），
+  /// 完成退出多选并刷新；成功 Toast `已删除 N 个`，部分失败给出失败数量。
+  Future<void> _batchDelete() async {
+    if (_batchBusy) return;
+    final selected = _selectedEntries;
+    if (selected.isEmpty) return;
+    final confirmed = await _confirmBatchDelete(selected.length);
+    if (!confirmed || !mounted) return;
+    setState(() => _batchBusy = true);
+    var deleted = 0;
+    var failed = 0;
+    for (final entry in selected) {
+      try {
+        if (await _service.deleteFile(entry.file)) {
+          deleted++;
+        } else {
+          failed++;
+        }
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _batchBusy = false;
+      _selecting = false;
+      _selectedPaths.clear();
+    });
+    if (failed == 0) {
+      showCaptureSnack(context, '已删除 $deleted 个');
+    } else if (deleted == 0) {
+      showCaptureSnack(context, '删除失败');
+    } else {
+      showCaptureSnack(context, '已删除 $deleted 个，失败 $failed 个');
+    }
+    await _reload();
   }
 
   /// 回放测试：把录包路径交给宿主（AppShell 切到「建图」并开始回放）。
@@ -370,27 +590,45 @@ class _FileManagerPageState extends State<FileManagerPage> {
             PageHeader(
               title: '文件',
               summary: showSummary
-                  ? '共 ${_all.length} 个文件 · ${formatBytes(totalBytes)}'
+                  ? (_selecting
+                        ? '已选 ${_selectedPaths.length} 个'
+                        : '共 ${_all.length} 个文件 · ${formatBytes(totalBytes)}')
                   : null,
               summaryKey: const ValueKey<String>('files-summary'),
               actions: <Widget>[
-                CaptureIconButton(
-                  key: const ValueKey<String>('files-import'),
-                  icon: Icons.file_download_outlined,
-                  tooltip: '导入文件',
-                  semanticLabel: '导入文件（.zz / .pcap / .pcd）',
-                  onPressed: _importing
-                      ? null
-                      : () => unawaited(_pickAndImport()),
-                  busy: _importing,
-                ),
-                CaptureIconButton(
-                  key: const ValueKey<String>('files-refresh'),
-                  icon: Icons.refresh_rounded,
-                  tooltip: '刷新文件',
-                  onPressed: _refreshing ? null : () => unawaited(_reload()),
-                  busy: _refreshing,
-                ),
+                if (_selecting)
+                  CaptureTextButton(
+                    key: const ValueKey<String>('files-select-done'),
+                    label: '完成',
+                    fontSize: 14,
+                    onPressed: _batchBusy ? null : _exitSelection,
+                  )
+                else ...<Widget>[
+                  if (_all.isNotEmpty && !_loading)
+                    CaptureTextButton(
+                      key: const ValueKey<String>('files-select'),
+                      label: '选择',
+                      fontSize: 14,
+                      onPressed: _batchBusy ? null : () => _enterSelection(),
+                    ),
+                  CaptureIconButton(
+                    key: const ValueKey<String>('files-import'),
+                    icon: Icons.file_download_outlined,
+                    tooltip: '导入文件',
+                    semanticLabel: '导入文件（.zz / .pcap / .pcd）',
+                    onPressed: _importing
+                        ? null
+                        : () => unawaited(_pickAndImport()),
+                    busy: _importing,
+                  ),
+                  CaptureIconButton(
+                    key: const ValueKey<String>('files-refresh'),
+                    icon: Icons.refresh_rounded,
+                    tooltip: '刷新文件',
+                    onPressed: _refreshing ? null : () => unawaited(_reload()),
+                    busy: _refreshing,
+                  ),
+                ],
               ],
             ),
             Padding(
@@ -410,9 +648,83 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 ],
               ),
             ),
+            if (_selecting) _buildSelectionBar(),
             Expanded(child: _buildBody()),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 多选模式下筛选行下方的紧凑选择条：已选数量 + `全选`/`取消全选` +
+  /// `分享` / `删除`（无选中或批量操作进行中时禁用）。
+  Widget _buildSelectionBar() {
+    final selectedCount = _selectedPaths.length;
+    final hasSelection = selectedCount > 0;
+    final allVisibleSelected = _allVisibleSelected;
+    final visibleEmpty = _visible.isEmpty;
+    final enabled = !_batchBusy;
+    return Container(
+      key: const ValueKey<String>('files-selection-bar'),
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F6FC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFCFE0F0)),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          Text(
+            '已选 $selectedCount 个',
+            key: const ValueKey<String>('files-selection-count'),
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+              color: CaptureColors.text,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          CaptureTextButton(
+            key: const ValueKey<String>('files-select-all'),
+            label: allVisibleSelected ? '取消全选' : '全选',
+            icon: allVisibleSelected
+                ? Icons.deselect_rounded
+                : Icons.select_all_rounded,
+            fontSize: 13,
+            onPressed: enabled && !visibleEmpty
+                ? _toggleSelectAllVisible
+                : null,
+          ),
+          CapturePillButton(
+            key: const ValueKey<String>('files-batch-share'),
+            label: '分享',
+            icon: Icons.ios_share_rounded,
+            tone: CaptureButtonTone.surface,
+            height: 36,
+            radius: 10,
+            fontSize: 13,
+            onPressed: enabled && hasSelection
+                ? () => unawaited(_batchShare())
+                : null,
+          ),
+          CapturePillButton(
+            key: const ValueKey<String>('files-batch-delete'),
+            label: '删除',
+            icon: Icons.delete_outline_rounded,
+            tone: CaptureButtonTone.danger,
+            height: 36,
+            radius: 10,
+            fontSize: 13,
+            onPressed: enabled && hasSelection
+                ? () => unawaited(_batchDelete())
+                : null,
+          ),
+        ],
       ),
     );
   }
@@ -465,7 +777,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
             file: file,
             pointCount: entry.pointCount,
             showReplay: _canReplay,
-            onTap: () => unawaited(_onTapFile(file)),
+            selectionMode: _selecting,
+            selected: _selectedPaths.contains(file.path),
+            onLongPress: () => _onCardLongPress(entry),
+            onTap: () => _onCardTap(entry),
             onAction: (action) => unawaited(_onAction(file, action)),
           );
         },

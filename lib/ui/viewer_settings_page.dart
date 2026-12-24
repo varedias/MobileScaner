@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -16,9 +16,10 @@ import 'widgets/pt_buttons.dart';
 /// point size 1.0–5.0 (default 1.2), colouring (distance = default / height /
 /// flat — restored in 0.19.0; the on-canvas legend/hint box stays removed),
 /// background (pure black = Capture default / deep blue),
-/// axes switch, display budget (2.5万 / 5万 / 10万 / 20万; default 2.5万), polygon selection
-/// controls, pivot reset, Capture defaults, and a live data overview
-/// (source / display / render counts + pivot).
+/// axes switch, trajectory show/hide switch, point-cloud **density**
+/// (稀疏 0.40m / 标准 0.25m / 密集 0.15m / 超密 0.08m — voxel spacing, not a
+/// point-count cap), polygon selection controls, pivot reset, Capture defaults,
+/// and a live data overview (source / display / render counts + pivot).
 ///
 /// The host wraps this in [OverlayPanel] (back arrow + title + close X) and
 /// keeps the overlay non-modal: the map around it stays visible and a tap on
@@ -33,8 +34,8 @@ class ViewerSettingsPanel extends StatefulWidget {
 }
 
 class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
-  /// Local slider preview while dragging (commits on release, so a 200k-point
-  /// display set is only rebuilt once per gesture).
+  /// Local slider preview while dragging (commits on release, so the display
+  /// set is only rebuilt once per gesture).
   double? _dragWidth;
 
   PointCloudViewerController get _c => widget.controller;
@@ -112,21 +113,27 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
               value: s.showAxes,
               onChanged: c.setShowAxes,
             ),
+            SwitchRow(
+              key: const ValueKey<String>('viewer-toggle-trajectory'),
+              title: '轨迹',
+              value: s.showTrajectory,
+              onChanged: c.setShowTrajectory,
+            ),
           ],
         ),
         PanelSection(
-          title: '显示点数',
+          title: '点云密度',
           children: <Widget>[
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
-                for (final budget in kViewerDisplayBudgetOptions)
+                for (final density in ViewerDensity.values)
                   PtChoiceChip(
-                    key: ValueKey<String>('viewer-budget-$budget'),
-                    label: viewerBudgetLabel(budget),
-                    selected: s.displayBudget == budget,
-                    onTap: () => unawaited(c.setDisplayBudget(budget)),
+                    key: ValueKey<String>('viewer-density-${density.name}'),
+                    label: density.chipLabel,
+                    selected: s.density == density,
+                    onTap: () => c.setDisplayDensity(density),
                   ),
               ],
             ),

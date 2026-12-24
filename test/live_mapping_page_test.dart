@@ -66,8 +66,8 @@ MappingBootstrap _bootstrap({
     cacheDir: cacheDir,
     filesDir: externalDir,
     externalFilesDir: externalDir,
-    version: '0.20.0',
-    build: 29,
+    version: '0.21.0',
+    build: 30,
   );
 }
 
@@ -359,7 +359,6 @@ class _H {
   int openFilesCalls = 0;
   int enterFullscreenCalls = 0;
   int exitFullscreenCalls = 0;
-  Future<List<String>?> Function()? pickReplay;
 }
 
 Finder _k(String key) => find.byKey(ValueKey<String>(key));
@@ -441,8 +440,6 @@ Future<_H> _setUp(
           onExitFullscreen: () => h.exitFullscreenCalls++,
           onOpenLibrary: withCallbacks ? () => h.openLibraryCalls++ : null,
           onOpenFiles: withCallbacks ? () => h.openFilesCalls++ : null,
-          pickReplayFile: () async =>
-              h.pickReplay == null ? null : await h.pickReplay!(),
         );
   await tester.pumpWidget(
     MaterialApp(
@@ -454,6 +451,33 @@ Future<_H> _setUp(
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 30));
   return h;
+}
+
+/// Starts a replay the same way the app now does: 文件 tab → 录包卡片 → 回放测试
+/// (AppShell `_onReplayFile`) calls `task.startReplay(path)` on a recording that
+/// already lives in the library. The live page itself has no 导入测试 button /
+/// picker anymore, so tests place the recording in the library and call the
+/// same controller entry point. Returns the recording path.
+Future<String> _beginReplay(
+  WidgetTester tester,
+  _H h, {
+  String name = 'field_test.zz',
+}) async {
+  final dir = Directory('${h.externalDir.path}/ZZ')
+    ..createSync(recursive: true);
+  final src = File('${dir.path}/$name')
+    ..writeAsBytesSync(List<int>.filled(96, 7));
+  unawaited(h.task.startReplay(src.path));
+  await tester.pump();
+  await _drive(
+    tester,
+    () => h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
+    maxRounds: 40,
+    reason: 'replay did not start capturing',
+  );
+  expect(h.task.phase, TaskPhase.capturing);
+  expect(h.task.isReplay, isTrue);
+  return src.path;
 }
 
 Future<void> _tearDown(WidgetTester tester, _H h) async {
@@ -668,12 +692,23 @@ String _norm(String value) => value.replaceAll('\\', '/');
 void main() {
   group('idle & mode (Capture-style landscape)', () {
     _liveTest(
-      'idle: white control card + black viewer card, no prose, no engine selector, mode switch, 开始建图 / 导入测试 / 状态',
+      'idle (v0.21 simplified): start card = 状态 → 实时建图/保存录包 → 开始建图/开始录包 only; placeholder viewer card; no prose, no engine selector, no 导入测试, no replay-speed chips',
       (tester, h) async {
         expect(_k('live-start-card'), findsOneWidget);
         expect(_k('live-viewer-card'), findsOneWidget);
-        expect(_k('live-import-test'), findsOneWidget);
-        expect(find.text('导入测试'), findsOneWidget);
+        // 导入测试 is gone: replay starts from 文件 tab → 录包卡片 → 回放测试.
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.text('导入测试'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        // No replay-speed chips while idle (only while an active replay captures).
+        expect(_k('live-idle-speed-row'), findsNothing);
+        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
+          expect(_k('live-idle-speed-$v'), findsNothing);
+        }
+        expect(find.text('回放速度'), findsNothing);
+        expect(find.text('0.75×'), findsNothing);
+        // The stored speed default is still 0.75× for the next replay.
+        expect(h.task.replaySpeed, 0.75);
         expect(find.text('开始建图'), findsOneWidget);
         expect(_k('live-status-button'), findsOneWidget);
         expect(find.text('状态'), findsOneWidget);
@@ -932,8 +967,12 @@ void main() {
     );
 
     _liveTest(
-      'snapshot feed loads viewer (no legend / no distance hint box); 显示 settings: 距离着色(default)/高度着色/单色 → density 5万 → 适配 resets camera',
+      'snapshot feed loads viewer + trajectory (no legend / no distance hint box); 显示 settings: 距离着色(default)/高度着色/单色 → 轨迹 switch → density chips (no budget) → 适配 resets camera',
       (tester, h) async {
+        // Native trajectory CSV (best-effort path overlay; polled while capturing).
+        File(
+          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+        ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0\n2,1,2,0,1\n');
         await _startTask(tester, h);
         final task = h.task;
         final viewer = h.viewer;
@@ -964,7 +1003,25 @@ void main() {
         expect(find.textContaining('距离'), findsNothing);
 
         await _pushTelemetry(tester, h, _telem());
+        await _settleIo(tester);
+        await tester.pump(const Duration(milliseconds: 30));
+        await _settleIo(tester);
         expect(_text(tester, 'live-metric-a'), '2,048');
+
+        // v0.21: the native trajectory CSV is polled and drawn as the viewer
+        // path overlay (visible by default while showTrajectory is true).
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        expect(viewer.hasTrajectory, isTrue);
+        expect(viewer.trajectoryVisible, isTrue);
+        expect(viewer.trajectoryViewer.length, 3);
+        expect(
+          viewer.displayPointCount,
+          12,
+          reason: 'standard density default',
+        );
 
         // 显示 opens the restyled viewer settings (right-docked white panel);
         // the control panel is hidden while an overlay is open.
@@ -978,7 +1035,15 @@ void main() {
         expect(_k('live-hud-panel'), findsNothing);
         expect(_k('live-rail-display'), findsNothing);
         expect(_k('viewer-point-width-slider'), findsOneWidget);
-        expect(_k('viewer-budget-25000'), findsOneWidget);
+        // Density chips replaced the old point-budget chips; trajectory switch present.
+        for (final d in <String>['sparse', 'standard', 'dense', 'ultra']) {
+          expect(_k('viewer-density-$d'), findsOneWidget, reason: d);
+        }
+        expect(_k('viewer-toggle-trajectory'), findsOneWidget);
+        expect(_k('viewer-budget-25000'), findsNothing);
+        expect(_k('viewer-budget-50000'), findsNothing);
+        expect(viewer.settings.density, ViewerDensity.standard);
+        expect(viewer.settings.showTrajectory, isTrue);
         // No explanatory blurbs in the settings panel.
         expect(find.textContaining('点云由 Capture PCD 查看器渲染'), findsNothing);
         expect(find.textContaining('实时快照按此上限'), findsNothing);
@@ -1022,17 +1087,76 @@ void main() {
         );
         expect(viewer.settings.colorMode, ViewerColorMode.distance);
 
-        // Density: 5万 → budget stored + snapshot reloaded with maxPoints 50000.
-        final callsBefore = parser.calls.length;
+        // 轨迹 switch: hides the drawn path while the data stays loaded; on again.
+        await tester.ensureVisible(_k('viewer-toggle-trajectory'));
+        await tester.pump();
         await _tapKey(
           tester,
-          'viewer-budget-50000',
+          'viewer-toggle-trajectory',
           after: const Duration(milliseconds: 220),
         );
-        expect(viewer.settings.displayBudget, 50000);
-        expect(parser.calls.length, greaterThan(callsBefore));
-        expect(parser.calls.last.maxPoints, 50000);
+        expect(viewer.settings.showTrajectory, isFalse);
+        expect(
+          viewer.hasTrajectory,
+          isTrue,
+          reason: 'trajectory data stays loaded',
+        );
+        expect(viewer.trajectoryVisible, isFalse);
+        await _tapKey(
+          tester,
+          'viewer-toggle-trajectory',
+          after: const Duration(milliseconds: 220),
+        );
+        expect(viewer.settings.showTrajectory, isTrue);
+        expect(viewer.trajectoryVisible, isTrue);
+
+        // Density = spatial voxel sampling (not a point budget): changing it
+        // re-samples the display cloud in place; camera stays untouched.
+        final camRotX = viewer.rotationX;
+        final camRotY = viewer.rotationY;
+        final camRotZ = viewer.rotationZ;
+        final camTranslation = viewer.translation;
+        final camScale = viewer.userScale;
+        expect(
+          viewer.displayPointCount,
+          12,
+          reason: 'standard density default',
+        );
+        await _tapKey(
+          tester,
+          'viewer-density-dense',
+          after: const Duration(milliseconds: 220),
+        );
+        expect(viewer.settings.density, ViewerDensity.dense);
+        expect(viewer.hasData, isTrue);
+        expect(viewer.rotationX, camRotX);
+        expect(viewer.rotationY, camRotY);
+        expect(viewer.rotationZ, camRotZ);
+        expect(viewer.translation, camTranslation);
+        expect(viewer.userScale, camScale);
+        expect(viewer.hasTrajectory, isTrue);
+        expect(viewer.trajectoryVisible, isTrue);
+        await _tapKey(
+          tester,
+          'viewer-density-sparse',
+          after: const Duration(milliseconds: 220),
+        );
+        expect(viewer.settings.density, ViewerDensity.sparse);
+        expect(viewer.hasData, isTrue);
+        expect(viewer.hasTrajectory, isTrue);
+        expect(viewer.rotationX, camRotX);
+        expect(viewer.translation, camTranslation);
+        await _tapKey(
+          tester,
+          'viewer-density-standard',
+          after: const Duration(milliseconds: 220),
+        );
+        expect(viewer.settings.density, ViewerDensity.standard);
         expect(viewer.displayPointCount, 12);
+        expect(viewer.rotationX, camRotX);
+        expect(viewer.rotationY, camRotY);
+        expect(viewer.translation, camTranslation);
+        expect(viewer.userScale, camScale);
 
         // Close with X → HUD + rail are back; still no legend.
         await _tapKey(
@@ -1164,7 +1288,12 @@ void main() {
         expect(_k('live-dock-again'), findsOneWidget);
         expect(_k('live-dock-open'), findsOneWidget);
         expect(_k('live-dock-change-mode'), findsOneWidget);
-        expect(_k('live-import-test'), findsOneWidget);
+        // No 导入测试 and no terminal speed row in the windowed dock.
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        expect(_k('live-dock-speed-row'), findsNothing);
+        expect(_k('live-dock-speed-0.5'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
         expect(_k('live-rail-fit'), findsOneWidget);
         expect(_k('live-rail-display'), findsOneWidget);
@@ -1376,7 +1505,8 @@ void main() {
 
         // Scroll to 查看 / 输出; no explanatory hint.
         await _scrollBy(tester, 'live-status-scroll', -300, times: 5);
-        expect(_text(tester, 'live-status-budget'), '25,000');
+        expect(_text(tester, 'live-status-density'), '标准 0.25m');
+        expect(_k('live-status-budget'), findsNothing);
         expect(_text(tester, 'live-status-display-points'), '12');
         expect(_text(tester, 'live-status-snapshot-points'), '12');
         expect(
@@ -1847,14 +1977,31 @@ void main() {
             reason: 'display overlay right-docked',
           );
           expect(settingsRect.left, greaterThan(800 * 0.5));
-          final callsBefore = h.parser.calls.length;
+          // Density chips (0.21): dense → standard; spatial re-sample, camera untouched.
+          final camX = h.viewer.rotationX;
+          final camY = h.viewer.rotationY;
+          final camT = h.viewer.translation;
+          final camS = h.viewer.userScale;
           await _tapKey(
             tester,
-            'viewer-budget-50000',
+            'viewer-density-dense',
             after: const Duration(milliseconds: 220),
           );
-          expect(h.viewer.settings.displayBudget, 50000);
-          expect(h.parser.calls.length, greaterThan(callsBefore));
+          expect(h.viewer.settings.density, ViewerDensity.dense);
+          expect(h.viewer.hasData, isTrue);
+          expect(h.viewer.rotationX, camX);
+          expect(h.viewer.rotationY, camY);
+          expect(h.viewer.translation, camT);
+          expect(h.viewer.userScale, camS);
+          await _tapKey(
+            tester,
+            'viewer-density-standard',
+            after: const Duration(milliseconds: 220),
+          );
+          expect(h.viewer.settings.density, ViewerDensity.standard);
+          expect(h.viewer.displayPointCount, 12);
+          expect(h.viewer.rotationX, camX);
+          expect(h.viewer.translation, camT);
           await _tapKey(
             tester,
             'overlay-close',
@@ -1977,10 +2124,12 @@ void main() {
           expect(_text(tester, 'control-metric-a'), '2,048');
           expect(_text(tester, 'live-metric-a'), '2,048');
           expect(_text(tester, 'live-fs-elapsed'), '00:05');
+          // No 导入测试 action on the terminal panel (replay starts from 文件).
+          expect(_k('live-import-test'), findsNothing);
+          expect(find.textContaining('导入'), findsNothing);
           for (final key in <String>[
             'live-dock-again',
             'live-dock-open',
-            'live-import-test',
             'live-dock-change-mode',
             'live-control-status',
             'live-control-display',
@@ -2147,21 +2296,7 @@ void main() {
           expect(find.byType(PointCloudViewer), findsNothing);
 
           // ---------- replay in fullscreen ----------
-          final src = File('${h.temp.path}/field_test.zz')
-            ..writeAsBytesSync(List<int>.filled(96, 7));
-          h.pickReplay = () async => [src.path];
-          await tester.ensureVisible(_k('live-import-test'));
-          await tester.pump();
-          await tester.tap(_k('live-import-test'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 30));
-          await _drive(
-            tester,
-            () =>
-                h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
-            maxRounds: 40,
-            reason: 'replay import did not start',
-          );
+          await _beginReplay(tester, h);
           expect(h.task.phase, TaskPhase.capturing);
           expect(h.task.isReplay, isTrue);
           for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
@@ -2298,9 +2433,9 @@ void main() {
     },
   );
 
-  group('replay speed (v0.20+) — 0.5× / 0.75× / 1× / 1.5× / 2×', () {
+  group('replay speed (v0.21) — active replay only; 0.5× / 0.75× / 1× / 1.5× / 2×', () {
     _liveTest(
-      'idle speed row: 0.75× default highlighted (5 chips), tap 2× stores it with no bridge call → replay starts at 2×; rail live-replay-speed; active 控制 panel on-the-fly 0.5× → bridge.setReplaySpeed + rail update; terminal replay chips → 1.5×; 再次建图 uses stored speed',
+      'active replay speed: default 0.75× (no idle chips); 控制 panel 5 chips on the fly; rail readout only while capturing (hidden stopping/terminal); terminal panel has no speed chips/导入测试; 再次建图 reuses last chosen 1.5×',
       (tester, h) async {
         Color chipFill(String key) => tester
             .widget<Material>(
@@ -2308,61 +2443,26 @@ void main() {
             )
             .color!;
 
-        // Idle windowed start card: 回放速度 row with 5 chips, default 0.75× selected.
+        // Idle: no speed row (the row only exists during an active replay), no 导入测试.
         expect(_k('live-start-card'), findsOneWidget);
-        expect(find.text('回放速度'), findsOneWidget);
-        expect(find.text('0.5×'), findsOneWidget);
-        expect(find.text('0.75×'), findsOneWidget);
-        expect(find.text('1×'), findsOneWidget);
-        expect(find.text('1.5×'), findsOneWidget);
-        expect(find.text('2×'), findsOneWidget);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-idle-speed-$v'), findsOneWidget);
-        }
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-idle-speed-row'), findsNothing);
+        expect(_k('live-idle-speed-0.75'), findsNothing);
+        expect(_k('live-import-test'), findsNothing);
         expect(h.task.replaySpeed, 0.75);
-        expect(chipFill('live-idle-speed-0.75'), PtColors.accentSurface);
-        expect(chipFill('live-idle-speed-1.0'), PtColors.surface);
-        expect(chipFill('live-idle-speed-2.0'), PtColors.surface);
-        expect(h.bridge.setReplaySpeedCount, 0);
-        expect(h.bridge.lastStartReplaySpeed, isNull);
 
-        // Choose 2× before importing: stored on the task, no bridge call yet.
-        await _tapKey(tester, 'live-idle-speed-2.0');
-        await tester.pump();
-        expect(h.task.replaySpeed, 2.0);
-        expect(h.bridge.setReplaySpeedCount, 0);
-        expect(h.bridge.lastReplaySpeedSet, isNull);
-        expect(chipFill('live-idle-speed-2.0'), PtColors.accentSurface);
-        expect(chipFill('live-idle-speed-0.75'), PtColors.surface);
-        expect(chipFill('live-idle-speed-1.0'), PtColors.surface);
-
-        // Starting the replay uses the chosen 2×.
-        final src = File('${h.temp.path}/field_test.zz')
-          ..writeAsBytesSync(List<int>.filled(96, 7));
-        h.pickReplay = () async => [src.path];
-        await tester.ensureVisible(_k('live-import-test'));
-        await tester.pump();
-        await tester.tap(_k('live-import-test'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        await _drive(
-          tester,
-          () => h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
-          maxRounds: 40,
-          reason: 'replay import did not start',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.task.isReplay, isTrue);
-        expect(h.bridge.lastStartReplaySpeed, 2.0);
-        expect(h.task.replayStatus.speed, 2.0);
+        // Default replay start → 0.75×.
+        await _beginReplay(tester, h);
+        expect(h.bridge.lastStartReplaySpeed, 0.75);
+        expect(h.task.replaySpeed, 0.75);
+        expect(h.task.replayStatus.speed, 0.75);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
-        // Fullscreen right rail: replay progress + current speed readout.
         expect(_k('live-right-info'), findsOneWidget);
         expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-        expect(_text(tester, 'live-replay-speed'), '2×');
+        expect(_text(tester, 'live-replay-speed'), '0.75×');
 
-        // 控制 panel (left-docked, rail stays visible): 回放速度 row with 4 chips.
+        // 控制 panel (left-docked, rail stays visible): 回放速度 row with 5 chips.
         await _tapKey(
           tester,
           'live-control-button',
@@ -2373,28 +2473,29 @@ void main() {
         for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
           expect(_k('live-control-speed-$v'), findsOneWidget);
         }
-        expect(chipFill('live-control-speed-2.0'), PtColors.accentSurface);
-        expect(chipFill('live-control-speed-0.75'), PtColors.surface);
+        expect(_k('live-control-speed-row'), findsOneWidget);
+        expect(chipFill('live-control-speed-0.75'), PtColors.accentSurface);
         expect(chipFill('live-control-speed-0.5'), PtColors.surface);
+        expect(chipFill('live-control-speed-2.0'), PtColors.surface);
 
-        // On the fly: 2× → 0.5× (bridge call + task + rail readout update).
-        await tester.ensureVisible(_k('live-control-speed-0.5'));
+        // On the fly: 0.75× → 2× (bridge call + task + rail readout update).
+        await tester.ensureVisible(_k('live-control-speed-2.0'));
         await tester.pump();
-        await tester.tap(_k('live-control-speed-0.5'));
+        await tester.tap(_k('live-control-speed-2.0'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 30));
         expect(h.bridge.setReplaySpeedCount, 1);
-        expect(h.bridge.lastReplaySpeedSet, 0.5);
-        expect(h.task.replaySpeed, 0.5);
-        expect(h.task.replayStatus.speed, 0.5);
-        expect(_text(tester, 'live-replay-speed'), '0.5×');
+        expect(h.bridge.lastReplaySpeedSet, 2.0);
+        expect(h.task.replaySpeed, 2.0);
+        expect(h.task.replayStatus.speed, 2.0);
+        expect(_text(tester, 'live-replay-speed'), '2×');
         expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
         expect(_k('live-right-info'), findsOneWidget);
-        expect(chipFill('live-control-speed-0.5'), PtColors.accentSurface);
-        expect(chipFill('live-control-speed-2.0'), PtColors.surface);
+        expect(chipFill('live-control-speed-2.0'), PtColors.accentSurface);
+        expect(chipFill('live-control-speed-0.75'), PtColors.surface);
         expect(_k('live-metrics-card'), findsOneWidget);
 
-        // On the fly again: 0.5× → 1.5×.
+        // On the fly again: 2× → 1.5× (the speed remembered for the next replay).
         await tester.tap(_k('live-control-speed-1.5'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 20));
@@ -2408,35 +2509,26 @@ void main() {
           reason: 'speed taps are silent',
         );
 
-        // Close panel; rail speed persists. Auto-finish → result → dismiss → terminal chrome.
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_text(tester, 'live-replay-speed'), '1.5×');
-        h.bridge.stopTelemetry = _telem(
-          running: false,
-          totalPoints: 1024,
-          matches: 40,
-        );
-        h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
-        h.bridge.replay = const ReplayStatus(
-          running: false,
-          finished: true,
-          sent: 10,
-          total: 10,
-          pointSent: 8,
-          imuSent: 2,
-          speed: 1.5,
-        );
-        await tester.pump(const Duration(milliseconds: 30));
-        await tester.pump(const Duration(milliseconds: 30));
-        await _settleIo(tester);
+        // Stop from the panel: stopping is no longer an active replay →
+        // speed chips + rail speed readout disappear at once; replay progress stays.
+        await tester.ensureVisible(_k('live-stop'));
+        await tester.pump();
+        await tester.tap(_k('live-stop'));
+        await tester.pump();
+        expect(h.task.phase, TaskPhase.stopping);
+        expect(find.text('正在收尾并保存…'), findsOneWidget);
+        expect(_k('live-control-speed-row'), findsNothing);
+        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
+          expect(_k('live-control-speed-$v'), findsNothing);
+        }
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-replay-speed'), findsNothing);
+        expect(_k('live-fs-replay'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         await _drive(
           tester,
           () => h.task.phase.isTerminal,
-          reason: 'replay finish did not auto-stop',
+          reason: 'replay stop did not finish',
         );
         await tester.pump(const Duration(milliseconds: 240));
         await tester.pump(const Duration(milliseconds: 40));
@@ -2446,35 +2538,37 @@ void main() {
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
+        // Terminal replay chrome: rail still shows progress, but no speed readout.
         expect(_k('live-right-info'), findsOneWidget);
-        expect(_text(tester, 'live-replay-speed'), '1.5×');
+        expect(find.textContaining('回放 '), findsOneWidget);
+        expect(_text(tester, 'live-fs-replay'), startsWith('回放 '));
+        expect(_k('live-replay-speed'), findsNothing);
 
-        // Terminal replay 控制 panel: speed chips present; choose 1.0× (stored only, no bridge call).
+        // Terminal replay 控制 panel: NO 回放速度 chips, NO 导入测试.
         await _tapKey(
           tester,
           'live-control-button',
           after: const Duration(milliseconds: 300),
         );
         expect(_k('live-right-info'), findsOneWidget);
+        expect(_k('live-control-speed-row'), findsNothing);
         for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-control-speed-$v'), findsOneWidget);
+          expect(_k('live-control-speed-$v'), findsNothing);
         }
-        expect(find.text('回放速度'), findsOneWidget);
-        await tester.ensureVisible(_k('live-control-speed-1.0'));
-        await tester.pump();
-        await tester.tap(_k('live-control-speed-1.0'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.replaySpeed, 1.0);
-        expect(
-          h.bridge.setReplaySpeedCount,
-          2,
-          reason: 'terminal choice is stored, not sent',
-        );
-        expect(_text(tester, 'live-replay-speed'), '1×');
-        expect(chipFill('live-control-speed-1.0'), PtColors.accentSurface);
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-replay-speed'), findsNothing);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        for (final key in <String>[
+          'live-dock-again',
+          'live-dock-open',
+          'live-dock-change-mode',
+          'live-exit-fullscreen',
+        ]) {
+          expect(_k(key), findsOneWidget, reason: key);
+        }
 
-        // 再次建图 starts a new replay at the stored 1.0×.
+        // 再次建图 reuses the last chosen speed (1.5×) with no terminal UI needed.
         final startsBefore = h.bridge.startReplayCount;
         await tester.ensureVisible(_k('live-dock-again'));
         await tester.pump();
@@ -2489,35 +2583,29 @@ void main() {
         );
         expect(h.task.phase, TaskPhase.capturing);
         expect(h.bridge.startReplayCount, startsBefore + 1);
-        expect(h.bridge.lastStartReplaySpeed, 1.0);
+        expect(h.bridge.lastStartReplaySpeed, 1.5);
+        expect(h.task.replaySpeed, 1.5);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
-        expect(_text(tester, 'live-replay-speed'), '1×');
+        // Active again → speed readout + chips are back.
+        expect(_text(tester, 'live-replay-speed'), '1.5×');
+        expect(_k('live-control-button'), findsOneWidget);
       },
       fullscreen: true,
     );
 
     _liveTest(
-      'windowed replay: default replay starts at 0.75×; HUD 回放速度 chips on the fly; terminal dock replay chips stored for 再次建图',
+      'windowed replay: default 0.75×; HUD 5 speed chips on the fly (0.75× highlighted); terminal dock has no speed row/chips and no 导入测试; 再次建图 reuses last chosen 1.5×',
       (tester, h) async {
-        final src = File('${h.temp.path}/field_test.zz')
-          ..writeAsBytesSync(List<int>.filled(96, 7));
-        h.pickReplay = () async => [src.path];
-        await tester.ensureVisible(_k('live-import-test'));
-        await tester.pump();
-        await tester.tap(_k('live-import-test'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        await _drive(
-          tester,
-          () => h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
-          maxRounds: 40,
-          reason: 'replay import did not start',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
+        Color chipFill(String key) => tester
+            .widget<Material>(
+              find.ancestor(of: _k(key), matching: find.byType(Material)).first,
+            )
+            .color!;
+
+        await _beginReplay(tester, h);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
-        // Untouched default → replay starts at 0.75× (no explicit choice made).
         expect(h.bridge.lastStartReplaySpeed, 0.75);
         expect(h.task.replaySpeed, 0.75);
         expect(h.task.replayStatus.speed, 0.75);
@@ -2525,25 +2613,27 @@ void main() {
         for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
           expect(_k('live-hud-speed-$v'), findsOneWidget);
         }
+        expect(find.text('回放速度'), findsOneWidget);
+        expect(chipFill('live-hud-speed-0.75'), PtColors.accentSurface);
+        expect(chipFill('live-hud-speed-1.5'), PtColors.surface);
         expect(
           _k('live-replay-speed'),
           findsNothing,
           reason: 'rail speed readout is fullscreen-only',
         );
-        expect(find.text('回放速度'), findsOneWidget);
 
-        // On the fly from the windowed HUD: 0.75× default → 1.5×.
-        expect(h.task.replaySpeed, 0.75);
+        // On the fly from the windowed HUD: 0.75× → 1.5×.
         await tester.ensureVisible(_k('live-hud-speed-1.5'));
         await tester.pump();
         await tester.tap(_k('live-hud-speed-1.5'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 30));
         expect(h.task.replaySpeed, 1.5);
+        expect(h.task.replayStatus.speed, 1.5);
         expect(h.bridge.lastReplaySpeedSet, 1.5);
         expect(h.bridge.setReplaySpeedCount, 1);
 
-        // Auto-finish → result → X → windowed terminal dock: speed chips for 再次建图.
+        // Auto-finish → result → X → windowed terminal dock: no speed row, no 导入测试.
         h.bridge.stopTelemetry = _telem(
           running: false,
           totalPoints: 1024,
@@ -2576,25 +2666,16 @@ void main() {
           after: const Duration(milliseconds: 240),
         );
         expect(_k('live-terminal-dock'), findsOneWidget);
-        expect(_k('live-dock-speed-0.5'), findsOneWidget);
+        expect(_k('live-dock-speed-row'), findsNothing);
         for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-dock-speed-$v'), findsOneWidget);
+          expect(_k('live-dock-speed-$v'), findsNothing);
         }
-        expect(find.text('回放速度'), findsOneWidget);
-        await tester.ensureVisible(_k('live-dock-speed-0.5'));
-        await tester.pump();
-        await tester.tap(_k('live-dock-speed-0.5'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.replaySpeed, 0.5);
-        expect(
-          h.bridge.setReplaySpeedCount,
-          1,
-          reason: 'terminal choice stored only',
-        );
-        final startsBefore = h.bridge.startReplayCount;
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
         await tester.ensureVisible(_k('live-dock-again'));
         await tester.pump();
+        final startsBefore = h.bridge.startReplayCount;
         await tester.tap(_k('live-dock-again'));
         await tester.pump();
         await _drive(
@@ -2606,42 +2687,31 @@ void main() {
         );
         expect(h.task.phase, TaskPhase.capturing);
         expect(h.bridge.startReplayCount, startsBefore + 1);
-        expect(h.bridge.lastStartReplaySpeed, 0.5);
+        expect(h.bridge.lastStartReplaySpeed, 1.5);
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        expect(_k('live-hud-speed-row'), findsOneWidget);
+        expect(_k('live-hud-speed-1.5'), findsOneWidget);
+        expect(h.task.replaySpeed, 1.5);
       },
     );
 
     for (final size in <Size>[const Size(1280, 720), const Size(914, 411)]) {
       final label = '${size.width.round()}×${size.height.round()}';
       _liveTest(
-        'replay speed compact at $label: active + terminal replay 控制 panels include 回放速度 without scrolling, actions direct-tappable; rail speed readout',
+        'active replay compact at $label: 5 speed chips + stop + actions inside the 控制 panel above the fold, direct taps; stopping hides chips; terminal replay panel has no speed chips/导入测试 and actions remain direct-tappable',
         (tester, h) async {
-          final src = File('${h.temp.path}/field_test.zz')
-            ..writeAsBytesSync(List<int>.filled(96, 7));
-          h.pickReplay = () async => [src.path];
-          await tester.ensureVisible(_k('live-import-test'));
-          await tester.pump();
-          await tester.tap(_k('live-import-test'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 30));
-          await _drive(
-            tester,
-            () =>
-                h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
-            maxRounds: 40,
-            reason: 'replay import did not start',
-          );
-          expect(h.task.phase, TaskPhase.capturing);
+          await _beginReplay(tester, h);
           await _pushTelemetry(
             tester,
             h,
             _telem(totalPoints: 1024, matches: 40),
           );
           expect(_k('live-right-info'), findsOneWidget);
-          // Default replay speed is 0.75× (the stable speed validated on device).
           expect(_text(tester, 'live-replay-speed'), '0.75×');
           expect(h.task.replaySpeed, 0.75);
 
-          // Active replay 控制 panel: all replay actions + speed chips above the fold.
+          // Active replay 控制 panel: 5 speed chips + stop + actions above the fold.
           await _tapKey(
             tester,
             'live-control-button',
@@ -2674,7 +2744,7 @@ void main() {
               r.bottom,
               lessThanOrEqualTo(panel.bottom + 0.5),
               reason:
-                  '$key must be inside the replay control panel without scrolling',
+                  '$key must be inside the active replay panel without scrolling',
             );
             expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
           }
@@ -2688,6 +2758,11 @@ void main() {
           await tester.tap(_k('live-stop'));
           await tester.pump();
           expect(h.task.phase, TaskPhase.stopping);
+          // Stopping: speed chips + rail readout hide immediately.
+          expect(_k('live-control-speed-row'), findsNothing);
+          expect(_k('live-control-speed-0.5'), findsNothing);
+          expect(find.text('回放速度'), findsNothing);
+          expect(_k('live-replay-speed'), findsNothing);
           await _drive(
             tester,
             () => h.task.phase.isTerminal,
@@ -2702,27 +2777,31 @@ void main() {
             after: const Duration(milliseconds: 240),
           );
           expect(_k('live-right-info'), findsOneWidget);
-          expect(_text(tester, 'live-replay-speed'), '1.5×');
+          expect(_k('live-replay-speed'), findsNothing);
+          expect(_text(tester, 'live-fs-replay'), startsWith('回放 '));
 
-          // Terminal replay 控制 panel: speed chips + primary actions above the fold.
+          // Terminal replay 控制 panel: no speed chips / no 导入测试; actions fit.
           await _tapKey(
             tester,
             'live-control-button',
             after: const Duration(milliseconds: 300),
           );
           expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-speed-row'), findsNothing);
+          for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
+            expect(_k('live-control-speed-$v'), findsNothing);
+          }
+          expect(find.text('回放速度'), findsNothing);
+          expect(_k('live-control-speed-row'), findsNothing);
+          expect(_k('live-import-test'), findsNothing);
+          expect(find.textContaining('导入'), findsNothing);
           final tpanel = tester.getRect(_k('overlay-panel'));
           expect(tpanel.left, closeTo(10, 1.5));
           expect(tpanel.top, 10);
           expect(tpanel.bottom, lessThanOrEqualTo(size.height - 9.5));
           for (final key in <String>[
-            'live-control-speed-0.5',
-            'live-control-speed-0.75',
-            'live-control-speed-1.0',
-            'live-control-speed-1.5',
-            'live-control-speed-2.0',
             'live-dock-again',
-            'live-import-test',
+            'live-dock-open',
             'live-dock-change-mode',
             'live-exit-fullscreen',
           ]) {
@@ -2732,21 +2811,11 @@ void main() {
               r.bottom,
               lessThanOrEqualTo(tpanel.bottom + 0.5),
               reason:
-                  '$key must be inside the replay terminal panel without scrolling',
+                  '$key must be inside the terminal replay panel without scrolling',
             );
             expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
           }
-          // Direct tap terminal speed chip (stored only) → rail updates; then exit directly.
-          await tester.tap(_k('live-control-speed-2.0'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.replaySpeed, 2.0);
-          expect(
-            h.bridge.lastReplaySpeedSet,
-            1.5,
-            reason: 'terminal speed is stored, not sent',
-          );
-          expect(_text(tester, 'live-replay-speed'), '2×');
+          // Direct tap exit fullscreen (no scroll) + terminal change-mode still works.
           await tester.tap(_k('live-exit-fullscreen'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 240));
@@ -2759,42 +2828,25 @@ void main() {
     }
 
     _liveTest(
-      '1.3x 800×360 replay speed: idle chips fit; fullscreen rail speed readout; control panel speed chip + stop reachable via scroll; terminal replay chips present, no overflow',
+      '1.3x 800×360: idle card shorter (no import/speed); active replay rail 0.75×, control panel speed chips reachable via scroll, on-the-fly 2×; stopping/terminal hide chips & readout; terminal replay panel has no speed/import',
       (tester, h) async {
-        // Idle 1.3×: 回放速度 row fits in the start card (overflow would fail here).
+        // Idle 1.3×: simplified start card — no import button, no speed row.
         expect(_k('live-start-card'), findsOneWidget);
-        expect(_k('live-idle-speed-0.5'), findsOneWidget);
-        expect(_k('live-idle-speed-0.75'), findsOneWidget);
-        expect(_k('live-idle-speed-2.0'), findsOneWidget);
-        expect(find.text('回放速度'), findsOneWidget);
-        expect(find.text('0.75×'), findsOneWidget);
-        expect(h.task.replaySpeed, 0.75);
-        await _tapKey(tester, 'live-idle-speed-0.5');
-        await tester.pump();
-        expect(h.task.replaySpeed, 0.5);
+        expect(_k('live-start'), findsOneWidget);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        expect(_k('live-idle-speed-row'), findsNothing);
+        expect(_k('live-idle-speed-0.75'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
 
-        final src = File('${h.temp.path}/field_test.zz')
-          ..writeAsBytesSync(List<int>.filled(96, 7));
-        h.pickReplay = () async => [src.path];
-        await tester.ensureVisible(_k('live-import-test'));
-        await tester.pump();
-        await tester.tap(_k('live-import-test'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        await _drive(
-          tester,
-          () => h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
-          maxRounds: 40,
-          reason: 'replay import did not start',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.bridge.lastStartReplaySpeed, 0.5);
+        await _beginReplay(tester, h);
+        expect(h.bridge.lastStartReplaySpeed, 0.75);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
         expect(_k('live-right-info'), findsOneWidget);
-        expect(_text(tester, 'live-replay-speed'), '0.5×');
+        expect(_text(tester, 'live-replay-speed'), '0.75×');
 
-        // Active panel at 1.3×: scrolls; speed chip + stop + exit remain reachable.
+        // Active panel at 1.3×: scrolls; 5 speed chips + stop + exit reachable.
         await _tapKey(
           tester,
           'live-control-button',
@@ -2802,7 +2854,9 @@ void main() {
         );
         expect(_k('live-right-info'), findsOneWidget);
         await _scrollBy(tester, 'live-control-scroll', -200, times: 4);
-        expect(_k('live-control-speed-2.0'), findsOneWidget);
+        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
+          expect(_k('live-control-speed-$v'), findsOneWidget, reason: v);
+        }
         await tester.ensureVisible(_k('live-control-speed-2.0'));
         await tester.pump();
         await tester.tap(_k('live-control-speed-2.0'));
@@ -2815,35 +2869,16 @@ void main() {
         await tester.pump();
         expect(_k('live-stop'), findsOneWidget);
         expect(_k('live-exit-fullscreen'), findsOneWidget);
-        expect(_k('live-right-info'), findsOneWidget);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-
-        // Auto-finish → result → X → terminal replay panel at 1.3×.
-        h.bridge.stopTelemetry = _telem(
-          running: false,
-          totalPoints: 1024,
-          matches: 40,
-        );
-        h.bridge.replay = const ReplayStatus(
-          running: false,
-          finished: true,
-          sent: 10,
-          total: 10,
-          pointSent: 8,
-          imuSent: 2,
-          speed: 2.0,
-        );
-        await tester.pump(const Duration(milliseconds: 30));
-        await tester.pump(const Duration(milliseconds: 30));
-        await _settleIo(tester);
+        await tester.tap(_k('live-stop'));
+        await tester.pump();
+        expect(h.task.phase, TaskPhase.stopping);
+        expect(_k('live-control-speed-0.5'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-replay-speed'), findsNothing);
         await _drive(
           tester,
           () => h.task.phase.isTerminal,
-          reason: 'replay finish did not auto-stop',
+          reason: 'replay stop did not finish',
         );
         await tester.pump(const Duration(milliseconds: 240));
         await tester.pump(const Duration(milliseconds: 40));
@@ -2854,7 +2889,9 @@ void main() {
           after: const Duration(milliseconds: 240),
         );
         expect(_k('live-right-info'), findsOneWidget);
-        expect(_text(tester, 'live-replay-speed'), '2×');
+        expect(_k('live-replay-speed'), findsNothing);
+
+        // Terminal replay 控制 panel at 1.3×: no speed row/import; actions present.
         await _tapKey(
           tester,
           'live-control-button',
@@ -2862,18 +2899,27 @@ void main() {
         );
         expect(_k('live-right-info'), findsOneWidget);
         await _scrollBy(tester, 'live-control-scroll', -260, times: 6);
-        expect(_k('live-control-speed-0.5'), findsOneWidget);
-        expect(_k('live-control-speed-0.75'), findsOneWidget);
-        expect(_k('live-control-speed-2.0'), findsOneWidget);
-        expect(_k('live-dock-again'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        await tester.ensureVisible(_k('live-control-speed-1.0'));
+        expect(_k('live-control-speed-row'), findsNothing);
+        expect(_k('live-control-speed-0.5'), findsNothing);
+        expect(_k('live-control-speed-2.0'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        for (final key in <String>[
+          'live-dock-again',
+          'live-dock-open',
+          'live-dock-change-mode',
+          'live-exit-fullscreen',
+        ]) {
+          expect(_k(key), findsOneWidget, reason: key);
+        }
+        await tester.ensureVisible(_k('live-exit-fullscreen'));
         await tester.pump();
-        await tester.tap(_k('live-control-speed-1.0'));
+        await tester.tap(_k('live-exit-fullscreen'));
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.replaySpeed, 1.0);
-        expect(_text(tester, 'live-replay-speed'), '1×');
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(h.exitFullscreenCalls, 1);
+        expect(_k('overlay-panel'), findsNothing);
       },
       size: const Size(800, 360),
       textScale: 1.3,
@@ -3236,72 +3282,74 @@ void main() {
     );
   });
 
-  group('导入测试 / replay', () {
+  group('replay start via file page (no 导入测试 on live page)', () {
     _liveTest(
-      '导入测试: cancelled picker is silent; non-recording pick → SnackBar 未导入可回放的 .zz / .pcap 文件; stays idle',
+      'no 导入测试 / no replay-speed chips anywhere outside active replay: idle card, windowed HUD, terminal dock; idle card is just 状态 + mode switch + start',
       (tester, h) async {
-        // Cancelled picker → nothing happens, no message.
-        h.pickReplay = () async => null;
+        // Idle: simplified start card — no 导入测试, no 回放速度 chips.
+        expect(_k('live-start-card'), findsOneWidget);
+        expect(_k('live-start'), findsOneWidget);
+        expect(_k('live-mode-live'), findsOneWidget);
+        expect(_k('live-mode-archive'), findsOneWidget);
+        expect(_k('live-status-button'), findsOneWidget);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.text('导入测试'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        expect(_k('live-idle-speed-row'), findsNothing);
+        expect(_k('live-idle-speed-0.5'), findsNothing);
+        expect(_k('live-idle-speed-0.75'), findsNothing);
+        expect(_k('live-idle-speed-1.0'), findsNothing);
+        expect(_k('live-idle-speed-1.5'), findsNothing);
+        expect(_k('live-idle-speed-2.0'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
+        expect(find.text('0.75×'), findsNothing);
+        // The default speed is still stored on the task for the next replay.
+        expect(h.task.replaySpeed, 0.75);
+
+        // Windowed live capture (non-replay): HUD has no speed row / import.
+        await _startTask(tester, h);
+        expect(_k('live-hud-panel'), findsOneWidget);
+        expect(_k('live-hud-speed-row'), findsNothing);
+        expect(_k('live-hud-speed-0.5'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-replay-indicator'), findsNothing);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+
+        // Windowed terminal dock: no 导入测试, no speed row; actions remain.
+        await _pushTelemetry(tester, h, _telem());
+        await _stopTask(tester, h);
         await _tapKey(
           tester,
-          'live-import-test',
-          after: const Duration(milliseconds: 80),
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
         );
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(SnackBar), findsNothing);
-        expect(h.task.phase, TaskPhase.idle);
-        expect(find.text('导入测试'), findsOneWidget);
-
-        // Non-recording pick (real file but .txt) → importedCount 0 → SnackBar.
-        final txt = File('${h.temp.path}/notes.txt')
-          ..writeAsStringSync('hello');
-        h.pickReplay = () async => [txt.path];
-        await tester.tap(_k('live-import-test'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 60));
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(h.task.phase, TaskPhase.idle);
-        expect(h.task.isReplay, isFalse);
-        expect(find.text('未导入可回放的 .zz / .pcap 文件'), findsOneWidget);
-        // SnackBar floats over the viewer (top), not over the left panel.
-        final snackRect = tester.getRect(find.text('未导入可回放的 .zz / .pcap 文件'));
-        final panelRect = tester.getRect(_k('live-start-card'));
-        expect(snackRect.left, greaterThanOrEqualTo(panelRect.right + 8));
+        expect(_k('live-terminal-dock'), findsOneWidget);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        expect(_k('live-dock-speed-row'), findsNothing);
+        expect(_k('live-dock-speed-0.5'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
+        expect(_k('live-dock-again'), findsOneWidget);
+        expect(_k('live-dock-open'), findsOneWidget);
+        expect(_k('live-dock-change-mode'), findsOneWidget);
       },
     );
 
     _liveTest(
-      '导入测试 valid .zz → imported, replay HUD (回放测试 · file / sent-total 包 / 回放建图中, no waiting), auto-finish → 建图完成, 再次建图 replays again, stop cancels replay',
+      'replay via task.startReplay (same call as 文件 → 回放测试): replay HUD progress/indicator, auto-finish → 建图完成, 再次建图 replays again, manual stop cancels; no 导入测试 in terminal dock',
       (tester, h) async {
         final task = h.task;
         final bridge = h.bridge;
-        final src = File('${h.temp.path}/field_test.zz')
-          ..writeAsBytesSync(List<int>.filled(96, 7));
-        h.pickReplay = () async => [src.path];
-
-        // Tap 导入测试 (idle) and drive the real import copy + start.
-        await tester.ensureVisible(_k('live-import-test'));
-        await tester.pump();
-        await tester.tap(_k('live-import-test'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        await _drive(
-          tester,
-          () => task.phase == TaskPhase.capturing || task.phase.isTerminal,
-          maxRounds: 40,
-          reason: 'replay import did not start capturing',
-        );
-        expect(task.phase, TaskPhase.capturing);
-        expect(task.isReplay, isTrue);
+        final srcPath = await _beginReplay(tester, h);
         expect(task.replayFileName, isNotNull);
         expect(task.replayFileName, contains('field_test'));
         expect(bridge.startReplayCount, 1);
-        expect(
-          _norm(bridge.replayPaths.single),
-          _norm('${h.externalDir.path}/ZZ/${task.replayFileName}'),
-        );
+        expect(_norm(bridge.replayPaths.single), _norm(srcPath));
         expect(File(bridge.replayPaths.single).existsSync(), isTrue);
         expect(bridge.lastEngine, 'fastlio2');
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
 
         // Replay HUD: status pill 回放建图中, indicator + progress, no waiting.
         await _settleIo(tester);
@@ -3359,6 +3407,8 @@ void main() {
           imuSent: 2,
         );
         await tester.pump(const Duration(milliseconds: 30));
+        await tester.pump(const Duration(milliseconds: 30));
+        await _settleIo(tester);
         await _drive(
           tester,
           () => task.phase.isTerminal,
@@ -3376,7 +3426,7 @@ void main() {
         expect(find.text('再次建图'), findsOneWidget);
         expect(find.text('查看地图'), findsOneWidget);
 
-        // Dismiss → terminal dock keeps replay origin; 再次建图 retries replay.
+        // Dismiss → terminal dock keeps replay origin; no 导入测试 / speed chips.
         await _tapKey(
           tester,
           'overlay-close',
@@ -3384,6 +3434,11 @@ void main() {
         );
         expect(_k('live-terminal-dock'), findsOneWidget);
         expect(_k('live-dock-points'), findsOneWidget);
+        expect(_k('live-import-test'), findsNothing);
+        expect(find.textContaining('导入'), findsNothing);
+        expect(_k('live-dock-speed-row'), findsNothing);
+        expect(_k('live-dock-speed-0.5'), findsNothing);
+        expect(find.text('回放速度'), findsNothing);
         final replayStartsBefore = bridge.startReplayCount;
         await tester.ensureVisible(_k('live-dock-again'));
         await tester.pump();
@@ -3655,10 +3710,13 @@ void main() {
           expect(tpanel.right, lessThan(infoRect.left - 40));
           expect(tpanel.bottom, lessThanOrEqualTo(size.height - 9.5));
           expect(_k('live-dock-result-title'), findsOneWidget);
+          // No 导入测试 action / no speed row on the live terminal panel.
+          expect(_k('live-import-test'), findsNothing);
+          expect(find.textContaining('导入'), findsNothing);
+          expect(_k('live-control-speed-row'), findsNothing);
           for (final key in <String>[
             'live-dock-again',
             'live-dock-open',
-            'live-import-test',
             'live-dock-change-mode',
             'live-control-status',
             'live-control-display',
@@ -3928,7 +3986,9 @@ void main() {
           );
           expect(_k('live-terminal-dock'), findsOneWidget);
           expect(_k('live-dock-again'), findsOneWidget);
-          expect(_k('live-import-test'), findsOneWidget);
+          expect(_k('live-import-test'), findsNothing);
+          expect(find.textContaining('导入'), findsNothing);
+          expect(_k('live-dock-speed-row'), findsNothing);
           expect(_k('live-rail-display'), findsOneWidget);
 
           await _tapKey(
