@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
 import '../../core/formatters.dart';
@@ -233,6 +233,15 @@ class LiveTerminalDock extends StatelessWidget {
                     value: elapsed,
                     valueKey: const ValueKey<String>('live-dock-elapsed'),
                   ),
+                  // 跟随位姿 — windowed terminal dock for live-mapping tasks
+                  // only (hidden for 保存录包 archive tasks).
+                  if (live) ...<Widget>[
+                    const SizedBox(height: 6),
+                    FollowPoseRow(
+                      following: task.followPose,
+                      onChanged: task.setFollowPose,
+                    ),
+                  ],
                 ],
               ),
             ),

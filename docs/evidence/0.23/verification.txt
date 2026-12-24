@@ -1,0 +1,129 @@
+MobileScaner 0.23.0+32 — live pose-follow view: local ≈5 m near-field window that moves with the path, 5 m reference ring, follow/global toggle
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion · GitHub push authorised.
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader (host idle during replay).
+
+== GitHub ==
+- 0.21.0 (1d45a70) and 0.22.0 (01501ad) were pushed to origin/main and origin/feature/live-capture-fusion.
+- 0.23.0 is committed and pushed the same way after this verification (main fast-forward; feature branch same commit).
+
+== Final APK ==
+releases/mobilescaner-0.23.0-debug.apk
+size 134,308,942 B · SHA-256 D5FEC0EE1D7C22E120C4E264F16B9FC995B47427CE558581C00E79EDFFE11F1D
+package com.pointtrail.flutter · versionCode 32 · versionName 0.23.0 · label MobileScaner
+native-code arm64-v8a + x86_64 · no zip hole (largest gap checked).
+Final checks: dart format --output=none --set-exit-if-changed lib test → 72 files, 0 changed · flutter analyze → No issues found ·
+flutter test → **251 tests passed** (acq 20 / live 36 / files+license 110 / engine 10 / task 22 / viewer+root 53).
+Final build: build/fusion-build-0.23a.log; full test log: build/test-0.23-final.log. APK installed & exercised on the emulator.
+No lib source changed after the build (only tests were formatted afterwards); evidence from this build.
+
+== User request (0.23) ==
+"我的 PCD 实时建模的逻辑：首先将我的比例放大到大概 5M 左右；其次画面最好随着我的移动路径的变化而变化，而不是固定的视角。
+ 本质目的是方便使用人员知道自己对于附近的建模的质量。如果有更好的方案更符合人员进行操作的方案，也添加进去。"
+Interpretation implemented: **"约 5M" = a local ≈5 m near-field view radius around the current pose** (short side at
+default zoom; effectively zoomed in from the old 3× global view whose radius was ~13 m), plus the live viewport now
+**follows the newest tracked pose along the path** so the operator always sees the local modelling quality around
+themselves. A 5 m cyan reference ring + explicit 跟随/全局 toggle were added as operator aids. (If "5M" was meant as a 5×
+zoom factor instead of 5 m: pinch-zoom changes the visible radius while still following; the constant
+kViewerFollowRangeMeters=5.0 / kViewerFollowSceneHalfExtent=15.0 is the single tuning point.)
+
+== Implementation (lead: viewer + task; ui-dev: live toggle + live tests) ==
+Viewer — lib/viewer/point_cloud_viewer.dart:
+- New constants: kViewerFollowRangeMeters = 5.0; kViewerFollowSceneHalfExtent = 5.0 * kViewerDefaultUserScale = 15.0;
+  kViewerFollowRingSegments = 40. kViewerDefaultUserScale stays 3.0 (post viewer unchanged).
+- State: `_followEnabled` (preference, default false) + `_followSource` (latest tracked pose, world/PCD coords).
+  Getters: followEnabled, followActive (= enabled && pose known), followPoseSource, followRangeMeters (5.0).
+- `setFollowEnabled(bool)`: ON + pose → Capture default camera + pivot = latest pose + fixed local bounds
+  [±15 m] ⇒ visible short-side radius = 15 / 3.0 = 5 m (10 m tall local window; ~22 m wide horizontally at 2400×1080).
+  ON without pose → normal global view until a pose arrives. OFF → default camera + pivot origin + normal whole-map
+  bounds (previous 3× global overview). Camera is re-applied so the scale is predictable; pinch/rotate remain free.
+- `updateLivePose(sourcePose)`: validates finite x/y/z; stores pose even while follow OFF (so turning ON catches up at
+  once); while ON moves pivot = _toViewerAxes(pose), rebuilds fixed local bounds; first pose applies default camera;
+  subsequent poses preserve user's rotation / pinch-zoom / translation. Same pose → no repaint.
+- `_rebuildSceneBounds()`: when followActive → symmetric ±15 m bounds (independent of map size; 60 m far points do not
+  change local scale); otherwise old whole-map bounds around pivot.
+- `resetView()` (适配): default camera; followActive → pivot latest pose + local bounds; else pivot origin + global.
+- `beginLivePreview()` (session/revision reset): pivot = latest follow pose when following; local bounds; trajectory kept.
+- `loadSnapshot()`: first-load pivot honours followActive when a pose exists (so final PCD keeps the pose-centred local
+  window); empty-cloud branch too; firstLoad flag false when preview data already showed → camera kept.
+- `clear()`: clears `_followSource` (followActive false; preference kept until host sets it).
+- `buildFigures()`: while followActive && showAxes, adds a 40-segment cyan ring (Color 0x6600E5FF, width 1.4) radius 5 m on
+  the horizontal plane (viewer x/z, y=0 = pose height) around the pose, under the trajectory/axes. Tied to 坐标轴 switch.
+- Post viewer: never calls setFollowEnabled → followEnabled false, followActive false → identical global 3× behaviour and
+  no ring; all 0.21/0.22 post-viewer tests unchanged/passing.
+TaskController — lib/task/mapping_task_controller.dart:
+- `bool _followPose = true` (default ON), getter `followPose`, `setFollowPose(bool)` → viewer.setFollowEnabled + notify.
+- startTask: resets `_followPose = true`; after `_viewer.clear()` calls `_viewer.setFollowEnabled(true)` (no pose yet →
+  global warm-up fallback). So every new task (live/replay/再次建图/retry) defaults to follow ON, previous pose cleared.
+- `_readTrajectory`: after parsing tracked poses, if non-empty → `_viewer.updateLivePose(points.last)` (before the
+  trajectory-count branch, so even 1 pose starts following); then existing setTrajectory when count changes.
+- archive mode unaffected (no live viewer); `clearResult` leaves preference/viewer as-is until next start.
+UI (ui-dev) — lib/ui/live/:
+- New `FollowPoseRow` (live_widgets.dart): pin icon + `跟随位姿` + trailing `约5m` (ON, accent) / `全局` (OFF, muted) +
+  small Switch; whole row tappable key `live-follow-toggle`, wrapper key `live-follow-row`; semantics
+  `跟随当前位姿（局部约5m）` / `切换为全局视角`; 32 high, compact Capture light style.
+- Rendered for liveMapping only (real capture + replay): fullscreen 控制 panel active (after session line, before
+  live-stop) & terminal (after session line, before 再次建图 row); windowed LiveHud; windowed terminal dock. Hidden for
+  archive in all four places and absent from idle/rail/data pill (0.22 rail collapse unchanged).
+- Toggle calls task.setFollowPose(!following); value reflects task.followPose. Terminal toggle lets operator flip to
+  全局 to inspect the whole map before 再次建图; next task resets ON.
+
+== Tests (251) ==
+- Viewer controller (+2, now 53 incl. root): follow default off; ON without pose no-op; first pose → pivot = pose,
+  sceneBounds ±15 (= 5 m radius at 3.0×); camera default on first pose; rotate/zoom/translation kept across pose updates;
+  far 60 m appended points do not enlarge local window; OFF → pivot origin & whole-map bounds; poses stored while OFF; ON
+  catches up; 适配 in follow re-centres pose at local scale; clear drops pose; 5 m ring only while follow+axes (40 lines,
+  color), hidden when axes off or follow off; trajectory kept; beginLivePreview keeps pose/local window/trajectory;
+  preview append keeps pose & local bounds.
+- Task controller (+1, now 22): default follow ON; preview cloud far points; trajectory CSV → followActive, pivot latest
+  pose, bounds ±15, userScale 3.0; newer pose moves pivot, far cloud does not enlarge local window; setFollowPose(false) →
+  global bounds >50 m / pivot origin; ON → latest pose local; final loadSnapshot keeps follow pivot/local; new task resets
+  follow ON and clears previous pose; followEnabled true after start.
+- Live (+3, now 36): fullscreen follow+trajectory default ON/约5m, pivot/sceneBounds assertions, toggle OFF/ON, terminal
+  persistence, 再次建图 resets ON; fullscreen live without trajectory row present default ON, toggle; archive has no row
+  anywhere; windowed HUD/dock rows; fit with follow row at 914×411 / 1280×720 +1.3× / 800×360 1.3×; previous rail/speed/
+  density/trajectory tests still pass. files+license 110, engine 10, acq 20 unchanged.
+- dart format 72 files 0 changed; flutter analyze clean.
+
+== Emulator walkthrough / runs (0.75× default) ==
+FAILED first attempt — L_20261224_153216_H (replay started 15:32:18): took two active screenshots (9 s, 15 s) then opened
+  控制 and took a third; final telemetry pointReceived 43,601/47,096 = 92.6%, processed 222, totalPoints 92,399,
+  mapPoints 0, matches 0, tracked=false; PCD 1,478,541 B. Follow view was visibly working & moving before sync loss.
+  (AVD timing sensitivity: mid-replay interactions/screenshots; same class of flake as documented in 0.20/0.21.)
+CLEAN retry — L_20261224_153335_H (replay started 15:33:36.9): only two quick screenshots during replay, control opened
+  after completion. Final telemetry: pointReceived 46,040/47,096 = 97.8% · imuReceived 4,560 · inputDropped 1 ·
+  processed 227 · totalPoints **281,187** · mapPoints 6,450 · matches **750** · 83.5 ms · **tracked=true** ·
+  PCD 4,499,151 B (4.29 MB) / POINTS 281,187 / SHA-256
+  46FB0949D61D012821CD36F423EED9ECD594C082DDB9A0479D519708A922BB8C · 用时 00:32. Sidecar trajectory 37,061 B.
+- Walkthrough (run 2; evidence 01–05):
+  * replay starts 0.75× from 文件→录包→回放测试; warm-up before first pose uses normal global view; first tracked pose
+    switches to local ≈5 m follow.
+  * 01 (~00:09): local window around pose; dense zoomed cloud, cyan 5 m ring, gold path at centre; only 控制 + 数据 pill.
+  * 02 (~00:15): view has scrolled with the path — later cloud region now at centre/ring; far/history parts out of the
+    local window; still centred on current pose, ring/axes/pivot centred.
+  * result 04: local follow view at final pose with ring + full gold path loop; card 281,187 / 750 / 83.5 ms / 用时 00:32.
+  * close result → open 控制: 03 shows 跟随位姿 / 约5m / switch ON; local detailed cloud at final pose; 281,187 / 750 /
+    83.5 ms.
+  * tap 跟随位姿 row (actual 506,654) → OFF: 05 shows 全局, switch off, default global 3× view (small whole cloud + far
+    orange cluster), ring gone, pivot origin. Toggle ON returns to pose-centred 5 m view (widget-tested; 04/01 show ON).
+  * post viewer was not re-exercised on the emulator this round; its code path is untouched and followEnabled defaults false
+    (controller tests + all 0.22 post-viewer tests pass).
+
+== Limits / notes ==
+- Only Android emulator; no real phone. AVD is timing sensitive: one 0.75× follow run lost tracking while screenshots/
+  control were being touched mid-replay; immediate clean retry tracked at 97.8%. 1× still not retested; default 0.75;
+  same-process 再次建图 limitation from 0.20 remains (follow reset tested with mocks/widgets only).
+- Follow uses **position only** (no automatic heading/yaw rotation) to avoid disorientation; viewport pans with the path,
+  rotation/zoom remain user-controlled. The 5 m window is the visible short-side radius at default 3.0×; pinch changes the
+  visible radius while still following; 适配 re-applies the 5 m local default. Global = old 3× overview (not fit-all);
+  pinch or 适配 for more.
+- Current pose is the pivot while following (amber pivot + gold newest marker centred). Double-tap pivot / 旋转中心归零
+  can move the pivot, but the next tracked pose re-centres it (follow ON); toggle 全局 to inspect another pivot.
+- Final result / terminal keep the pose-centred local follow view (04) for checking the last area; toggle 跟随位姿 → 全局
+  in the terminal 控制 panel (05) to inspect the whole map. Post PCD viewer still opens in global 3× (unchanged).
+- In follow mode the 5 m cyan ring is shown only while 坐标轴 is on; turning axes off hides ring too. The ring is a scale
+  cue, not a boundary (data/selection/density unaffected; all points retained).
+- Follow preference is reset to ON at the start of every new task; toggling OFF in terminal persists until that next start.
+  Archive mode hides the toggle (no live viewer).
+- Only emulator screenshot verification of the follow motion (01→02); no video/FPS trace. No golden pixel tests.
+- 0.21/0.22 behaviour retained: collapsible right data rail (collapsed default), post viewer display/tools split, voxel
+  density/all-points retention, optional trajectory, file 全选, Capture icon, active-replay-only speed.

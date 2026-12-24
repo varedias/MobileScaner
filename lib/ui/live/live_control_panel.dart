@@ -69,7 +69,17 @@ class LiveActiveControlPanel extends StatelessWidget {
           LiveMetricsStrip(task: task, keyPrefix: 'control-'),
           const SizedBox(height: 7),
           LiveSessionLine(task: task),
-          const SizedBox(height: 10),
+          // 跟随位姿 — live-mapping tasks only (real capture + replay); hidden
+          // for 保存录包 archive tasks. Default ON: camera follows the current
+          // pose with a local ~5m near-field view; OFF = global overview.
+          if (task.mode == CaptureOutputMode.liveMapping) ...<Widget>[
+            const SizedBox(height: 5),
+            FollowPoseRow(
+              following: task.followPose,
+              onChanged: task.setFollowPose,
+            ),
+          ],
+          const SizedBox(height: 8),
           LiveActionButton(
             key: const ValueKey<String>('live-stop'),
             label: liveStopLabel(task),
@@ -219,7 +229,16 @@ class LiveTerminalControlPanel extends StatelessWidget {
           LiveMetricsStrip(task: task, keyPrefix: 'control-'),
           const SizedBox(height: 7),
           LiveSessionLine(task: task),
-          const SizedBox(height: 10),
+          // Terminal live-mapping task: switch between 跟随位姿 (约5m local) and
+          // the 全局 overview to inspect the whole map. Hidden for archive.
+          if (task.mode == CaptureOutputMode.liveMapping) ...<Widget>[
+            const SizedBox(height: 5),
+            FollowPoseRow(
+              following: task.followPose,
+              onChanged: task.setFollowPose,
+            ),
+          ],
+          const SizedBox(height: 8),
           Row(
             children: <Widget>[
               Expanded(

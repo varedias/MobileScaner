@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
 import '../../task/mapping_task_controller.dart';
 import '../../theme.dart';
@@ -537,6 +537,104 @@ class _SpeedChip extends StatelessWidget {
                     ),
                   ),
                 ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact `跟随位姿` switch row for live-mapping tasks (Capture light style):
+/// pin icon + label + trailing small state value (`约5m` while following the
+/// current pose / `全局` for the global overview) + a small switch. Whole row
+/// is the tap target (`live-follow-toggle`); the switch itself is decorative
+/// (pointer-ignored) so one tap toggles exactly once. No prose.
+///
+/// Shown in the fullscreen 控制 panel (active + terminal), the windowed HUD
+/// and the windowed terminal dock — live-mapping (real capture + replay) only;
+/// hidden for 保存录包 (archive) tasks and idle. Semantics: `跟随当前位姿（局部约5m）`
+/// when on / `切换为全局视角` when off.
+class FollowPoseRow extends StatelessWidget {
+  const FollowPoseRow({
+    super.key,
+    required this.following,
+    required this.onChanged,
+  });
+
+  final bool following;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = following ? '约5m' : '全局';
+    return Semantics(
+      key: const ValueKey<String>('live-follow-row'),
+      container: true,
+      toggled: following,
+      label: following ? '跟随当前位姿（局部约5m）' : '切换为全局视角',
+      child: ExcludeSemantics(
+        child: InkWell(
+          key: const ValueKey<String>('live-follow-toggle'),
+          onTap: () => onChanged(!following),
+          borderRadius: BorderRadius.circular(8),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 32),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+              child: Row(
+                children: <Widget>[
+                  const Icon(
+                    Icons.near_me_outlined,
+                    size: 15,
+                    color: PtColors.accent,
+                  ),
+                  const SizedBox(width: 5),
+                  const Expanded(
+                    child: Text(
+                      '跟随位姿',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                        color: PtColors.textSoft,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    value,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                      color: following ? PtColors.accent : PtColors.muted,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IgnorePointer(
+                    child: SizedBox(
+                      width: 36,
+                      height: 22,
+                      child: FittedBox(
+                        fit: BoxFit.contain,
+                        child: Switch(
+                          value: following,
+                          onChanged: onChanged,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

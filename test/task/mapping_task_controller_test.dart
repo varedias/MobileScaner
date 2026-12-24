@@ -117,7 +117,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.22.0');
+      expect(task.version, '0.23.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -836,6 +836,136 @@ void main() {
           reason: 'post viewer needs the trajectory next to the PCD',
         );
         expect(sidecar.readAsStringSync(), contains('1.2,1,1,2,3'));
+      },
+    );
+  });
+
+  group('live pose-follow view (v0.23)', () {
+    late String pcapPath;
+
+    setUp(() {
+      pcapPath = '${temp.path}/follow_test.zz';
+      File(pcapPath).writeAsBytesSync(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
+    });
+
+    test(
+      'follow defaults ON, tracks the latest tracked pose at local ~5 m, toggles global, survives final load and resets ON for a new task',
+      () async {
+        buildTask(
+          snapshotInterval: const Duration(seconds: 30),
+          previewInterval: const Duration(milliseconds: 5),
+        );
+        await task.bootstrap();
+        expect(task.followPose, isTrue, reason: 'default live follow view ON');
+        expect(
+          viewer.followActive,
+          isFalse,
+          reason: 'no tracked pose before the task / warm-up',
+        );
+
+        // Preview cloud with far points (0, 60 m) so global vs local bounds differ.
+        bridge.previewChunks.add(
+          PreviewChunk(
+            session: 7,
+            sequence: 1,
+            count: 3,
+            revision: 0,
+            begin: 0,
+            total: 3,
+            bytes: _previewBytes(<List<double>>[
+              <double>[0, 0, 0],
+              <double>[60, 0, 0],
+              <double>[0, 60, 0],
+            ]),
+          ),
+        );
+        await task.startReplay(pcapPath);
+        await _waitFor(
+          () =>
+              task.phase == TaskPhase.capturing &&
+              viewer.displayPointCount == 3,
+          reason: 'preview cloud shown, still global before the first pose',
+        );
+        expect(
+          viewer.followEnabled,
+          isTrue,
+          reason: 'startTask enables the live follow preference',
+        );
+        expect(viewer.followActive, isFalse);
+        expect(viewer.pivotSource, vm.Vector3.zero());
+
+        final csv = File('${cacheDir.path}/L_20261224_140831_H_trajectory.csv');
+        csv.writeAsStringSync(
+          'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms\n'
+          '1.0,1,1,2,3,0,0,0,1,0,1,1\n'
+          '1.1,1,4,5,6,0,0,0,1,0,1,1\n',
+        );
+        await _waitFor(
+          () => viewer.followActive,
+          reason: 'first tracked pose turns on the local follow view',
+        );
+        expect(task.followPose, isTrue);
+        expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(
+          viewer.sceneBounds.max.x / viewer.userScale,
+          closeTo(kViewerFollowRangeMeters, 1e-9),
+          reason: 'visible short-side radius ≈5 m at the default 3.0× zoom',
+        );
+        expect(viewer.userScale, kViewerDefaultUserScale);
+
+        // Next tracked pose moves the pivot/view with the path; far 60 m cloud
+        // points do NOT enlarge the local window.
+        await csv.writeAsString(
+          '1.2,1,7,8,9,0,0,0,1,0,1,1\n',
+          mode: FileMode.append,
+        );
+        await _waitFor(
+          () => viewer.pivotSource.x == 7,
+          reason: 'pivot follows the newer pose',
+        );
+        expect(viewer.pivotSource, vm.Vector3(7, 8, 9));
+        expect(viewer.followActive, isTrue);
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+
+        // OFF → global overview: pivot origin, whole-cloud bounds (60 m).
+        task.setFollowPose(false);
+        expect(task.followPose, isFalse);
+        expect(viewer.followActive, isFalse);
+        expect(viewer.pivotSource, vm.Vector3.zero());
+        expect(viewer.sceneBounds.max.x, greaterThan(50.0));
+        expect(viewer.userScale, kViewerDefaultUserScale);
+
+        // ON → immediately re-centres on the latest known pose at local 5 m.
+        task.setFollowPose(true);
+        expect(task.followPose, isTrue);
+        expect(viewer.followActive, isTrue);
+        expect(viewer.pivotSource, vm.Vector3(7, 8, 9));
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+
+        // Stop: the final full PCD load keeps the follow pivot/local window.
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+        expect(viewer.followActive, isTrue);
+        expect(viewer.pivotSource, vm.Vector3(7, 8, 9));
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(viewer.userScale, kViewerDefaultUserScale);
+
+        // A new task resets follow to ON and clears the previous pose until
+        // the new trajectory supplies one.
+        task.setFollowPose(false);
+        expect(task.followPose, isFalse);
+        await task.startReplay(pcapPath);
+        await _waitFor(() => task.phase == TaskPhase.capturing);
+        expect(
+          task.followPose,
+          isTrue,
+          reason: 'new task defaults to follow ON',
+        );
+        expect(viewer.followEnabled, isTrue);
+        expect(viewer.followActive, isFalse);
+        expect(viewer.pivotSource, vm.Vector3.zero());
+        await task.stopTask();
       },
     );
   });

@@ -870,6 +870,222 @@ void main() {
       },
     );
   });
+
+  group('PointCloudViewerController — live pose-follow view (v0.23)', () {
+    test(
+      'follow: pivot tracks latest pose, local ~5 m near-field radius, camera kept on pose updates; off = global; 适配 respects mode; clear resets pose',
+      () async {
+        final c = PointCloudViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        expect(
+          c.followEnabled,
+          isFalse,
+          reason: 'post viewer keeps the global Capture view by default',
+        );
+        expect(c.followActive, isFalse);
+        expect(c.followRangeMeters, 5.0);
+        expect(kViewerFollowSceneHalfExtent, 15.0);
+
+        // Preference ON before a pose: no pose yet → normal global view.
+        c.setFollowEnabled(true);
+        expect(c.followEnabled, isTrue);
+        expect(c.followActive, isFalse);
+        expect(c.pivotSource, vm.Vector3.zero());
+
+        await c.loadSnapshot('/fake/a.pcd');
+        expect(c.displayPointCount, 12);
+        // defaultCloud x=1..12, z=-1..4.5 → global half extent 12 around origin.
+        expect(c.sceneBounds.max.x, 12.0);
+        expect(c.userScale, 3.0);
+
+        // First tracked pose: default camera + pivot = pose + fixed local bounds.
+        c.updateLivePose(vm.Vector3(3, 4, 2));
+        expect(c.followActive, isTrue);
+        expect(c.pivotSource, vm.Vector3(3, 4, 2));
+        expect(
+          c.sceneBounds.max.x,
+          closeTo(kViewerFollowSceneHalfExtent, 1e-9),
+        );
+        // short-side visible radius at default 3.0× = 15 / 3.0 = 5 m.
+        expect(
+          c.sceneBounds.max.x / c.userScale,
+          closeTo(kViewerFollowRangeMeters, 1e-9),
+        );
+        expect(c.userScale, kViewerDefaultUserScale);
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(c.rotationY, kViewerInitialRotationY);
+
+        // Manual rotate / pinch-zoom are preserved while the pivot follows.
+        c.camera.update(
+          userScale: 7.5,
+          rotationX: 20,
+          rotationY: 200,
+          translation: const Offset(15, -6),
+        );
+        c.updateLivePose(vm.Vector3(4, 5, 3));
+        expect(c.pivotSource, vm.Vector3(4, 5, 3));
+        expect(c.userScale, 7.5);
+        expect(c.rotationX, 20);
+        expect(c.rotationY, 200);
+        expect(c.translation, const Offset(15, -6));
+        expect(
+          c.sceneBounds.max.x,
+          closeTo(15.0, 1e-9),
+          reason: 'local window does not grow with the accumulated map',
+        );
+
+        // Close the local 5 m window, but keep the camera as the map grows.
+        c.appendLivePreviewPoints(
+          _previewBytes(<List<double>>[
+            <double>[60, 0, 0],
+            <double>[0, 60, 0],
+          ]),
+          totalPoints: 14,
+        );
+        expect(c.followActive, isTrue);
+        expect(
+          c.sceneBounds.max.x,
+          closeTo(15.0, 1e-9),
+          reason: 'far points do not change the local follow scale',
+        );
+        expect(c.userScale, 7.5);
+
+        // OFF → default camera, pivot origin, whole-map global bounds again.
+        c.setFollowEnabled(false);
+        expect(c.followActive, isFalse);
+        expect(c.pivotSource, vm.Vector3.zero());
+        expect(c.userScale, kViewerDefaultUserScale);
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(
+          c.sceneBounds.max.x,
+          greaterThan(50.0),
+          reason: 'global bounds include the 60 m points',
+        );
+
+        // New poses are stored while follow is off but do not move the view.
+        c.updateLivePose(vm.Vector3(6, 7, 8));
+        expect(c.followActive, isFalse);
+        expect(c.pivotSource, vm.Vector3.zero());
+        expect(c.followPoseSource, vm.Vector3(6, 7, 8));
+
+        // ON catches up at once with the newest pose at local scale.
+        c.setFollowEnabled(true);
+        expect(c.followActive, isTrue);
+        expect(c.pivotSource, vm.Vector3(6, 7, 8));
+        expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(c.userScale, 3.0);
+
+        // 适配 in follow mode re-centres on the pose at the local 5 m scale.
+        c.camera.update(userScale: 2.0, rotationX: 45);
+        c.resetView();
+        expect(c.userScale, kViewerDefaultUserScale);
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(c.pivotSource, vm.Vector3(6, 7, 8));
+        expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+
+        // clear() drops the stored pose → follow is inactive until a new pose.
+        c.clear();
+        expect(c.followActive, isFalse);
+        expect(c.followPoseSource, isNull);
+        expect(c.pivotSource, vm.Vector3.zero());
+      },
+    );
+
+    test(
+      'follow: 5 m cyan reference ring only while following + axes on; trajectory kept; preview session reset keeps pose/local window',
+      () async {
+        final c = PointCloudViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        await c.loadSnapshot('/fake/a.pcd');
+        c.setTrajectory(<vm.Vector3>[
+          vm.Vector3(0, 0, 0),
+          vm.Vector3(1, 2, 3),
+          vm.Vector3(2, 4, 6),
+        ]);
+        c.setFollowEnabled(true);
+        c.updateLivePose(vm.Vector3(2, 4, 6));
+
+        final ringColor = const Color(0x6600E5FF);
+        var inner = _innerFigures(c.buildFigures());
+        expect(
+          inner.whereType<Line3D>().length,
+          40 + 2 + 3,
+          reason: '40 ring segments + 2 trajectory lines + 3 axes',
+        );
+        expect(
+          inner.whereType<Line3D>().where((l) => l.color == ringColor).length,
+          40,
+        );
+        expect(
+          inner.length,
+          48,
+          reason: 'Group3D + ring40 + traj2 + marker + axes3 + pivot',
+        );
+        expect(c.trajectoryVisible, isTrue);
+        expect(c.trajectoryPointCount, 3);
+        expect(c.followActive, isTrue);
+
+        // 坐标轴 off hides axes/pivot and the reference ring; the path stays.
+        c.setShowAxes(false);
+        inner = _innerFigures(c.buildFigures());
+        expect(inner.whereType<Line3D>().length, 2);
+        expect(
+          inner.length,
+          4,
+          reason: 'Group3D + 2 trajectory lines + marker',
+        );
+        c.setShowAxes(true);
+
+        // Follow off removes only the ring / local pivot; path & cloud remain.
+        c.setFollowEnabled(false);
+        inner = _innerFigures(c.buildFigures());
+        expect(
+          inner.whereType<Line3D>().where((l) => l.color == ringColor),
+          isEmpty,
+        );
+        expect(inner.whereType<Line3D>().length, 3 + 2);
+        expect(c.hasTrajectory, isTrue);
+        c.updateLivePose(vm.Vector3(5, 5, 5));
+        expect(
+          _innerFigures(
+            c.buildFigures(),
+          ).whereType<Line3D>().where((l) => l.color == ringColor),
+          isEmpty,
+        );
+        c.setFollowEnabled(true);
+        expect(
+          _innerFigures(
+            c.buildFigures(),
+          ).whereType<Line3D>().where((l) => l.color == ringColor).length,
+          40,
+        );
+
+        // A preview session/revision reset must keep the current pose as pivot
+        // and the local window; the trajectory overlay is retained.
+        c.beginLivePreview();
+        expect(c.followActive, isTrue);
+        expect(c.pivotSource, vm.Vector3(5, 5, 5));
+        expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(c.hasTrajectory, isTrue);
+        c.appendLivePreviewPoints(
+          _previewBytes(<List<double>>[
+            <double>[0, 0, 0],
+            <double>[1, 2, 3],
+          ]),
+          totalPoints: 2,
+        );
+        await _flush();
+        expect(c.isLivePreview, isTrue);
+        expect(c.displayPointCount, 2);
+        expect(c.followActive, isTrue);
+        expect(c.pivotSource, vm.Vector3(5, 5, 5));
+        expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        // Old ring/pose logic never drops the trajectory or the raw points.
+        expect(c.trajectoryPointCount, 3);
+        expect(c.sourcePointCount, 2);
+      },
+    );
+  });
 }
 
 Iterable<Model3D> _innerFigures(List<Model3D> figures) =>

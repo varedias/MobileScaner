@@ -79,6 +79,25 @@ class MappingTaskController extends ChangeNotifier {
     2.0,
   ];
 
+  /// Live pose-follow view (0.23): **default ON** for live mapping & replay.
+  /// ON = camera/pivot follows the newest tracked pose with a local near-field
+  /// window of ≈5 m radius (short side at default zoom), panning with the path;
+  /// OFF = the previous 3× global overview (pivot origin). Resets to ON for
+  /// each new task. Archive mode has no live viewer, so the UI hides it there.
+  bool _followPose = true;
+  bool get followPose => _followPose;
+
+  /// Enables/disables the live follow view. During an active task this
+  /// immediately changes the shared viewer (local 5 m around the latest pose
+  /// vs global overview); when no pose has arrived yet, ON takes effect as
+  /// soon as the first tracked pose is read.
+  void setFollowPose(bool enabled) {
+    if (_followPose == enabled) return;
+    _followPose = enabled;
+    _viewer.setFollowEnabled(enabled);
+    notifyListeners();
+  }
+
   // --- smooth preview / trajectory state -------------------------------------------------------
   int _taskSeq = 0;
   bool _previewInFlight = false;
@@ -119,8 +138,8 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.22.0';
-  int _build = 31;
+  String _version = '0.23.0';
+  int _build = 32;
 
   // --- import-test replay state -------------------------------------------------------------
   String? _lastReplayPath;
@@ -406,7 +425,9 @@ class MappingTaskController extends ChangeNotifier {
     _taskSeq++;
     _resetPreviewState();
     _trajectoryPointCount = 0;
+    _followPose = true;
     _viewer.clear();
+    _viewer.setFollowEnabled(_followPose);
     notifyListeners();
 
     final dir = _outputDirectory!;
@@ -838,6 +859,12 @@ class MappingTaskController extends ChangeNotifier {
     try {
       final points = await TrajectoryCsv.readFile(path);
       if (_disposed || seq != _taskSeq) return;
+      // Latest tracked pose drives the live follow view (0.23): pivot/centre
+      // moves with the operator and the local ≈5 m window stays anchored on
+      // them. Stored even when follow is off so toggling ON catches up at once.
+      if (points.isNotEmpty) {
+        _viewer.updateLivePose(points.last);
+      }
       if (points.length != _trajectoryPointCount) {
         _trajectoryPointCount = points.length;
         if (points.length >= 2) {

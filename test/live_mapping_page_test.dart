@@ -66,8 +66,8 @@ MappingBootstrap _bootstrap({
     cacheDir: cacheDir,
     filesDir: externalDir,
     externalFilesDir: externalDir,
-    version: '0.22.0',
-    build: 31,
+    version: '0.23.0',
+    build: 32,
   );
 }
 
@@ -743,6 +743,10 @@ void main() {
         expect(_k('live-right-info'), findsNothing);
         expect(_k('live-info-collapsed'), findsNothing);
         expect(_k('live-info-toggle'), findsNothing);
+        // Idle start card has no 跟随位姿 row either (live task controls only).
+        expect(_k('live-follow-toggle'), findsNothing);
+        expect(_k('live-follow-row'), findsNothing);
+        expect(find.text('跟随位姿'), findsNothing);
         expect(find.text('开始建图'), findsOneWidget);
         expect(_k('live-status-button'), findsOneWidget);
         expect(find.text('状态'), findsOneWidget);
@@ -1633,6 +1637,12 @@ void main() {
         expect(find.text('IMU 包'), findsOneWidget);
         expect(find.text('采集大小'), findsOneWidget);
         expect(find.text('注册点数'), findsNothing);
+        // 保存录包 (archive) = no live viewer → no 跟随位姿 row in the windowed HUD.
+        expect(_k('live-follow-toggle'), findsNothing);
+        expect(_k('live-follow-row'), findsNothing);
+        expect(find.text('跟随位姿'), findsNothing);
+        expect(find.text('约5m'), findsNothing);
+        expect(find.text('全局'), findsNothing);
         // Archive never produces a cloud → light 等待数据输入 placeholder, no black canvas.
         expect(_k('live-empty-placeholder'), findsOneWidget);
         expect(find.text('等待数据输入'), findsOneWidget);
@@ -1712,6 +1722,12 @@ void main() {
         expect(_k('legend-card'), findsNothing);
         expect(h.viewer.hasData, isFalse);
         expect(_k('live-rail-fit'), findsNothing);
+        // Archive terminal dock: no 跟随位姿 row (no live viewer).
+        expect(_k('live-follow-toggle'), findsNothing);
+        expect(_k('live-follow-row'), findsNothing);
+        expect(find.text('跟随位姿'), findsNothing);
+        expect(find.text('约5m'), findsNothing);
+        expect(find.text('全局'), findsNothing);
       },
     );
   });
@@ -1847,6 +1863,25 @@ void main() {
           expect(_k('live-control-speed-0.5'), findsNothing);
           expect(find.text('回放速度'), findsNothing);
           expect(_k('live-replay-speed'), findsNothing);
+          // 跟随位姿 (v0.23): live-mapping task → row present in 控制, default ON.
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('跟随位姿'), findsOneWidget);
+          expect(find.text('约5m'), findsOneWidget);
+          expect(find.text('全局'), findsNothing);
+          expect(h.task.followPose, isTrue);
+          expect(h.viewer.followEnabled, isTrue);
+          expect(
+            h.viewer.followActive,
+            isFalse,
+            reason:
+                'follow preference ON but no tracked pose yet → global fallback',
+          );
+          expect(
+            _k('live-right-info'),
+            findsOneWidget,
+            reason:
+                'expanded rail stays visible beside the 控制 panel (0.22 behaviour)',
+          );
           await _tapKey(
             tester,
             'overlay-close',
@@ -2276,10 +2311,15 @@ void main() {
           // No 导入测试 action on the terminal panel (replay starts from 文件).
           expect(_k('live-import-test'), findsNothing);
           expect(find.textContaining('导入'), findsNothing);
+          // Terminal live-mapping panel keeps 跟随位姿 (default ON, 约5m).
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('约5m'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
           for (final key in <String>[
             'live-dock-again',
             'live-dock-open',
             'live-dock-change-mode',
+            'live-follow-toggle',
             'live-control-status',
             'live-control-display',
             'live-control-fit',
@@ -2391,6 +2431,12 @@ void main() {
           expect(_k('live-control-speed-0.5'), findsNothing);
           expect(find.text('回放速度'), findsNothing);
           expect(_k('live-replay-speed'), findsNothing);
+          // Archive (保存录包) has no live viewer → NO 跟随位姿 row.
+          expect(_k('live-follow-toggle'), findsNothing);
+          expect(_k('live-follow-row'), findsNothing);
+          expect(find.text('跟随位姿'), findsNothing);
+          expect(find.text('约5m'), findsNothing);
+          expect(find.text('全局'), findsNothing);
 
           await tester.tap(_k('live-stop'));
           await tester.pump();
@@ -2454,6 +2500,11 @@ void main() {
           expect(_k('live-dock-open'), findsOneWidget);
           expect(_text(tester, 'control-metric-a'), '120');
           expect(_text(tester, 'live-metric-a'), '120');
+          // Archive terminal panel: still no 跟随位姿 row.
+          expect(_k('live-follow-toggle'), findsNothing);
+          expect(find.text('跟随位姿'), findsNothing);
+          expect(find.text('约5m'), findsNothing);
+          expect(find.text('全局'), findsNothing);
 
           // 切换模式 → idle start card; viewer area shows the light placeholder again.
           await tester.ensureVisible(_k('live-dock-change-mode'));
@@ -2829,6 +2880,11 @@ void main() {
         expect(h.task.replaySpeed, 0.75);
         expect(h.task.replayStatus.speed, 0.75);
         expect(_k('live-hud-panel'), findsOneWidget);
+        // Replay is a live-mapping task → HUD carries the 跟随位姿 row too (ON).
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(h.task.followPose, isTrue);
         for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
           expect(_k('live-hud-speed-$v'), findsOneWidget);
         }
@@ -2885,6 +2941,11 @@ void main() {
           after: const Duration(milliseconds: 240),
         );
         expect(_k('live-terminal-dock'), findsOneWidget);
+        // Terminal replay dock: 回放速度 row gone, but 跟随位姿 row stays (live task).
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(h.task.followPose, isTrue);
         expect(_k('live-dock-speed-row'), findsNothing);
         for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
           expect(_k('live-dock-speed-$v'), findsNothing);
@@ -2960,6 +3021,7 @@ void main() {
             'live-control-speed-1.0',
             'live-control-speed-1.5',
             'live-control-speed-2.0',
+            'live-follow-toggle',
             'live-stop',
             'live-control-status',
             'live-control-display',
@@ -2976,6 +3038,21 @@ void main() {
             );
             expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
           }
+          // 跟随位姿 row is above the fold too; direct tap flips to 全局 and back
+          // (replay is a live-mapping task; no trajectory here → no camera jump).
+          expect(h.task.followPose, isTrue);
+          expect(find.text('约5m'), findsOneWidget);
+          await tester.tap(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(h.task.followPose, isFalse);
+          expect(h.viewer.followEnabled, isFalse);
+          expect(find.text('全局'), findsOneWidget);
+          await tester.tap(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(h.task.followPose, isTrue);
+          expect(find.text('约5m'), findsOneWidget);
           // Direct taps (no ensureVisible / scroll) on a speed chip and stop.
           await tester.tap(_k('live-control-speed-1.5'));
           await tester.pump();
@@ -3031,6 +3108,7 @@ void main() {
             'live-dock-again',
             'live-dock-open',
             'live-dock-change-mode',
+            'live-follow-toggle',
             'live-exit-fullscreen',
           ]) {
             final r = tester.getRect(_k(key));
@@ -3043,6 +3121,8 @@ void main() {
             );
             expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
           }
+          expect(find.text('约5m'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
           // Direct tap exit fullscreen (no scroll) + terminal change-mode still works.
           await tester.tap(_k('live-exit-fullscreen'));
           await tester.pump();
@@ -3166,6 +3246,381 @@ void main() {
       size: const Size(800, 360),
       textScale: 1.3,
       fullscreen: true,
+    );
+  });
+
+  group('follow pose (v0.23) — 跟随位姿 / 全局', () {
+    _liveTest(
+      'follow + trajectory: default ON; local ≈5m window centred on the latest pose (pivot ≈ pose, sceneBounds ±15 m at 3×); OFF → global origin; ON → local again; new task resets follow ON',
+      (tester, h) async {
+        // Native trajectory CSV: 3 tracked poses ending at a non-origin pose (3, 0, 2).
+        File(
+          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+        ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
+        await _beginReplay(tester, h);
+        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        for (var i = 0; i < 10 && !h.viewer.followActive; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+          await _settleIo(tester);
+        }
+        expect(h.viewer.hasData, isTrue);
+        expect(h.viewer.hasTrajectory, isTrue);
+        expect(h.task.followPose, isTrue, reason: 'default ON');
+        expect(h.viewer.followEnabled, isTrue);
+        expect(h.viewer.followActive, isTrue);
+        expect(h.viewer.followRangeMeters, kViewerFollowRangeMeters);
+        expect(h.viewer.userScale, kViewerDefaultUserScale);
+        final pose = h.viewer.followPoseSource!;
+        expect(pose.x, closeTo(3, 1e-6));
+        expect(pose.y, closeTo(0, 1e-6));
+        expect(pose.z, closeTo(2, 1e-6));
+        // Pivot follows the newest tracked pose (source coords).
+        final pivot = h.viewer.pivotSource;
+        expect(pivot.x, closeTo(3, 1e-6));
+        expect(pivot.y, closeTo(0, 1e-6));
+        expect(pivot.z, closeTo(2, 1e-6));
+        // Local near-field scene window: ±15 m at 3.0× → 5 m visible short-side radius.
+        expect(
+          h.viewer.sceneBounds.max.x,
+          closeTo(kViewerFollowSceneHalfExtent, 1e-6),
+        );
+        expect(
+          h.viewer.sceneBounds.min.x,
+          closeTo(-kViewerFollowSceneHalfExtent, 1e-6),
+        );
+        expect(
+          kViewerFollowSceneHalfExtent / h.viewer.userScale,
+          closeTo(5.0, 1e-6),
+        );
+
+        // 控制 panel (left-docked; rail stays collapsed as in 0.22): 跟随位姿 row.
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(
+          _k('live-right-info'),
+          findsNothing,
+          reason: 'rail stays collapsed by default',
+        );
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
+
+        // OFF → global overview: pivot back to origin, global scene bounds.
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(h.task.followPose, isFalse);
+        expect(h.viewer.followEnabled, isFalse);
+        expect(h.viewer.followActive, isFalse);
+        expect(
+          h.viewer.followPoseSource,
+          isNotNull,
+          reason: 'pose still remembered while off',
+        );
+        final globalPivot = h.viewer.pivotSource;
+        expect(globalPivot.x, closeTo(0, 1e-6));
+        expect(globalPivot.y, closeTo(0, 1e-6));
+        expect(globalPivot.z, closeTo(0, 1e-6));
+        expect(
+          h.viewer.sceneBounds.max.x,
+          lessThan(kViewerFollowSceneHalfExtent),
+        );
+        expect(h.viewer.sceneBounds.max.x, greaterThan(0.5));
+        expect(find.text('全局'), findsOneWidget);
+        expect(find.text('约5m'), findsNothing);
+        // Rotation / scale are the free default camera again after the mode switch.
+        expect(h.viewer.userScale, kViewerDefaultUserScale);
+
+        // ON again → back to the latest pose with the local ≈5 m window.
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.followEnabled, isTrue);
+        expect(h.viewer.followActive, isTrue);
+        final pivotOn = h.viewer.pivotSource;
+        expect(pivotOn.x, closeTo(3, 1e-6));
+        expect(pivotOn.y, closeTo(0, 1e-6));
+        expect(pivotOn.z, closeTo(2, 1e-6));
+        expect(
+          h.viewer.sceneBounds.max.x,
+          closeTo(kViewerFollowSceneHalfExtent, 1e-6),
+        );
+        expect(find.text('约5m'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
+        // Toggling follow never disturbs the trajectory overlay / collapsed rail.
+        expect(h.viewer.hasTrajectory, isTrue);
+        expect(h.viewer.trajectoryVisible, isTrue);
+        expect(_k('live-right-info'), findsNothing);
+
+        // Leave follow OFF for the terminal state.
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(h.task.followPose, isFalse);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+
+        // Auto-finish → result → dismiss → terminal chrome; follow preference persists (OFF).
+        h.bridge.stopTelemetry = _telem(
+          running: false,
+          totalPoints: 1024,
+          matches: 40,
+        );
+        h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
+        h.bridge.replay = const ReplayStatus(
+          running: false,
+          finished: true,
+          sent: 10,
+          total: 10,
+          pointSent: 8,
+          imuSent: 2,
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+        await tester.pump(const Duration(milliseconds: 30));
+        await _settleIo(tester);
+        await _drive(
+          tester,
+          () => h.task.phase.isTerminal,
+          reason: 'replay finish did not auto-stop',
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(_text(tester, 'overlay-title'), '建图完成');
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-control-button'), findsOneWidget);
+        expect(h.task.followPose, isFalse);
+        expect(h.viewer.followEnabled, isFalse);
+        // Terminal 控制 panel: 跟随位姿 row exists, shows 全局 (preference carried over).
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('全局'), findsOneWidget);
+        expect(find.text('约5m'), findsNothing);
+
+        // 再次建图 = new task → follow resets to ON (约5m, local window on latest pose).
+        final startsBefore = h.bridge.startReplayCount;
+        await tester.ensureVisible(_k('live-dock-again'));
+        await tester.pump();
+        await tester.tap(_k('live-dock-again'));
+        await tester.pump();
+        await _drive(
+          tester,
+          () =>
+              h.task.phase == TaskPhase.capturing ||
+              h.task.phase == TaskPhase.failed,
+          reason: 'replay 再次建图 did not restart',
+        );
+        expect(h.task.phase, TaskPhase.capturing);
+        expect(h.bridge.startReplayCount, startsBefore + 1);
+        expect(
+          h.task.followPose,
+          isTrue,
+          reason: 'reset to ON for each new task',
+        );
+        expect(h.viewer.followEnabled, isTrue);
+        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        for (var i = 0; i < 10 && !h.viewer.followActive; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+          await _settleIo(tester);
+        }
+        expect(h.viewer.followActive, isTrue);
+        final pivotNew = h.viewer.pivotSource;
+        expect(pivotNew.x, closeTo(3, 1e-6));
+        expect(pivotNew.z, closeTo(2, 1e-6));
+        expect(
+          h.viewer.sceneBounds.max.x,
+          closeTo(kViewerFollowSceneHalfExtent, 1e-6),
+        );
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
+      },
+      fullscreen: true,
+    );
+
+    _liveTest(
+      'fullscreen live follow row: default ON (约5m, task/viewer follow true) in active 控制 panel; tap OFF → 全局 / follow false; tap ON again; terminal replay-less live panel keeps the row; archive has none',
+      (tester, h) async {
+        await _beginReplay(tester, h);
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.followEnabled, isTrue);
+        expect(
+          h.viewer.followActive,
+          isFalse,
+          reason: 'no pose yet → global fallback',
+        );
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(_k('live-follow-row'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
+        expect(
+          _k('live-right-info'),
+          findsNothing,
+          reason: 'rail unchanged (collapsed)',
+        );
+
+        // OFF → 全局.
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(h.task.followPose, isFalse);
+        expect(h.viewer.followEnabled, isFalse);
+        expect(find.text('全局'), findsOneWidget);
+        expect(find.text('约5m'), findsNothing);
+        // ON again → 约5m.
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.followEnabled, isTrue);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+
+        // Stop → result → X → terminal chrome → 控制 panel still has the row (live task).
+        h.bridge.stopTelemetry = _telem(
+          running: false,
+          totalPoints: 1024,
+          matches: 40,
+        );
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        await tester.ensureVisible(_k('live-stop'));
+        await tester.pump();
+        await tester.tap(_k('live-stop'));
+        await tester.pump();
+        await _drive(
+          tester,
+          () => h.task.phase.isTerminal,
+          reason: 'stop did not finish',
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(_text(tester, 'overlay-title'), '建图完成');
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(h.task.followPose, isTrue);
+        // Terminal toggle flips to 全局 too (preference for inspection; no new task here).
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(h.task.followPose, isFalse);
+        expect(h.viewer.followEnabled, isFalse);
+        expect(find.text('全局'), findsOneWidget);
+      },
+      fullscreen: true,
+    );
+
+    _liveTest(
+      'windowed follow row: LiveHud (live active) default ON → toggle OFF/ON; terminal dock keeps the row; archive HUD & dock show no follow row',
+      (tester, h) async {
+        await _startTask(tester, h);
+        expect(_k('live-hud-panel'), findsOneWidget);
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(_k('live-follow-row'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.followEnabled, isTrue);
+        // OFF from the HUD.
+        await tester.ensureVisible(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(h.task.followPose, isFalse);
+        expect(h.viewer.followEnabled, isFalse);
+        expect(find.text('全局'), findsOneWidget);
+        expect(find.text('约5m'), findsNothing);
+        // ON again.
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.followEnabled, isTrue);
+        expect(find.text('约5m'), findsOneWidget);
+
+        // Terminal dock: row present (live task), default ON.
+        await _pushTelemetry(tester, h, _telem());
+        await _stopTask(tester, h);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-terminal-dock'), findsOneWidget);
+        expect(_k('live-follow-toggle'), findsOneWidget);
+        expect(find.text('跟随位姿'), findsOneWidget);
+        expect(find.text('约5m'), findsOneWidget);
+        await tester.ensureVisible(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(h.task.followPose, isFalse);
+        expect(find.text('全局'), findsOneWidget);
+        await tester.tap(_k('live-follow-toggle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(h.task.followPose, isTrue);
+        expect(find.text('约5m'), findsOneWidget);
+      },
     );
   });
 
@@ -3937,6 +4392,7 @@ void main() {
           expect(panel.bottom, lessThanOrEqualTo(size.height - 9.5));
           for (final key in <String>[
             'live-stop',
+            'live-follow-toggle',
             'live-control-status',
             'live-control-display',
             'live-control-fit',
@@ -3951,6 +4407,22 @@ void main() {
             );
             expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
           }
+          // 跟随位姿 row: live task, default ON; direct tap flips to 全局 and back.
+          expect(find.text('跟随位姿'), findsOneWidget);
+          expect(find.text('约5m'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
+          expect(h.viewer.followEnabled, isTrue);
+          await tester.tap(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(h.task.followPose, isFalse);
+          expect(h.viewer.followEnabled, isFalse);
+          expect(find.text('全局'), findsOneWidget);
+          await tester.tap(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(h.task.followPose, isTrue);
+          expect(find.text('约5m'), findsOneWidget);
           // No scrolling needed: direct tap on 退出全屏 works.
           await tester.tap(_k('live-exit-fullscreen'));
           await tester.pump();
@@ -4003,10 +4475,14 @@ void main() {
           expect(_k('live-import-test'), findsNothing);
           expect(find.textContaining('导入'), findsNothing);
           expect(_k('live-control-speed-row'), findsNothing);
+          // Terminal live panel keeps 跟随位姿 (default ON).
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('约5m'), findsOneWidget);
           for (final key in <String>[
             'live-dock-again',
             'live-dock-open',
             'live-dock-change-mode',
+            'live-follow-toggle',
             'live-control-status',
             'live-control-display',
             'live-control-fit',
@@ -4072,6 +4548,22 @@ void main() {
           await _scrollBy(tester, 'live-control-scroll', -200, times: 3);
           expect(_k('live-stop'), findsOneWidget);
           expect(_k('live-exit-fullscreen'), findsOneWidget);
+          // 跟随位姿 row at 1.3×: present in the scrolling panel, toggle works.
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('跟随位姿'), findsOneWidget);
+          await tester.ensureVisible(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.tap(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(h.task.followPose, isFalse);
+          expect(h.viewer.followEnabled, isFalse);
+          expect(find.text('全局'), findsOneWidget);
+          await tester.tap(_k('live-follow-toggle'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(h.task.followPose, isTrue);
+          expect(find.text('约5m'), findsOneWidget);
           await tester.ensureVisible(_k('live-stop'));
           await tester.pump();
           await tester.ensureVisible(_k('live-exit-fullscreen'));
@@ -4176,6 +4668,10 @@ void main() {
           await _scrollBy(tester, 'live-control-scroll', -240, times: 6);
           expect(_k('live-exit-fullscreen'), findsOneWidget);
           expect(_k('live-control-fit'), findsOneWidget);
+          // Terminal live panel at 1.3× still offers 跟随位姿.
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('跟随位姿'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
           await tester.ensureVisible(_k('live-exit-fullscreen'));
           await tester.pump();
           await _tapKey(
@@ -4236,6 +4732,11 @@ void main() {
           expect(_k('live-hud-panel'), findsOneWidget);
           expect(_k('live-stop'), findsOneWidget);
           expect(find.text('等待数据'), findsNothing);
+          // Windowed live HUD carries the 跟随位姿 row (liveMapping only), default ON.
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('跟随位姿'), findsOneWidget);
+          expect(find.text('约5m'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
           await tester.pump(const Duration(milliseconds: 30));
 
           await _pushTelemetry(tester, h, _telem());

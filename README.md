@@ -1,11 +1,29 @@
 # MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）
 
-> **0.22.0+31** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI（Capture 雷达图标）· 默认全屏 · 距离着色（无图例）· 右侧建模数据默认折叠（`数据` 胶囊）· 控制左上 · PCD 查看器全屏 + 四工具（适配/工具/显示/全屏）· 显示设置与地图工具双浮窗（选区/旋转中心/重新加载/数据概览）· 回放中调速度（默认 0.75×）· 10 Hz 增量流式出图 · 体素密度控制（不按点数、不丢旧点）· 路径/轨迹可开关 · 文件多选/全选**
+> **0.23.0+32** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI（Capture 雷达图标）· 默认全屏 · 距离着色（无图例）· 实时跟随当前位姿（局部约5m 近场 + 5m 参考环，随路径移动；可切全局）· 右侧建模数据默认折叠（`数据` 胶囊）· 控制左上 · PCD 查看器全屏 + 四工具（适配/工具/显示/全屏）· 显示设置与地图工具双浮窗（选区/旋转中心/重新加载/数据概览）· 回放中调速度（默认 0.75×）· 10 Hz 增量流式出图 · 体素密度控制（不按点数、不丢旧点）· 路径/轨迹可开关 · 文件多选/全选**
 > Capture 的采集 / 文件管理 / PCD 查看器 / 注册码 + PointTrail 的 C++ SLAM 算法，融合为一个**无服务器、无登录**的实时建图应用。
 
-一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **回放 `.zz` / `.pcap` 建图**：从 **文件 → 录包卡片 → 回放测试** 进入（建图首页不再放导入按钮）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.22）验证记录见 **[`docs/evidence/0.22/verification.txt`](docs/evidence/0.22/verification.txt)** 与 [`docs/evidence/0.22/README.md`](docs/evidence/0.22/README.md)**；0.21（简洁首页/回放中变速/文件全选/Capture 图标/密度控制/轨迹可开关）在 `docs/evidence/0.21/`，0.20（速度可调/流式出图/路径）在 `docs/evidence/0.20/`，0.19 在 `docs/evidence/0.19/`，0.18 在 `docs/evidence/0.18/`，0.17 在 `docs/evidence/0.17/`，0.16 在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。GitHub：`varedias/MobileScaner`（`main` 与 `feature/live-capture-fusion` 已推送 0.22.0）。
+一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **回放 `.zz` / `.pcap` 建图**：从 **文件 → 录包卡片 → 回放测试** 进入（建图首页不再放导入按钮）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.23）验证记录见 **[`docs/evidence/0.23/verification.txt`](docs/evidence/0.23/verification.txt)** 与 [`docs/evidence/0.23/README.md`](docs/evidence/0.23/README.md)**；0.22（右侧数据折叠/显示与地图工具双浮窗）在 `docs/evidence/0.22/`，0.21（简洁首页/回放中变速/文件全选/Capture 图标/密度控制/轨迹可开关）在 `docs/evidence/0.21/`，0.20（速度可调/流式出图/路径）在 `docs/evidence/0.20/`，0.19 在 `docs/evidence/0.19/`，0.18 在 `docs/evidence/0.18/`，0.17 在 `docs/evidence/0.17/`，0.16 在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。GitHub：`varedias/MobileScaner`（`main` 与 `feature/live-capture-fusion` 持续推送至 0.23.0）。
 
 > 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。
+
+### 0.23.0 更新（实时建模跟随当前位姿：局部约5m 近场、随路径移动、5m 参考环、跟随/全局切换）
+
+- **实时建模默认视角：跟随当前位姿 + 局部约 5m 近场**。用户要求把比例放大到约 5M、画面随移动路径变化，本质是方便操作人员判断**附近**建模质量。实现为：
+  - 新增常量 `kViewerFollowRangeMeters = 5.0`、`kViewerFollowSceneHalfExtent = 5.0 × kViewerDefaultUserScale = 15.0`、`kViewerFollowRingSegments = 40`（后查看默认 3.0× 不变）。
+  - **跟随开启且已收到跟踪位姿时**：pivot/焦点 = 最新跟踪位姿；场景用固定局部半范围 ±15m → 默认 3.0× 缩放下**短边可见半径 = 15 / 3.0 = 5.0m**（约 10m 高的局部窗口，2400×1080 下横向约 22m）。相比旧 3× 全局（短边半径约 13m）明显放大；局部窗口**不随累计地图变大而缩小**（远处 60m 的点仍在点云里，但不在 5m 窗口内）。
+  - **随路径移动**：`TaskController._readTrajectory` 每次读到跟踪轨迹就把最新位姿喂给 `viewer.updateLivePose(...)`；位姿变化 → pivot/场景中心移到新位姿（云/轨迹按世界坐标保持不动，视窗随人平移）。首个位姿到达前（预热）保持原全局视图；首个位姿到达时切到局部 5m 跟随。
+  - **5m 参考环**：跟随开启且 `坐标轴` 开启时，在当前位姿高度水平面画 40 段半透明青色参考环（`#6600E5FF`，半径 5m）；琥珀支点 + 亮金最新位姿标记位于环心；关跟随或关坐标轴即隐藏。它是尺度参考，不是裁剪边界（数据/选区/密度不变）。
+  - **跟随/全局切换**：控制面板/窗口化 HUD/终端 dock 新增紧凑 `跟随位姿` 行（pin 图标 + `跟随位姿` + 右侧 `约5m`/`全局` + Switch；整行可点，key `live-follow-toggle`，行 key `live-follow-row`，语义 `跟随当前位姿（局部约5m）` / `切换为全局视角`）。仅实时建图/回放显示（保存录包与 idle 不显示、不在右栏/`数据` 胶囊里）。默认 **ON**，每个新任务（再次建图/重试/新回放）重置 ON。**OFF = 旧全局 3× 概览**（默认相机、pivot 归零、整图边界；非 fit-all，可双指缩放/适配）。终端态也可切全局以检查整张地图。实时建图页的 `显示` 面板不变；后查看页完全不变（从未开启 follow → 仍全局 3×、无参考环）。
+  - **适配与生命周期**：`适配/resetView` 遵循当前模式（跟随 → 默认相机 + 最新位姿 + 局部 5m；全局 → 默认相机 + 原点 + 全局边界）。跟随中用户双指缩放/旋转/平移保留（位姿更新只移动 pivot，不重置相机）；开启跟随时重新应用默认相机一次，保证“约 5m”可预期。`beginLivePreview`（预览 session/revision 重置）与停止后的最终完整 PCD `loadSnapshot` 都保留当前位姿为中心与局部窗口；`clear()` 清掉保存的位姿。`旋转中心归零`/双击改 pivot 在跟随中会在下一个位姿被拉回；需自由检查可切 `全局`。
+  - **不做自动朝向旋转**（避免眩晕）：视窗随路径平移，朝向/缩放由用户控制；如需“朝向跟随（heading-up）”可后续追加。
+- **实测（0.23 最终构建，2400×1080，宿主机空闲，0.75× 默认）**：
+  - 干净运行 `L_20261224_153335_H`：pointReceived 46,040/47,096=97.8% · IMU 4,560 · inputDropped 1 · processed 227 · **281,187 点** · mapPoints 6,450 · **750 匹配** · 83.5ms · **tracked=true** · PCD 4,499,151 B（POINTS 281187，SHA-256 `46FB0949…A922BB8C`）· 用时 00:32。
+  - 截图：01 跟随早期（局部窗口 + 5m 青环 + 金路径 + 中心位姿，仅 `控制`+`数据`）；02 约 6s 后（视窗随路径移到后续云区，远端已滚出局部窗，环/位姿仍在中心）；04 结果（局部跟随视角 + 完整金路径环 + 281,187/750/83.5ms）；03 终端控制面板（`跟随位姿 · 约5m · ON`）；05 点 `跟随位姿` → `全局`（环消失、整图/远处橙色簇回到旧 3× 全局概览，开关变 `全局`）。从 01→02 可直观看到画面随移动变化；05 对比局部/全局。
+  - 第一次尝试 `L_20261224_153216_H` 在回放中途连续截图+打开控制面板时丢包（43,601/47,096=92.6%，92,399 点，matches 0，tracked=false）；改为回放中只快速截两张、结束后再开面板重试即跟踪（97.8%）。模拟器时序敏感（0.20/0.21 已记录），默认仍 0.75×，1× 未重测。
+- **测试/校验**：`flutter analyze` 无问题；`dart format` 72 文件 0 变更；`flutter test` **251 项全过**（acq 20 / live 36 / files+license 110 / engine 10 / task 22 / viewer+root 53）。新增：viewer controller +2（5m 半径/随位姿 pivot/相机保留/全局切换/参考环/预览重置/clear/轨迹保留）；task +1（默认跟随、预览+轨迹跟随、切换全局、最终 PCD 保留、新任务重置）；live +3（全屏跟随+轨迹、无轨迹 live、窗口化、归档无跟随行、布局 914×411/1280×720/800×360 1.3×）。
+- **APK**：`releases/mobilescaner-0.23.0-debug.apk` 134,308,942 B，SHA-256 `D5FEC0EE…FFE11F1D`（无 zip 空洞；`SHA256SUMS.txt` 追加；已安装验证）。
+- **限制**：仅 Android 模拟器实测（真机本轮未测）；模拟器回放中对中途交互敏感（一次失败见上）；跟随只用位置（不自动转向）；5m 是默认 3× 下的短边可见半径，双指缩放可改；全局为旧 3× 概览（非 fit-all）；最终结果/终端保持最后位姿的局部跟随（可切全局），后查看页仍默认全局 3×；跟随中双击/归零 pivot 会被下一位姿重设；`再次建图` 同进程二次回放限制仍在（仅 mock/UI 测试）；无逐帧率测量/golden；未推送前的 0.21/0.22 已在 GitHub（0.23 提交后推送）。
 
 ### 0.22.0 更新（右侧数据默认折叠 · PCD 查看器「显示 / 地图工具」双浮窗 · 选区/旋转中心/重新加载/数据概览）
 

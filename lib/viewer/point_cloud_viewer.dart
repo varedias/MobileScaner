@@ -36,6 +36,22 @@ const double kViewerInitialRotationZ = 0;
 /// the canvas; the user can still pinch out / 适配-zoom to inspect them.
 const double kViewerDefaultUserScale = 3.0;
 
+/// Live pose-follow view: at the default 3.0× zoom the visible **short-side
+/// near-field radius** is about 5 m around the current pose (≈10 m tall local
+/// window; wider horizontally on a landscape canvas). Effectively this zooms
+/// the live view in from the old 3× global overview (≈13 m radius) to ≈5 m so
+/// operators can judge the modelling quality around themselves.
+const double kViewerFollowRangeMeters = 5.0;
+
+/// Fixed symmetric scene half-extent used while following the live pose:
+/// visible short-side radius = halfExtent / userScale → 15 / 3.0 = 5 m.
+const double kViewerFollowSceneHalfExtent =
+    kViewerFollowRangeMeters * kViewerDefaultUserScale;
+
+/// Number of segments of the 5 m reference ring drawn around the current pose
+/// while following (cyan, semi-transparent; shown when axes are enabled).
+const int kViewerFollowRingSegments = 40;
+
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
 const Duration kViewerInteractionRestoreDelay = Duration(milliseconds: 180);
@@ -124,6 +140,14 @@ class PointCloudViewerController extends ChangeNotifier {
   /// Trajectory in viewer axes (x, z, -y); drawn as a warm-gold polyline.
   final List<vm.Vector3> _trajectory = <vm.Vector3>[];
 
+  /// Live pose-follow view state (0.23): when enabled and a tracked pose is
+  /// known, the pivot/focus follows the newest pose and the scene uses a fixed
+  /// local ~5 m near-field window instead of the whole-map bounds. Off by
+  /// default so the post-viewer keeps its global 3× Capture view; the live
+  /// TaskController enables it for real-time capture / replay.
+  bool _followEnabled = false;
+  vm.Vector3? _followSource;
+
   /// ALL source points in PCD/world coordinates available for density sampling:
   /// every parsed point of a loaded PCD, or the cumulative registered points of
   /// the live preview stream. Old points are retained here for the whole task
@@ -210,6 +234,23 @@ class PointCloudViewerController extends ChangeNotifier {
   /// Trajectory points in viewer axes (read-only view for tests / embedding).
   List<vm.Vector3> get trajectoryViewer =>
       List<vm.Vector3>.unmodifiable(_trajectory);
+
+  /// Whether the live follow preference is on (even before the first pose).
+  bool get followEnabled => _followEnabled;
+
+  /// True when following is actually applied: preference on AND a tracked pose
+  /// has been received. At default 3× zoom the visible short-side radius is
+  /// [kViewerFollowRangeMeters] (≈5 m); pivot = current pose.
+  bool get _followActive => _followEnabled && _followSource != null;
+  bool get followActive => _followActive;
+
+  /// Latest tracked pose from which the follow view is computed (world/PCD
+  /// coordinates), or null before the first tracked pose / after [clear].
+  vm.Vector3? get followPoseSource =>
+      _followSource == null ? null : vm.Vector3.copy(_followSource!);
+
+  /// Visible short-side near-field radius (metres) at the default zoom.
+  double get followRangeMeters => kViewerFollowRangeMeters;
 
   /// Points sampled into the display set: one representative per occupied
   /// voxel at the selected [ViewerSettings.density]. Not a fixed point budget —
@@ -311,7 +352,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     if (firstLoad) {
       _applyDefaultCamera();
-      _pivotCenter = vm.Vector3.zero();
+      // In live pose-follow mode the first real cloud must still be centred on
+      // the current pose (the local window stays anchored there), not origin.
+      _pivotCenter = _followActive
+          ? _toViewerAxes(_followSource!)
+          : vm.Vector3.zero();
       _clearSelectionState();
       _selectionModeEnabled = false;
       _isSelectingRegion = false;
@@ -335,7 +380,9 @@ class PointCloudViewerController extends ChangeNotifier {
       _selectionModeEnabled = false;
       _isSelectingRegion = false;
       _selectionPathPoints = <Offset>[];
-      _pivotCenter = vm.Vector3.zero();
+      _pivotCenter = _followActive
+          ? _toViewerAxes(_followSource!)
+          : vm.Vector3.zero();
       _rebuildSceneBounds();
     }
     _isLoading = false;
@@ -358,6 +405,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _sourcePoints = <Point3D>[];
     _activeVoxelKeys.clear();
     _trajectory.clear();
+    _followSource = null;
     _displayPoints = <Point3D>[];
     _distancePoints = <Point3D>[];
     _heightPoints = <Point3D>[];
@@ -403,7 +451,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _maxDistance = 0;
     _zMin = 0;
     _zMax = 0;
-    _pivotCenter = vm.Vector3.zero();
+    // Keep the local follow window centred on the latest pose across a
+    // preview session/revision reset; otherwise start from the origin.
+    _pivotCenter = _followActive
+        ? _toViewerAxes(_followSource!)
+        : vm.Vector3.zero();
     _clearSelectionState();
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
@@ -484,6 +536,62 @@ class PointCloudViewerController extends ChangeNotifier {
   void clearTrajectory() {
     if (_trajectory.isEmpty) return;
     _trajectory.clear();
+    _safeNotify(scene: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live pose-follow view (0.23) — real-time modelling only
+  // ---------------------------------------------------------------------------
+
+  /// Turns the live **pose-follow view** on/off.
+  ///
+  /// * ON (with a known pose): Capture's default camera + pivot = latest pose
+  ///   + a fixed local scene half-extent ([kViewerFollowSceneHalfExtent]) so
+  ///   the visible short-side radius is ≈[kViewerFollowRangeMeters] (5 m) at
+  ///   the default 3.0× zoom. The view then pans with each new pose.
+  /// * ON (no pose yet): nothing to follow — stays on the normal global view
+  ///   until [updateLivePose] supplies the first tracked pose.
+  /// * OFF: default camera + pivot origin + the normal whole-map bounds (the
+  ///   previous 3× global overview).
+  ///
+  /// Either way the default camera is re-applied so the 5 m / global scale is
+  /// predictable; pinch-zoom and rotate remain free afterwards.
+  void setFollowEnabled(bool enabled) {
+    if (_disposed || enabled == _followEnabled) return;
+    _followEnabled = enabled;
+    _interactionRestoreTimer?.cancel();
+    _interactionRestoreTimer = null;
+    _isInteracting = false;
+    _applyDefaultCamera();
+    _pivotCenter = (enabled && _followSource != null)
+        ? _toViewerAxes(_followSource!)
+        : vm.Vector3.zero();
+    _rebuildSceneBounds();
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
+
+  /// Feeds the latest tracked pose (SLAM world/PCD coordinates: x, y, z metres)
+  /// from the host. The pose is stored even while follow is off, so turning
+  /// follow on later immediately centres on the newest pose. While following,
+  /// each changed pose moves the pivot/scene centre to the new pose; the local
+  /// 5 m window and the user's rotation / pinch-zoom are preserved.
+  void updateLivePose(vm.Vector3 sourcePose) {
+    if (_disposed) return;
+    if (!sourcePose.x.isFinite ||
+        !sourcePose.y.isFinite ||
+        !sourcePose.z.isFinite) {
+      return;
+    }
+    final previous = _followSource;
+    if (previous != null && (previous - sourcePose).length < 1e-6) return;
+    final firstPose = previous == null;
+    _followSource = vm.Vector3.copy(sourcePose);
+    if (!_followEnabled) return;
+    if (firstPose) _applyDefaultCamera();
+    _pivotCenter = _toViewerAxes(_followSource!);
+    _rebuildSceneBounds();
+    _refreshActive();
     _safeNotify(scene: true);
   }
 
@@ -585,7 +693,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
     _applyDefaultCamera();
-    _pivotCenter = vm.Vector3.zero();
+    // 适配 respects the current view mode: in pose-follow mode re-centre on the
+    // latest pose at the local ≈5 m scale; otherwise return to the global view.
+    _pivotCenter = _followActive
+        ? _toViewerAxes(_followSource!)
+        : vm.Vector3.zero();
     _rebuildSceneBounds();
     _refreshActive();
     _safeNotify(scene: true);
@@ -909,6 +1021,17 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _rebuildSceneBounds() {
+    // Pose-follow mode (0.23): a fixed local window around the current pose,
+    // independent of how large the accumulated map has grown. At 3.0× zoom the
+    // short-side visible radius is 15 / 3.0 = 5 m (the 5 m reference ring).
+    if (_followActive) {
+      const extent = kViewerFollowSceneHalfExtent;
+      _sceneBounds = vm.Aabb3.minMax(
+        vm.Vector3(-extent, -extent, -extent),
+        vm.Vector3(extent, extent, extent),
+      );
+      return;
+    }
     if (_displayPoints.isEmpty) {
       _sceneBounds = vm.Aabb3.minMax(
         vm.Vector3(-1, -1, -1),
@@ -958,6 +1081,27 @@ class PointCloudViewerController extends ChangeNotifier {
     final renderPoints = _activePoints;
     final center = _pivotCenter;
     final figures = <Model3D>[Group3D(renderPoints)];
+    if (_followActive && _settings.showAxes) {
+      // 5 m reference ring around the current pose (viewer horizontal plane:
+      // x / z; y = pose height). Gives the operator a scale cue for "nearby
+      // ~5 m" quality while the local window follows the path. Drawn under the
+      // trajectory/axes and tied to the 坐标轴 switch.
+      const ringColor = Color(0x6600E5FF);
+      const radius = kViewerFollowRangeMeters;
+      const segments = kViewerFollowRingSegments;
+      for (var i = 0; i < segments; i++) {
+        final a0 = i * 2 * math.pi / segments;
+        final a1 = (i + 1) * 2 * math.pi / segments;
+        figures.add(
+          Line3D(
+            vm.Vector3(math.cos(a0) * radius, 0, math.sin(a0) * radius),
+            vm.Vector3(math.cos(a1) * radius, 0, math.sin(a1) * radius),
+            color: ringColor,
+            width: 1.4,
+          ),
+        );
+      }
+    }
     if (_settings.showTrajectory && _trajectory.length >= 2) {
       // Trajectory overlay (the original PointTrail algorithm showed a path).
       // Warm gold polyline + a brighter marker at the newest pose; drawn under

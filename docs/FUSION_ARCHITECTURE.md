@@ -455,3 +455,41 @@ tools/
 - 校验：`dart format --output=none --set-exit-if-changed lib test` 72 文件 0；`flutter analyze` clean；`flutter test` 245 全过（acq 20 / live 33 / files+license 110 / engine 10 / task 21 / viewer+root 51）。
 - APK：`releases/mobilescaner-0.22.0-debug.apk` 134,300,202 B，SHA-256 `ECFAB205FD8369980F2141B826D2F880B1460DAB906A08626E52CF98C99B13FB`（无 zip 空洞；`SHA256SUMS.txt` 追加；已安装验证）。
 - 限制：仅 Android 模拟器；真机未测；0.21 的模拟器时序敏感（宿主机负载/uiautomator dump）、默认 0.75×、1× 未重测、同进程再次建图限制仍在；选区是显示过滤（不删除/不导出/不裁剪；清除恢复全量），模拟器用合成触控画圈验证、正常触摸由 widget 测试覆盖；选区开关自动收起工具浮窗为设计选择；重新加载失败且侧车同时缺失的极端组合可能按现有 `_load` 清轨迹（常规失败保留旧云已测）；全屏重载/四工具布局由 widget 测试覆盖，模拟器为窗口模式；实时页仍保留旧的完整 `显示` 面板（含选区/旋转中心/概览）；轨迹/密度/文件全选/图标/速度行为沿用 0.21；无 golden 像素回归。
+
+---
+
+## 18. 0.23.0：实时建模「跟随当前位姿」视角——局部约 5 m 近场窗口随路径移动、5 m 参考环、跟随/全局切换（2026-12-24）
+
+证据：`docs/evidence/0.23/`。版本 `0.23.0+32`（APK 134,308,942 B，SHA-256 `D5FEC0EE…FFE11F1D`；`flutter test` 251 全过；`flutter analyze` clean）。用户目标：把实时建模比例放大到约 5M、画面随移动路径变化，方便操作人员判断**附近**建模质量；鼓励加入更符合操作的方案。GitHub：0.21（1d45a70）、0.22（01501ad）已推送；0.23 提交后同样推送 `origin/main` 与 `feature/live-capture-fusion`。
+
+### 18.1 方案与语义
+
+- **“约 5M”落实为局部 ≈5 m 近场半径**（默认 3.0× 缩放下短边可见半径 5.0m，≈10m 高的局部窗口；2400×1080 横向约 22m）。旧 3× 全局视图短边半径约 13m；新默认显著放大到人周围约 5m，正对“看附近建模质量”。（若用户本意是 5× 放大：跟随中双指缩放可改可见半径；常量 `kViewerFollowRangeMeters=5.0` / `kViewerFollowSceneHalfExtent=15.0` 是唯一调参点。）
+- **默认跟随**：实时建图/回放（liveMapping）默认 ON，每个新任务重置 ON；后查看页不变（从不启用 follow → 全局 3×、无参考环）。首个跟踪位姿到达前（预热）保持原全局视图；首个位姿到达时切到局部 5m 跟随（重设默认相机一次）。
+- **随路径移动**：pivot/焦点 = 最新跟踪位姿；位姿每次变化 pivot/场景中心移动；云/轨迹保持世界坐标不动 → 局部窗口内看到的云随人移动（01→02 可见窗口滚到后续云区）。窗口大小固定，不随累计地图变大而缩小。**不做自动朝向旋转**（避免眩晕）；旋转/缩放由用户控制并在位姿更新间保留。
+- **5m 参考环**：跟随 + `坐标轴` 开启时，在位姿高度水平面画 40 段半透明青色环（#6600E5FF，半径 5m），琥珀支点 + 亮金最新位姿标记在环心；是尺度参考，不是裁剪边界；关坐标轴/关跟随隐藏。
+- **跟随 ↔ 全局**：`跟随位姿` 行（pin 图标 + 标签 + `约5m`/`全局` + Switch；整行 key `live-follow-toggle`，行 key `live-follow-row`；语义 `跟随当前位姿（局部约5m）` / `切换为全局视角`）。位置：全屏 `控制` 面板 active（session 行后、`live-stop` 前）& terminal（session 行后、再次建图前）；窗口化 HUD；窗口化终端 dock。仅 liveMapping（实时/回放）显示；保存录包与 idle、右栏/`数据` 胶囊不显示。ON = 默认相机 + 最新位姿 + 局部 5m；OFF = 默认相机 + pivot 原点 + 整图全局边界（旧 3× 概览，非 fit-all，可再双指缩放/适配）。终端态也可切全局检查整图再决定再次建图；偏好保留到下一次任务开始重置 ON。
+
+### 18.2 控制器/任务接线（lead）
+
+- `point_cloud_viewer.dart`：
+  * 常量：`kViewerFollowRangeMeters=5.0`、`kViewerFollowSceneHalfExtent=kViewerFollowRangeMeters*kViewerDefaultUserScale`（15.0）、`kViewerFollowRingSegments=40`；`kViewerDefaultUserScale` 仍 3.0（后查看不变）。
+  * 字段：`_followEnabled`（默认 false，后查看安全）、`_followSource`（最新位姿，世界/PCD 坐标）。getter：`followEnabled`、`followActive = enabled && source != null`、`followPoseSource`、`followRangeMeters`。
+  * `setFollowEnabled(bool)`：变更时取消交互计时；重设默认相机；ON 且有位姿 → pivot=`_toViewerAxes(_followSource)`；否则 pivot=零；`_rebuildSceneBounds`；刷新渲染/通知。ON 无位姿：保持全局直到 `updateLivePose`。
+  * `updateLivePose(sourcePose)`：有限性校验；相同位姿直接返回；存 pose（即使 follow OFF，之后 ON 可立即追上）；若 follow ON：首个位姿重设默认相机；pivot=pos in viewer axes；`_rebuildSceneBounds`（固定局部 ±15）；`_refreshActive`；通知。不重置相机（保留旋转/缩放/平移）。
+  * `_rebuildSceneBounds`：`_followActive` → `Aabb3(-15..15)` 固定局部（即使 display 空/地图很大）；否则原逻辑（相对 pivot 的 max abs）。
+  * `resetView`（适配）：默认相机；followActive → pivot 最新位姿 + 局部；否则原点 + 全局。
+  * `clear`：`_followSource=null`（`_followEnabled` 由宿主下次任务设置）；`beginLivePreview`：pivot 若 followActive 则最新位姿；`loadSnapshot` firstLoad/empty 分支的 pivot 在 followActive 时取最新位姿（最终完整 PCD 仍以最后位姿为中心局部显示）；后续 load 保留 pivot。
+  * `buildFigures`：followActive && showAxes → 40 段 `Line3D` 青色环（半径 5m，y=0 的相对位姿高度水平面；x/z 为 viewer 水平面），置于点云组之后、轨迹/坐标轴之前；之后原有轨迹线/最新位姿标记/3 轴/支点不变。
+  * 选区/密度/轨迹/`_sourcePoints` 机制完全不变；follow 不影响裁剪或数据；仅改变 pivot/场景尺度/显示中心与参考环。
+- `mapping_task_controller.dart`：`_followPose=true` 默认；`followPose` getter；`setFollowPose(bool)` → `_viewer.setFollowEnabled` + notify；`startTask` 重置 `_followPose=true`，`_viewer.clear()` 后 `setFollowEnabled(true)`；`_readTrajectory` 解析到跟踪位姿后（非空）先 `_viewer.updateLivePose(points.last)`，再按点数变化 `setTrajectory`。`clearResult` 不改偏好；下一次 start 重置 ON。
+- 实测（0.75× 默认，干净运行 `L_20261224_153335_H`）：pointReceived 46,040/47,096=97.8% · IMU 4,560 · dropped 1 · processed 227 · **281,187 点** · mapPoints 6,450 · **750 匹配** · 83.5ms · **tracked=true** · PCD 4,499,151 B（POINTS 281187，SHA-256 `46FB0949D61D012821CD36F423EED9ECD594C082DDB9A0479D519708A922BB8C`）· 用时 00:32。
+  * 01 跟随早期：局部窗口内致密点云 + 青环 + 金路径 + 中心位姿，仅控制/数据胶囊；02 约 6s 后：窗口随路径滚到后续云区，远端已出局部窗，环/位姿仍居中。
+  * 04 结果：最终位姿局部视图 + 完整金路径环 + 281,187/750/83.5ms；03 终端控制面板：跟随位姿·约5m·ON + 局部云；05 点开关 → 全局：环消失、整图（含远处橙色簇）回到旧 3× 概览，开关显示全局。
+  * 首次尝试 `L_20261224_153216_H` 在回放中连续截图+打开控制时丢包（43,601=92.6%，92,399 点，matches 0，tracked=false）；回放中只快速截两张、结束后再开面板的干净重试即跟踪（97.8%）。AVD 时序敏感，默认仍 0.75×；1× 未重测；同进程再次建图限制仍在。
+
+### 18.3 测试、APK、限制
+
+- 测试 **251 全过**：acq 20 / live 36（+3：跟随+轨迹、无轨迹 live、窗口化/归档无行/布局） / files+license 110 / engine 10 / task 22（+1 跟随生命周期） / viewer+root 53（+2：跟随 5m 数学/pivot/相机保留/全局切换/环/预览重置/轨迹保留）。`dart format` 72 文件 0 变更；`flutter analyze` clean。
+- APK：`releases/mobilescaner-0.23.0-debug.apk` 134,308,942 B，SHA-256 `D5FEC0EE1D7C22E120C4E264F16B9FC995B47427CE558581C00E79EDFFE11F1D`（无 zip 空洞；`SHA256SUMS.txt` 追加；已安装验证）。
+- 限制：仅 Android 模拟器；真机未测；AVD 回放中对中途交互敏感（一次失败见上）；跟随仅用位置（不自动朝向旋转）；5m 为默认 3× 下短边可见半径，双指缩放可改；全局=旧 3× 概览非 fit-all；最终结果/终端保持最后位姿局部跟随（终端可切全局），后查看仍默认全局 3×；跟随中双击/归零 pivot 会被下一位姿重设；`再次建图` 同进程二次回放限制仍在（仅 mock/UI 测试）；无逐帧率测量/golden；0.21/0.22 的右侧数据折叠、显示/工具双浮窗、密度/轨迹/全选/图标/回放中变速行为保持。

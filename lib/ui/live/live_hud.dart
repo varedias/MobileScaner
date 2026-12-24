@@ -401,6 +401,15 @@ class LiveHud extends StatelessWidget {
       LiveMetricsStrip(task: task),
       const SizedBox(height: 7),
       LiveSessionLine(task: task),
+      // 跟随位姿 — windowed live-mapping HUD (live / replay active only; hidden
+      // for archive). Default ON: local ~5m follow view; OFF = global overview.
+      if (task.mode == CaptureOutputMode.liveMapping) ...<Widget>[
+        const SizedBox(height: 6),
+        FollowPoseRow(
+          following: task.followPose,
+          onChanged: task.setFollowPose,
+        ),
+      ],
     ];
 
     return Container(
