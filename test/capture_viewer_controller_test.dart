@@ -1,0 +1,565 @@
+﻿import 'dart:async';
+
+import 'package:ditredi/ditredi.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/capture_viewer/capture_pcd_viewer.dart';
+import 'package:pointtrail_flutter/capture_viewer/viewer_settings.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
+
+import 'support/fake_pcd_parser.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('CapturePcdViewerController — load / clear / camera', () {
+    test('starts empty with Capture camera defaults and no legend/figures', () {
+      final c = CapturePcdViewerController(parser: FakePcdParser());
+      addTearDown(c.dispose);
+
+      expect(c.hasData, isFalse);
+      expect(c.sourcePointCount, 0);
+      expect(c.displayPointCount, 0);
+      expect(c.renderedPointCount, 0);
+      expect(c.legend, isNull);
+      expect(c.buildFigures(), isEmpty);
+      expect(c.hasSelection, isFalse);
+      expect(c.selectionModeEnabled, isFalse);
+      expect(c.isInteracting, isFalse);
+      expect(c.pivotViewer, vm.Vector3.zero());
+      expect(c.rotationX, kViewerInitialRotationX); // -8
+      expect(c.rotationY, kViewerInitialRotationY); // 180
+      expect(c.rotationZ, 0);
+      expect(c.translation, Offset.zero);
+      expect(c.userScale, 1.0);
+      expect(c.settings, ViewerSettings.defaults);
+      expect(c.lastError, isNull);
+    });
+
+    test(
+      'first load samples with the default 2.5万 budget, counts, stats and default legend',
+      () async {
+        final parser = FakePcdParser(sourceCount: 1000000);
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        final ok = await c.loadSnapshot('/fake/snapshot.pcd');
+        expect(ok, isTrue);
+        expect(parser.calls, hasLength(1));
+        expect(parser.calls.single.path, '/fake/snapshot.pcd');
+        expect(parser.calls.single.maxPoints, 25000);
+        expect(parser.calls.single.pointWidth, 1.2);
+
+        expect(c.hasData, isTrue);
+        expect(c.sourcePointCount, 1000000);
+        expect(c.displayPointCount, 12);
+        expect(c.renderedPointCount, 12);
+        expect(c.hasSelection, isFalse);
+        expect(c.lastError, isNull);
+        expect(c.viewerSize, Size.zero, reason: 'no widget attached yet');
+
+        // 12 source points: x=1..12, y=0, z=-1..4.5 → viewer (x, z, -y).
+        expect(c.minDistance, closeTo(1.4142135, 1e-4));
+        expect(c.maxDistance, closeTo(12.8166, 1e-3));
+        expect(c.zMin, -1.0);
+        expect(c.zMax, 4.5);
+
+        final legend = c.legend!;
+        expect(legend.text, '距离着色 · 1.41 ~ 12.82 m');
+        expect(legend.lowLabel, '近 1.41 m');
+        expect(legend.highLabel, '远 12.82 m');
+        expect(legend.colors, kDistanceLegendColors);
+
+        // First load resets the Capture camera + pivot.
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(c.rotationY, kViewerInitialRotationY);
+        expect(c.rotationZ, 0);
+        expect(c.translation, Offset.zero);
+        expect(c.userScale, 1.0);
+        expect(c.pivotViewer, vm.Vector3.zero());
+
+        // Figures: 3 axes (red X / green Y / blue Z) + amber pivot + point group.
+        final figures = c.buildFigures();
+        expect(figures, hasLength(5));
+        expect(figures.whereType<TransformModifier3D>().length, 5);
+        final lines = <Line3D>[];
+        Point3D? pivotMarker;
+        Group3D? group;
+        for (final figure in figures) {
+          final inner = (figure as TransformModifier3D).figure;
+          if (inner is Line3D) lines.add(inner);
+          if (inner is Point3D) pivotMarker = inner;
+          if (inner is Group3D) group = inner;
+        }
+        expect(lines, hasLength(3));
+        // The axes use Flutter's Material colors (Capture: Colors.red/green/blue).
+        expect(lines.map((l) => l.color), <Color>[
+          Colors.red,
+          Colors.green,
+          Colors.blue,
+        ]);
+        expect(pivotMarker!.color, Colors.amber);
+        expect(pivotMarker.width, 4.0);
+        expect(group!.figures, hasLength(12));
+
+        // Distance colouring: near = HSV blue, far = HSV red, first/last widths.
+        final rendered = c.renderedPoints;
+        expect(rendered.first.color, viewerDistanceColor(0));
+        expect(rendered.last.color, viewerDistanceColor(1));
+        expect(rendered.every((p) => p.width == 1.2), isTrue);
+        // Viewer axis conversion: source (x, y, z) → (x, z, -y).
+        expect(rendered.first.position.x, 1.0);
+        expect(rendered.first.position.y, -1.0);
+        expect(rendered.first.position.z, 0.0);
+        expect(rendered.last.position.x, 12.0);
+        expect(rendered.last.position.y, 4.5);
+      },
+    );
+
+    test(
+      'live updates keep camera; first load after clear resets it again',
+      () async {
+        final parser = FakePcdParser();
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        await c.loadSnapshot('/fake/a.pcd');
+        c.camera.update(
+          rotationX: 32,
+          rotationY: 61,
+          rotationZ: 5,
+          translation: const Offset(14, -9),
+          userScale: 2.0,
+        );
+        parser.points = List<Point3D>.generate(
+          20,
+          (i) => Point3D(vm.Vector3(1.0 + i * 0.5, 0.0, -1.0 + i * 0.2)),
+        );
+        expect(await c.loadSnapshot('/fake/b.pcd'), isTrue);
+
+        expect(c.displayPointCount, 20, reason: 'new snapshot swapped in');
+        expect(c.rotationX, 32);
+        expect(c.rotationY, 61);
+        expect(c.rotationZ, 5);
+        expect(c.translation, const Offset(14, -9));
+        expect(c.userScale, 2.0);
+        expect(c.pivotViewer, vm.Vector3.zero());
+
+        c.clear();
+        expect(c.hasData, isFalse);
+        expect(c.displayPointCount, 0);
+        expect(c.renderedPointCount, 0);
+        expect(c.sourcePointCount, 0);
+        expect(c.legend, isNull);
+        expect(c.buildFigures(), isEmpty);
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(c.rotationY, kViewerInitialRotationY);
+        expect(c.translation, Offset.zero);
+        expect(c.userScale, 1.0);
+
+        // After clear the next load is a first load → camera defaults again.
+        c.camera.update(
+          rotationX: 40,
+          rotationY: 10,
+          translation: const Offset(3, 4),
+        );
+        parser.points = FakePcdParser.defaultCloud();
+        expect(await c.loadSnapshot('/fake/c.pcd'), isTrue);
+        expect(c.displayPointCount, 12);
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(c.rotationY, kViewerInitialRotationY);
+        expect(c.translation, Offset.zero);
+        expect(c.userScale, 1.0);
+      },
+    );
+
+    test(
+      'clear invalidates an in-flight load; its result is discarded',
+      () async {
+        final gate = Completer<void>();
+        final parser = FakePcdParser()..beforeReturn = () => gate.future;
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        final pending = c.loadSnapshot('/fake/slow.pcd');
+        c.clear();
+        expect(c.hasData, isFalse);
+        expect(c.isLoading, isFalse);
+        gate.complete();
+        expect(await pending, isFalse);
+        expect(c.hasData, isFalse);
+        expect(c.displayPointCount, 0);
+        expect(
+          c.lastError,
+          isNull,
+          reason: 'superseded load must not surface an error',
+        );
+      },
+    );
+
+    test(
+      'parse failure keeps the previous cloud, returns false and sets lastError; next success clears it',
+      () async {
+        final parser = FakePcdParser();
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        expect(await c.loadSnapshot('/fake/good.pcd'), isTrue);
+        expect(c.hasData, isTrue);
+
+        parser.failNext = true;
+        expect(await c.loadSnapshot('/fake/bad.pcd'), isFalse);
+        expect(c.hasData, isTrue);
+        expect(c.displayPointCount, 12);
+        expect(c.lastError, contains('PCD 加载失败'));
+        expect(c.legend, isNotNull);
+
+        expect(await c.loadSnapshot('/fake/good2.pcd'), isTrue);
+        expect(c.lastError, isNull);
+        expect(c.displayPointCount, 12);
+      },
+    );
+
+    test(
+      'empty path is rejected without calling the parser; empty snapshots clear the cloud',
+      () async {
+        final parser = FakePcdParser(points: <Point3D>[]);
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        expect(await c.loadSnapshot('   '), isFalse);
+        expect(parser.calls, isEmpty);
+
+        expect(await c.loadSnapshot('/fake/empty.pcd'), isTrue);
+        expect(c.hasData, isFalse);
+        expect(c.sourcePointCount, 0);
+        expect(c.buildFigures(), isEmpty);
+        expect(c.legend, isNull);
+      },
+    );
+  });
+
+  group('CapturePcdViewerController — settings', () {
+    test(
+      'point width rebuilds rendered widths (snapped 0.1) without reloading or moving the camera',
+      () async {
+        final parser = FakePcdParser();
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        await c.loadSnapshot('/fake/a.pcd');
+        c.camera.update(
+          rotationX: 22,
+          rotationY: 100,
+          translation: const Offset(5, 6),
+          userScale: 1.7,
+        );
+
+        c.setPointWidth(3.04);
+        expect(c.settings.pointWidth, 3.0);
+        expect(c.renderedPoints.every((p) => p.width == 3.0), isTrue);
+        expect(c.displayPointCount, 12);
+        expect(
+          parser.calls,
+          hasLength(1),
+          reason: 'width change is in-place, no re-parse',
+        );
+        expect(c.rotationX, 22);
+        expect(c.rotationY, 100);
+        expect(c.translation, const Offset(5, 6));
+        expect(c.userScale, 1.7);
+
+        c.setPointWidth(9.0);
+        expect(c.settings.pointWidth, 5.0);
+        expect(c.renderedPoints.every((p) => p.width == 5.0), isTrue);
+
+        c.setPointWidth(0.1);
+        expect(c.settings.pointWidth, 1.0);
+        c.setPointWidth(5.0);
+        c.setPointWidth(5.0); // no-op
+        expect(c.settings.pointWidth, 5.0);
+      },
+    );
+
+    test(
+      'colour modes re-colour rendered points and switch the legend',
+      () async {
+        final c = CapturePcdViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        await c.loadSnapshot('/fake/a.pcd');
+
+        // distance (default)
+        expect(c.renderedPoints.first.color, viewerDistanceColor(0));
+        expect(c.legend!.text, startsWith('距离着色 · '));
+        expect(c.legend!.colors, kDistanceLegendColors);
+
+        // height: viewer y = source z ∈ [-1, 4.5] → first point (z=-1 → viewer y=-1) is min.
+        c.setColorMode(ViewerColorMode.height);
+        expect(c.renderedPoints.first.color, viewerHeightColor(0));
+        expect(c.renderedPoints.last.color, viewerHeightColor(1));
+        expect(c.legend!.text, 'Z 高度 · -1.00 ~ 4.50 m');
+        expect(c.legend!.colors, kHeightLegendColors);
+        expect(c.legend!.lowLabel, isNull);
+
+        // flat: solid white.
+        c.setColorMode(ViewerColorMode.flat);
+        expect(
+          c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+          isTrue,
+        );
+        expect(c.legend!.text, '单色 · #FFFFFF');
+        expect(c.legend!.colors, <int>[0xFFFFFFFF, 0xFFFFFFFF]);
+
+        // back to distance
+        c.setColorMode(ViewerColorMode.distance);
+        expect(c.renderedPoints.first.color, viewerDistanceColor(0));
+        expect(c.renderedPoints.last.color, viewerDistanceColor(1));
+        expect(c.settings.colorMode, ViewerColorMode.distance);
+      },
+    );
+
+    test('background, axes switch and figures', () async {
+      final c = CapturePcdViewerController(parser: FakePcdParser());
+      addTearDown(c.dispose);
+      await c.loadSnapshot('/fake/a.pcd');
+
+      expect(c.settings.background, ViewerBackground.black);
+      c.setBackground(ViewerBackground.deepBlue);
+      expect(c.settings.background, ViewerBackground.deepBlue);
+      expect(c.buildFigures(), hasLength(5));
+
+      c.setShowAxes(false);
+      expect(c.settings.showAxes, isFalse);
+      final figures = c.buildFigures();
+      expect(figures, hasLength(1));
+      expect((figures.single as TransformModifier3D).figure, isA<Group3D>());
+
+      c.setShowAxes(true);
+      expect(c.buildFigures(), hasLength(5));
+    });
+
+    test(
+      'display budget: snaps, reloads the current snapshot with new maxPoints and keeps the camera',
+      () async {
+        final parser = FakePcdParser(
+          points: FakePcdParser.largeCloud(count: 30000),
+        );
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        await c.loadSnapshot('/fake/big.pcd');
+        expect(c.sourcePointCount, 30000);
+        expect(c.displayPointCount, 15000);
+        expect(parser.calls.single.maxPoints, 25000);
+
+        c.camera.update(
+          rotationX: 15,
+          rotationY: 210,
+          translation: const Offset(4, 4),
+          userScale: 1.4,
+        );
+
+        expect(await c.setDisplayBudget(50000), isTrue);
+        expect(c.settings.displayBudget, 50000);
+        expect(parser.calls.last.maxPoints, 50000);
+        expect(parser.calls.last.path, '/fake/big.pcd');
+        expect(c.displayPointCount, 30000);
+        expect(c.renderedPointCount, 30000);
+        expect(c.sourcePointCount, 30000);
+        expect(c.rotationX, 15);
+        expect(c.rotationY, 210);
+        expect(c.translation, const Offset(4, 4));
+        expect(c.userScale, 1.4);
+
+        // Non-option snaps to nearest (150000 → 200000? no: 120000 → 100000).
+        expect(await c.setDisplayBudget(120000), isTrue);
+        expect(c.settings.displayBudget, 100000);
+        expect(parser.calls.last.maxPoints, 100000);
+        expect(c.displayPointCount, 30000);
+        expect(c.rotationX, 15);
+
+        // Reload failure keeps old data and the new budget setting.
+        parser.failNext = true;
+        expect(await c.setDisplayBudget(200000), isFalse);
+        expect(c.settings.displayBudget, 200000);
+        expect(c.displayPointCount, 30000);
+        expect(c.lastError, contains('PCD 加载失败'));
+      },
+    );
+
+    test(
+      'display budget before any data is stored but does not parse',
+      () async {
+        final parser = FakePcdParser(
+          points: FakePcdParser.largeCloud(count: 30000),
+        );
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+
+        expect(await c.setDisplayBudget(100000), isTrue);
+        expect(parser.calls, isEmpty);
+        expect(c.settings.displayBudget, 100000);
+
+        await c.loadSnapshot('/fake/big.pcd');
+        expect(parser.calls.single.maxPoints, 100000);
+        expect(c.displayPointCount, 30000);
+      },
+    );
+
+    test(
+      'restoreDefaults: Capture defaults, selection off, widths restored, camera kept, budget reload + message',
+      () async {
+        final parser = FakePcdParser(
+          points: FakePcdParser.largeCloud(count: 30000),
+        );
+        final c = CapturePcdViewerController(parser: parser);
+        addTearDown(c.dispose);
+        final messages = <String>[];
+        final sub = c.messages.listen(messages.add);
+        addTearDown(sub.cancel);
+
+        await c.loadSnapshot('/fake/big.pcd');
+        c.setPointWidth(3.5);
+        c.setColorMode(ViewerColorMode.height);
+        c.setBackground(ViewerBackground.deepBlue);
+        c.setShowAxes(false);
+        await c.setDisplayBudget(100000);
+        c.camera.update(
+          rotationX: 40,
+          rotationY: 120,
+          translation: const Offset(9, 9),
+          userScale: 3.0,
+        );
+        c.toggleSelectionMode();
+        await _flush();
+
+        await c.restoreDefaults();
+        await _flush();
+
+        expect(c.settings, ViewerSettings.defaults);
+        expect(c.settings.pointWidth, 1.2);
+        expect(c.settings.colorMode, ViewerColorMode.distance);
+        expect(c.settings.background, ViewerBackground.black);
+        expect(c.settings.showAxes, isTrue);
+        expect(c.settings.displayBudget, 25000);
+        expect(c.selectionModeEnabled, isFalse);
+        expect(c.hasSelection, isFalse);
+        expect(c.renderedPoints.every((p) => p.width == 1.2), isTrue);
+        // Distance colouring is restored: the first point's colour is the HSV
+        // ramp value for its distance ratio in [minDistance, maxDistance].
+        final first = c.renderedPoints.first;
+        final ratio =
+            ((first.position.length - c.minDistance) /
+                    (c.maxDistance - c.minDistance))
+                .clamp(0.0, 1.0);
+        expect(first.color, viewerDistanceColor(ratio));
+        expect(c.buildFigures(), hasLength(5));
+        expect(
+          parser.calls.last.maxPoints,
+          25000,
+          reason: 'budget reset reloads 2.5万',
+        );
+        expect(c.displayPointCount, 15000);
+        expect(c.rotationX, 40);
+        expect(c.rotationY, 120);
+        expect(c.translation, const Offset(9, 9));
+        expect(c.userScale, 3.0);
+        expect(messages, contains('已恢复默认显示设置'));
+        expect(messages, contains('自由选区已开启：单指绘制闭环后自动筛选'));
+      },
+    );
+
+    test('restoreDefaults without data does not parse or fail', () async {
+      final parser = FakePcdParser();
+      final c = CapturePcdViewerController(parser: parser);
+      addTearDown(c.dispose);
+      final messages = <String>[];
+      final sub = c.messages.listen(messages.add);
+      addTearDown(sub.cancel);
+
+      await c.restoreDefaults();
+      await _flush();
+      expect(parser.calls, isEmpty);
+      expect(c.settings, ViewerSettings.defaults);
+      expect(messages, <String>['已恢复默认显示设置']);
+    });
+  });
+
+  group('CapturePcdViewerController — view commands & messaging', () {
+    test(
+      'resetView resets the Capture camera and pivot origin silently; resetPivot announces it',
+      () async {
+        final c = CapturePcdViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        final messages = <String>[];
+        final sub = c.messages.listen(messages.add);
+        addTearDown(sub.cancel);
+
+        await c.loadSnapshot('/fake/a.pcd');
+        c.camera.update(
+          rotationX: 40,
+          rotationY: 20,
+          rotationZ: 12,
+          translation: const Offset(30, -20),
+          userScale: 3.0,
+        );
+        c.resetView();
+        await _flush();
+
+        expect(c.rotationX, kViewerInitialRotationX);
+        expect(c.rotationY, kViewerInitialRotationY);
+        expect(c.rotationZ, 0);
+        expect(c.translation, Offset.zero);
+        expect(c.userScale, 1.0);
+        expect(c.pivotViewer, vm.Vector3.zero());
+        expect(messages, isEmpty, reason: '适配 is silent on success');
+        expect(c.displayPointCount, 12, reason: 'camera reset keeps the cloud');
+
+        c.resetPivot();
+        await _flush();
+        expect(messages, <String>['旋转中心已重置到 (0, 0, 0)']);
+      },
+    );
+
+    test(
+      'selection mode toggle and clearSelection state + messages; needs data',
+      () async {
+        final c = CapturePcdViewerController(parser: FakePcdParser());
+        addTearDown(c.dispose);
+        final messages = <String>[];
+        final sub = c.messages.listen(messages.add);
+        addTearDown(sub.cancel);
+
+        c.toggleSelectionMode();
+        await _flush();
+        expect(c.selectionModeEnabled, isFalse);
+        expect(messages, <String>['暂无点云，无法启用选区']);
+
+        await c.loadSnapshot('/fake/a.pcd');
+        c.toggleSelectionMode();
+        await _flush();
+        expect(c.selectionModeEnabled, isTrue);
+        expect(messages.last, '自由选区已开启：单指绘制闭环后自动筛选');
+
+        c.toggleSelectionMode();
+        await _flush();
+        expect(c.selectionModeEnabled, isFalse);
+        expect(messages.last, '已退出选区模式');
+
+        c.clearSelection();
+        await _flush();
+        expect(c.hasSelection, isFalse);
+        expect(c.selectedCount, 0);
+        expect(c.isSelectingRegion, isFalse);
+        expect(c.selectionPathPoints, isEmpty);
+        expect(messages.last, '已取消选中，恢复全量显示');
+        expect(c.renderedPointCount, 12);
+      },
+    );
+  });
+}
+
+Future<void> _flush() async {
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(Duration.zero);
+}

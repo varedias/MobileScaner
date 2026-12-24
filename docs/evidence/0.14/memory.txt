@@ -1,0 +1,40 @@
+﻿0.14.0 — emulator memory measurements (AVD Medium_Phone_API_36.1, x86_64, 3 GB RAM, SwiftShader/Impeller GLES)
+Device time UTC; host Asia/Shanghai = UTC+8.
+
+BEFORE the painter fix (first 0.14 build, stock ditredi DiTreDi inside the live host):
+- During/after replay, `dumpsys meminfo com.pointtrail.flutter`:
+    Native Heap     ~50 MB
+    Unknown       1,373,007 KB  (~1.37 GB)
+    TOTAL PSS     1,745,794 KB  (~1.75 GB)
+- lowmemorykiller started killing background/system apps ~35 s after replay ended.
+- Toggling 自由选区 → red Flutter "Out of Memory" screen + "点迹 · PointTrail isn't responding" ANR dialog.
+- Evidence: diagnostics-OOM-before-painter-fix.png, diagnostics-systemui-anr-before-fix.png.
+- Root cause: ditredi 1.0.4 CanvasModelPainter ctor adds a controller listener and never removes it;
+  every DiTreDi rebuild (host status poll / snapshot / overlay / selection) leaked a painter + ~3.8 MB buffers.
+
+AFTER the fix (single CaptureScenePainter owned by CapturePcdViewer State; reused buffers):
+- 14:44:24 (during replay, ~24 s after launch; 0.5× FAST-LIO2 `.pcap`):
+    Native Heap    60,029 KB
+    Unknown       110,957 KB
+    TOTAL PSS     285,682 KB
+- after replay finished (~14:45, 289,685 pts):
+    Native Heap    52,401 KB
+    Unknown       106,257 KB
+    TOTAL PSS     275,822 KB
+- opening display settings + 开始选区 + closing overlay: Unknown 106,899 KB (no OOM/ANR)
+- after drawing a polygon (选区完成：显示 1902 / 24141 个点): Unknown 106,411 KB
+- after 清除选区: Unknown 108,415 KB
+- after 高度着色 / 单色 + 深蓝 + 坐标轴关闭 + 恢复: Unknown ~108–113 MB
+- after export PCD + rotation: Unknown 110,326 KB
+Memory stays flat (~106–113 MB graphics/anonymous) instead of growing to 1.37 GB; no lowmemorykiller kills,
+no OOM screen, no ANR. 25,000-point default display budget / 25,000 interaction limit / 2,000 ms snapshot cadence.
+
+Note: `Unknown` is the dumpsys bucket that grew before the fix; Dart heap stayed ~10 MB and Native Heap ~50–60 MB.
+
+FINAL APK smoke (0.14.0+23, 2026-12-23 23:16 local build, same SHA-256 226FBBE5…573D3):
+- launch + auto `.pcap` 0.5× FAST-LIO2:
+  during replay (~23:16:55): Native Heap 64,130 KB, Unknown 128,118 KB (PSS total not printed; ~300 MB range)
+  after replay (284,800 pts / 752 matches / 45.6 ms, complete, tracked, 0 dropped):
+      Native Heap 51,510 KB, Unknown 110,978 KB
+  after double-tap pivot + 适配: Unknown 108,482 KB; no OOM/ANR/lowmemorykiller; snapshotPcd every ~2 s.
+- Final run segment: docs/evidence/0.14/segment-final-apk.json

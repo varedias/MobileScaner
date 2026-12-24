@@ -1,0 +1,9 @@
+﻿double-tap pivot check on the final APK (emulator, 2026-12-23 23:18 local / 15:18 UTC):
+- two `adb shell input tap 580 1230` invocations back-to-back (~110 ms gaps; 2 separate adb calls) on the completed cloud
+- uiautomator dump (build/ui-final2.xml) contains the SnackBar text:
+  旋转中心: (-5.41, 0.31, -3.67)
+  and Semantics: "点云视图：单指拖动旋转，双指平移缩放，双击设置旋转中心"
+- screenshot 14-doubletap-pivot.png: cloud re-centred/zoomed around the picked pivot; axes/pivot moved
+- tapping 适配 (990,1696) → 15-pivot-reset-fit.png: initial view/pivot restored; memory Unknown ~108 MB.
+Note: two taps inside one `adb shell "input tap …; input tap …"` were too slow (>double-tap timeout) and did nothing;
+two separate `adb shell input tap` calls (host elapsed 221 ms) were recognised.

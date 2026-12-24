@@ -1,0 +1,7 @@
+--------- beginning of main
+12-22 15:49:34.991  2000  2122 I flutter : [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(104)] Using the Impeller rendering backend (OpenGLES).
+12-22 15:49:35.425  2000  2146 I flutter : The Dart VM service is listening on http://127.0.0.1:41261/XrR2vE0cde8=/
+12-22 15:49:38.543  2000  2000 I PointTrailBridge: call bootstrap args=null
+12-22 15:49:39.746  2000  2000 I PointTrailBridge: call visual args=null
+12-22 15:49:40.319  2000  2000 I PointTrailBridge: call visual args=null
+12-22 15:49:40.613  2000  2000 I PointTrailBridge: call visual args=null

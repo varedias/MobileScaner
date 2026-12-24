@@ -1,0 +1,12 @@
+# Mechanical reformat commits, ignored by `git blame` when configured with
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub applies this file automatically.
+
+# style: apply clang-format-19 to the C++ tree (#17)
+61f4fac7c75d3a30c66d40b9856bade70a9f85b7
+
+# style: reformat the C++ tree with the ROS 2 clang-format configuration (#63)
+6d83e6a1be4a8eb206e9fcb767ac1c3793083c2f
+
+# style: reformat tools/ with the ROS 2 Python style (#64)
+15ba6ee5b0800a2f02bae532bec88dd9e16664f2

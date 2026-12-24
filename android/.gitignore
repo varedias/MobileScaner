@@ -1,0 +1,13 @@
+# The Gradle wrapper is committed with this repo so a fresh clone can build
+# without regenerating it (`flutter create .`). See docs/REPOSITORY.md.
+/.gradle
+/captures/
+/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+
+# Remember to never publicly share your keystore.
+# See https://flutter.dev/to/reference-keystore
+key.properties
+**/*.keystore
+**/*.jks

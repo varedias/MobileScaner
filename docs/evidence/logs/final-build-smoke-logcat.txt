@@ -1,0 +1,13 @@
+--------- beginning of main
+12-22 15:38:32.887  6133  6157 I flutter : [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(104)] Using the Impeller rendering backend (OpenGLES).
+12-22 15:38:33.116  6133  6164 I flutter : The Dart VM service is listening on http://127.0.0.1:37491/uYRknlT4vUI=/
+12-22 15:38:37.774  6133  6133 I PointTrailBridge: call bootstrap args=null
+12-22 15:38:37.785  6133  6133 I PointTrailBridge: bootstrap autoPcap=/data/local/tmp/cap_short.zz engine=fastlio2 rate=0.5
+12-22 15:38:38.965  6133  6133 I PointTrailBridge: call setReplayRate args=0.5
+12-22 15:38:39.878  6133  6133 I PointTrailBridge: call visual args=null
+12-22 15:38:40.164  6133  6133 I PointTrailBridge: call importPcapPath args={path=/data/local/tmp/cap_short.zz}
+12-22 15:38:40.165  6133  6133 I PointTrailBridge: importPcapPath path=/data/local/tmp/cap_short.zz exists=true isFile=true canRead=true length=68269096
+12-22 15:38:40.555  6133  6178 I PointTrailBridge: replayFromSource begin name=cap_short.zz rate=0.5 project=/data/user/0/com.pointtrail.flutter/files/projects/892e76ff-0990-4f50-879f-51a98cdbe57a
+12-22 15:38:41.655  6133  6133 I PointTrailBridge: call visual args=null
+12-22 15:38:42.533  6133  6133 I PointTrailBridge: call visual args=null
+12-22 15:38:43.942  6133  6178 I PointTrailBridge: replayFromSource started name=cap_short.zz active=true
