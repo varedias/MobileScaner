@@ -10,8 +10,13 @@ import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
 import '../../viewer/trajectory.dart';
 import '../files/capture_style.dart';
+import '../map_tools_panel.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
+
+/// 回看页可打开的浮窗：`显示`（显示设置）与 `工具`（地图工具）。
+/// 同一时间只开一个；两者都非模态、右侧停靠。
+enum _ViewerPanel { display, mapTools }
 
 /// 建图成果（`.pcd`）的查看页（Capture 浅色外壳 + 黑色点云画布）。
 ///
@@ -29,13 +34,21 @@ import '../widgets/overlay_panel.dart';
 ///    LegendCard**，画布中心保持干净；默认按**距离着色**（彩虹）显示，
 ///    显示设置中可选 `距离着色`（默认）/ `高度着色` / `单色`；
 ///  * 右下角常驻浮动工具簇（窗口 / 全屏两种模式同一位置）：
-///    `适配`（白，resetView）、`显示`（蓝，打开右侧显示面板）、`全屏` /
-///    `退出全屏`（白）—— v0.21 已移除分享按钮（文件分享保留在「文件」页）；
-///    无需先开菜单即可直接操作；
-///  * `显示` 打开非模态 [OverlayPanel] + [ViewerSettingsPanel]（点大小 /
-///    着色 / 背景 / 坐标轴 / 显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 /
-///    数据概览）；全屏下同样可用，关闭后回到全屏画布与工具；点未被遮挡的
-///    画布、面板返回 / 关闭、系统返回都会先关闭面板；
+///    `适配`（白，resetView）、`工具`（蓝，打开「地图工具」浮窗）、`显示`
+///    （蓝，打开「显示设置」浮窗）、`全屏` / `退出全屏`（白）—— 分享保持
+///    移除（文件分享保留在「文件」页）；无需先开菜单即可直接操作；
+///  * v0.22 拆分为两个互斥的非模态 [OverlayPanel] 浮窗（右侧停靠，全屏下
+///    同样可用，关闭后回到画布与工具；点未被遮挡的画布、面板返回 / 关闭、
+///    系统返回都会先关闭当前浮窗）：
+///    - **显示设置**（`显示`）：只含显示控制 —— 点大小 / 着色 / 背景 /
+///      坐标轴 / 轨迹开关 / 点云密度 / 恢复默认（`ViewerSettingsPanel`
+///      默认仍含完整地图操作，实时建图页行为不变）；
+///    - **地图工具**（`工具`，[MapToolsPanel]）：自由选区（开始/退出选区、
+///      清除选区、已筛选统计；开始选区后自动收起面板让出画布）/ 旋转中心
+///      （当前值 + 旋转中心归零）/ 重新加载（重读 PCD + 轨迹侧车，保留相机、
+///      旋转中心、全屏与面板）/ 数据概览（原始 / 显示 / 渲染 / 旋转中心）；
+///  * 重新加载见 [_reloadMap]：已有数据时不闪回 loading / error，新数据 /
+///    新轨迹到达后概览与统计自动刷新；
 ///  * **轨迹叠加（v0.20）**：PCD 解析完成后读取同目录侧车
 ///    `<base>_trajectory.csv`（[trajectorySidecarPathForPcd] +
 ///    [TrajectoryCsv.readFile]）；有效点 ≥ 2 时 `setTrajectory`，由共享
@@ -72,7 +85,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   late final String _title;
 
   StreamSubscription<String>? _messageSub;
-  bool _overlayOpen = false;
+
+  /// 当前打开的浮窗（null = 未打开）；`显示` / `工具` 互斥。
+  _ViewerPanel? _panel;
+  bool get _overlayOpen => _panel != null;
   bool _isFullscreen = false;
   bool _overviewExpanded = false;
   bool _loadCompleted = false;
@@ -146,6 +162,24 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
   }
 
+  /// 「地图工具 → 重新加载」：重新从磁盘读取 PCD + 轨迹侧车（复用 [_load]）。
+  ///
+  /// 已有数据时控制器走**非首次加载**路径：保留相机 / 旋转中心 / 选区 /
+  /// 全屏 / 面板，加载期间继续显示旧点云（不闪回 loading / error 页）；
+  /// 新数据到达后概览、轨迹侧车与统计自动更新。失败且仍有旧数据时只给
+  /// 短提示 `重新加载失败`，不清空当前画面；成功给短提示 `已重新加载`。
+  Future<void> _reloadMap() async {
+    if (_viewer.isLoading) return;
+    await _load();
+    if (!mounted) return;
+    unawaited(_readFileSize());
+    if (_viewer.lastError != null && _viewer.hasData) {
+      showCaptureSnack(context, '重新加载失败');
+    } else if (_viewer.hasData) {
+      showCaptureSnack(context, '已重新加载');
+    }
+  }
+
   void _onViewerMessage(String message) {
     final text = message.trim();
     if (text.isEmpty || !mounted) return;
@@ -175,21 +209,33 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   // 导航 / 操作
   // ---------------------------------------------------------------------------
 
-  void _openOverlay() {
-    if (_overlayOpen || !_viewer.hasData) return;
-    setState(() => _overlayOpen = true);
+  /// 打开指定浮窗（`显示` / `工具`）；同一时间只开一个，已开同一个则保持。
+  void _openPanel(_ViewerPanel panel) {
+    if (!_viewer.hasData || _panel == panel) return;
+    setState(() => _panel = panel);
   }
 
   void _closeOverlay() {
-    if (!_overlayOpen) return;
-    setState(() => _overlayOpen = false);
+    if (_panel == null) return;
+    setState(() => _panel = null);
   }
 
+  /// `显示` 工具：开 / 关「显示设置」浮窗（只含显示相关控制）。
   void _toggleOverlay() {
-    if (_overlayOpen) {
+    if (_panel == _ViewerPanel.display) {
       _closeOverlay();
     } else {
-      _openOverlay();
+      _openPanel(_ViewerPanel.display);
+    }
+  }
+
+  /// `工具` 工具：开 / 关「地图工具」浮窗（自由选区 / 旋转中心 / 重新加载 /
+  /// 数据概览）。
+  void _toggleMapTools() {
+    if (_panel == _ViewerPanel.mapTools) {
+      _closeOverlay();
+    } else {
+      _openPanel(_ViewerPanel.mapTools);
     }
   }
 
@@ -271,9 +317,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               final loading = !hasData && (c.isLoading || !_loadCompleted);
               final failed = !hasData && !loading && c.lastError != null;
               final empty = !hasData && !loading && !failed;
-              // 画布上不渲染 LegendCard；右下工具簇在数据就绪且面板关闭时显示
-              // （窗口 / 全屏同一位置，不因全屏而隐藏）。
-              final showTools = hasData && !_overlayOpen;
+              // 画布上不渲染 LegendCard；右下工具簇在数据就绪且任一浮窗关闭时
+              // 显示（窗口 / 全屏同一位置，不因全屏而隐藏）。
+              final showTools = hasData && _panel == null;
 
               return Stack(
                 children: <Widget>[
@@ -370,9 +416,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     );
   }
 
-  /// 右下角常驻浮动工具簇（窗口 / 全屏同一位置）：`适配`、`显示`、
-  /// `全屏` / `退出全屏`（3 个；v0.21 移除分享）。直接可见、无需先开菜单；
-  /// 用 [Wrap] 在极窄 / 大字体下自动换行并保持右对齐，避免横向溢出。
+  /// 右下角常驻浮动工具簇（窗口 / 全屏同一位置）：
+  /// `适配` · `工具` · `显示` · `全屏` / `退出全屏`（4 个；分享保持移除）。
+  /// 直接可见、无需先开菜单；用 [Wrap] 在极窄 / 大字体下自动换行并保持
+  /// 右对齐，避免横向溢出。`工具` 打开「地图工具」浮窗，`显示` 打开只含
+  /// 显示控制的「显示设置」浮窗。
   Widget _buildTools(PointCloudViewerController c, EdgeInsets insets) {
     final maxWidth = math.min(520.0, MediaQuery.sizeOf(context).width - 24);
     return Positioned(
@@ -394,6 +442,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               height: 40,
               radius: 14,
               onPressed: c.resetView,
+            ),
+            CapturePillButton(
+              key: const ValueKey<String>('pcd-viewer-map-tools'),
+              label: '工具',
+              icon: Icons.handyman_rounded,
+              height: 40,
+              radius: 14,
+              onPressed: _toggleMapTools,
             ),
             CapturePillButton(
               key: const ValueKey<String>('pcd-viewer-display'),
@@ -420,20 +476,39 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     );
   }
 
-  /// 非模态「显示设置」面板：横屏右侧停靠（几乎全高），极窄时贴底。
-  /// 窗口 / 全屏均可用；位置避开全屏时的系统栏安全区。
+  /// 非模态右侧浮窗：横屏右侧停靠（几乎全高），极窄时贴底；窗口 / 全屏
+  /// 均可用，位置避开全屏时的系统栏安全区。按 [_panel] 渲染：
+  ///  * `显示` → 标题 `显示设置` + `ViewerSettingsPanel(includeMapTools: false)`
+  ///    （仅点云显示 / 点云密度 / 恢复默认）；
+  ///  * `工具` → 标题 `地图工具` + [MapToolsPanel]（自由选区 / 旋转中心 /
+  ///    重新加载 / 数据概览）。
   Widget _buildOverlayPanel({
     required Size size,
     required bool isSide,
     required EdgeInsets insets,
   }) {
+    final isMapTools = _panel == _ViewerPanel.mapTools;
     final panel = OverlayPanel(
       key: const ValueKey<String>('pcd-viewer-overlay-panel'),
-      title: '显示设置',
+      title: isMapTools ? '地图工具' : '显示设置',
       onBack: _closeOverlay,
       onClose: _closeOverlay,
       side: isSide,
-      child: ViewerSettingsPanel(controller: _viewer),
+      child: isMapTools
+          ? MapToolsPanel(
+              key: const ValueKey<String>('pcd-viewer-map-tools-panel'),
+              controller: _viewer,
+              onReload: _reloadMap,
+              reloading: _viewer.isLoading,
+              // 开始 / 退出选区后关闭面板，让画布无遮挡；再次点「工具」可
+              // 清除选区或退出选区。
+              onRequestClose: _closeOverlay,
+            )
+          : ViewerSettingsPanel(
+              key: const ValueKey<String>('pcd-viewer-display-panel'),
+              controller: _viewer,
+              includeMapTools: false,
+            ),
     );
     if (isSide) {
       final width = (size.width * 0.47).clamp(300.0, 380.0).toDouble();

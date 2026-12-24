@@ -2,7 +2,7 @@ name: pointtrail_flutter
 description: "MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）"
 publish_to: 'none'
 
-version: 0.21.0+30
+version: 0.22.0+31
 
 environment:
   sdk: ^3.9.2

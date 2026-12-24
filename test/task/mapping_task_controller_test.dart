@@ -117,7 +117,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.21.0');
+      expect(task.version, '0.22.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },

@@ -11,23 +11,35 @@ import 'widgets/pt_buttons.dart';
 
 /// Display-settings overlay content for the embedded Capture PCD viewer.
 ///
-/// Replaces the old native `VisualSettings` page (which edited the removed
-/// GLES CloudView). Everything here drives [PointCloudViewerController]:
+/// Everything here drives [PointCloudViewerController]:
 /// point size 1.0–5.0 (default 1.2), colouring (distance = default / height /
-/// flat — restored in 0.19.0; the on-canvas legend/hint box stays removed),
-/// background (pure black = Capture default / deep blue),
-/// axes switch, trajectory show/hide switch, point-cloud **density**
-/// (稀疏 0.40m / 标准 0.25m / 密集 0.15m / 超密 0.08m — voxel spacing, not a
-/// point-count cap), polygon selection controls, pivot reset, Capture defaults,
-/// and a live data overview (source / display / render counts + pivot).
+/// flat; the on-canvas legend/hint box stays removed), background (pure black =
+/// Capture default / deep blue), axes switch, trajectory show/hide switch, and
+/// point-cloud **density** (稀疏 0.40m / 标准 0.25m / 密集 0.15m / 超密 0.08m —
+/// voxel spacing, not a point-count cap).
 ///
-/// The host wraps this in [OverlayPanel] (back arrow + title + close X) and
+/// Two layouts (v0.22 「显示」与「地图工具」拆分为两个浮窗):
+///  * [includeMapTools] = true（默认，实时建图页）：保持旧的完整面板 —— 以上
+///    显示控制 + 自由选区 + 视角与默认值（旋转中心归零 / 恢复默认）+ 数据概览；
+///  * [includeMapTools] = false（回看页「显示」）：只保留显示控制 + 密度 +
+///    恢复默认；自由选区 / 旋转中心 / 重新加载 / 数据概览移到独立的
+///    `MapToolsPanel`（「工具」浮窗）。
+///
+/// The host wraps this in `OverlayPanel` (back arrow + title + close X) and
 /// keeps the overlay non-modal: the map around it stays visible and a tap on
 /// the uncovered map closes it.
 class ViewerSettingsPanel extends StatefulWidget {
-  const ViewerSettingsPanel({super.key, required this.controller});
+  const ViewerSettingsPanel({
+    super.key,
+    required this.controller,
+    this.includeMapTools = true,
+  });
 
   final PointCloudViewerController controller;
+
+  /// true（默认，live 页不变）：包含自由选区 / 旋转中心 / 数据概览；
+  /// false（回看页「显示」）：只显示显示 / 密度 / 恢复默认。
+  final bool includeMapTools;
 
   @override
   State<ViewerSettingsPanel> createState() => _ViewerSettingsPanelState();
@@ -139,151 +151,170 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
             ),
           ],
         ),
-        PanelSection(
-          title: '自由选区',
-          children: <Widget>[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                PtSecondaryButton(
-                  key: const ValueKey<String>('viewer-selection-toggle'),
-                  label: c.selectionModeEnabled ? '退出选区' : '开始选区',
-                  icon: c.selectionModeEnabled
-                      ? Icons.crop_free_rounded
-                      : Icons.crop_square_rounded,
-                  expand: false,
-                  dense: true,
-                  height: 42,
-                  onPressed: c.hasData ? () => c.toggleSelectionMode() : null,
-                ),
-                if (c.hasSelection)
+        if (widget.includeMapTools) ...<Widget>[
+          PanelSection(
+            title: '自由选区',
+            children: <Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
                   PtSecondaryButton(
-                    key: const ValueKey<String>('viewer-selection-clear'),
-                    label: '清除选区',
-                    icon: Icons.filter_alt_off_rounded,
+                    key: const ValueKey<String>('viewer-selection-toggle'),
+                    label: c.selectionModeEnabled ? '退出选区' : '开始选区',
+                    icon: c.selectionModeEnabled
+                        ? Icons.crop_free_rounded
+                        : Icons.crop_square_rounded,
                     expand: false,
                     dense: true,
                     height: 42,
-                    onPressed: c.clearSelection,
+                    onPressed: c.hasData ? () => c.toggleSelectionMode() : null,
                   ),
-              ],
-            ),
-            if (c.hasSelection) ...<Widget>[
-              const SizedBox(height: 8),
-              Container(
-                key: const ValueKey<String>('viewer-selection-summary'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: PtColors.warningSurface,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: PtColors.warningBorder),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    const Icon(
-                      Icons.filter_alt_rounded,
-                      size: 14,
-                      color: PtColors.warning,
+                  if (c.hasSelection)
+                    PtSecondaryButton(
+                      key: const ValueKey<String>('viewer-selection-clear'),
+                      label: '清除选区',
+                      icon: Icons.filter_alt_off_rounded,
+                      expand: false,
+                      dense: true,
+                      height: 42,
+                      onPressed: c.clearSelection,
                     ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '已筛选：显示 ${formatThousands(c.selectedCount)} / '
-                        '${formatThousands(c.displayPointCount)} 点',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          height: 1.35,
-                          color: PtColors.warningBright,
+                ],
+              ),
+              if (c.hasSelection) ...<Widget>[
+                const SizedBox(height: 8),
+                Container(
+                  key: const ValueKey<String>('viewer-selection-summary'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: PtColors.warningSurface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: PtColors.warningBorder),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.filter_alt_rounded,
+                        size: 14,
+                        color: PtColors.warning,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '已筛选：显示 ${formatThousands(c.selectedCount)} / '
+                          '${formatThousands(c.displayPointCount)} 点',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            height: 1.35,
+                            color: PtColors.warningBright,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ],
-        ),
-        PanelSection(
-          title: '视角与默认值',
-          children: <Widget>[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                PtSecondaryButton(
-                  key: const ValueKey<String>('viewer-reset-pivot'),
-                  label: '旋转中心归零',
-                  icon: Icons.center_focus_strong_rounded,
-                  expand: false,
-                  dense: true,
-                  height: 42,
-                  onPressed: c.resetPivot,
-                ),
-                PtSecondaryButton(
-                  key: const ValueKey<String>('viewer-reset-defaults'),
-                  label: '恢复默认',
-                  icon: Icons.restart_alt_rounded,
-                  expand: false,
-                  dense: true,
-                  height: 42,
-                  onPressed: () => unawaited(c.restoreDefaults()),
+                    ],
+                  ),
                 ),
               ],
-            ),
-          ],
-        ),
-        PanelSection(
-          title: '数据概览',
-          children: <Widget>[
-            _InfoRow(
-              label: '原始点数',
-              valueKey: const ValueKey<String>('viewer-info-source'),
-              value: formatThousands(c.sourcePointCount),
-            ),
-            _InfoRow(
-              label: '显示点数',
-              valueKey: const ValueKey<String>('viewer-info-display'),
-              value: formatThousands(c.displayPointCount),
-            ),
-            _InfoRow(
-              label: '渲染点数',
-              valueKey: const ValueKey<String>('viewer-info-render'),
-              value: formatThousands(c.renderedPointCount),
-              trailing: c.isInteracting
-                  ? '交互降采样'
-                  : c.hasSelection
-                  ? '已筛选'
-                  : null,
-            ),
-            _InfoRow(
-              label: '旋转中心',
-              valueKey: const ValueKey<String>('viewer-info-pivot'),
-              value: pivotLabel,
-            ),
-            if (c.isLoading) ...<Widget>[
-              const SizedBox(height: 8),
-              const Row(
+            ],
+          ),
+          PanelSection(
+            title: '视角与默认值',
+            children: <Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: <Widget>[
-                  SizedBox(
-                    width: 11,
-                    height: 11,
-                    child: CircularProgressIndicator(strokeWidth: 1.8),
+                  PtSecondaryButton(
+                    key: const ValueKey<String>('viewer-reset-pivot'),
+                    label: '旋转中心归零',
+                    icon: Icons.center_focus_strong_rounded,
+                    expand: false,
+                    dense: true,
+                    height: 42,
+                    onPressed: c.resetPivot,
                   ),
-                  SizedBox(width: 6),
-                  Text(
-                    '正在更新点云…',
-                    style: TextStyle(fontSize: 11.5, color: PtColors.accent),
+                  PtSecondaryButton(
+                    key: const ValueKey<String>('viewer-reset-defaults'),
+                    label: '恢复默认',
+                    icon: Icons.restart_alt_rounded,
+                    expand: false,
+                    dense: true,
+                    height: 42,
+                    onPressed: () => unawaited(c.restoreDefaults()),
                   ),
                 ],
               ),
             ],
-          ],
-        ),
+          ),
+          PanelSection(
+            title: '数据概览',
+            children: <Widget>[
+              ViewerInfoRow(
+                label: '原始点数',
+                valueKey: const ValueKey<String>('viewer-info-source'),
+                value: formatThousands(c.sourcePointCount),
+              ),
+              ViewerInfoRow(
+                label: '显示点数',
+                valueKey: const ValueKey<String>('viewer-info-display'),
+                value: formatThousands(c.displayPointCount),
+              ),
+              ViewerInfoRow(
+                label: '渲染点数',
+                valueKey: const ValueKey<String>('viewer-info-render'),
+                value: formatThousands(c.renderedPointCount),
+                trailing: c.isInteracting
+                    ? '交互降采样'
+                    : c.hasSelection
+                    ? '已筛选'
+                    : null,
+              ),
+              ViewerInfoRow(
+                label: '旋转中心',
+                valueKey: const ValueKey<String>('viewer-info-pivot'),
+                value: pivotLabel,
+              ),
+              if (c.isLoading) ...<Widget>[
+                const SizedBox(height: 8),
+                const Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(strokeWidth: 1.8),
+                    ),
+                    SizedBox(width: 6),
+                    Text(
+                      '正在更新点云…',
+                      style: TextStyle(fontSize: 11.5, color: PtColors.accent),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ] else ...<Widget>[
+          // 「显示」浮窗只保留显示默认值；自由选区 / 旋转中心 / 重新加载 /
+          // 数据概览已移到独立的「工具」浮窗（MapToolsPanel）。
+          PanelSection(
+            title: '显示默认值',
+            children: <Widget>[
+              PtSecondaryButton(
+                key: const ValueKey<String>('viewer-reset-defaults'),
+                label: '恢复默认',
+                icon: Icons.restart_alt_rounded,
+                expand: false,
+                dense: true,
+                height: 42,
+                onPressed: () => unawaited(c.restoreDefaults()),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -329,8 +360,13 @@ class _SwatchDot extends StatelessWidget {
   }
 }
 
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({
+/// 标签 + 右对齐值的信息行（`数据概览` 的原始 / 显示 / 渲染 / 旋转中心）。
+///
+/// 公开供 [ViewerSettingsPanel]（实时建图页完整面板）与 `MapToolsPanel`
+/// （回看页「地图工具」浮窗）共用，保持同一视觉与 value key。
+class ViewerInfoRow extends StatelessWidget {
+  const ViewerInfoRow({
+    super.key,
     required this.label,
     required this.valueKey,
     required this.value,

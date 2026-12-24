@@ -1,0 +1,128 @@
+MobileScaner 0.22.0+31 — collapsible fullscreen modeling-data rail (collapsed by default); post PCD viewer split into 显示设置 + 地图工具 (selection / pivot / reload / overview)
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion · GitHub push authorised this round.
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader.
+
+== Version control / push ==
+- 0.21.0 (1d45a70) was pushed to GitHub before this round: origin/main fast-forwarded 0304622→1d45a70 and
+  origin/feature/live-capture-fusion created at 1d45a70 (repo https://github.com/varedias/MobileScaner).
+- 0.22.0 is committed and pushed the same way after this verification (see final report / git log).
+
+== Final APK ==
+releases/mobilescaner-0.22.0-debug.apk
+size 134,300,202 B · SHA-256 ECFAB205FD8369980F2141B826D2F880B1460DAB906A08626E52CF98C99B13FB
+package com.pointtrail.flutter · versionCode 31 · versionName 0.22.0 · label MobileScaner
+native-code arm64-v8a + x86_64; no zip hole (checked largest offset gap).
+Final checks: dart format --output=none --set-exit-if-changed lib test → 72 files, 0 changed · flutter analyze → No issues found ·
+flutter test → **245 tests passed** (acq 20 / live 33 / files+license 110 / engine 10 / task 21 / viewer+root 51).
+Final build: build/fusion-build-0.22a.log; full test log: build/test-0.22-final.log. APK installed & exercised on the emulator.
+No Dart/Java/native source changed after the build; only docs/evidence were added.
+
+== User request (0.22) ==
+1) "对于实时建模的右边的数据显示，最好也是可以折叠起来的，默认为折叠模式，尽量保持我的界面的整洁。"
+2) "对于我的 pcd 地图查看里面，现在控制的主要是显示的部分，现在我需要你单独再加一个选区等等功能，这些功能也单独用一个悬浮窗来存储，
+   我的 Capture 里面应该已经有了比较多的对于这个地图的操作你可以借鉴使用。"
+
+== 1. Collapsible fullscreen right modeling-data rail (ui-dev) ==
+File: lib/ui/live/live_mapping_page.dart (+ test/live_mapping_page_test.dart).
+- State: `_infoExpanded = false` in `_LiveMappingPageState` → **default collapsed**. Reset to false when a new task enters
+  `starting` (idle→starting, 再次建图/重试/replay restart) and on returning to idle; persists while active/stopping/terminal and
+  across overlays/tab switches within the same task.
+- Collapsed (default): compact top-right white pill (right:10, top:8; ~36 high) = bar-chart icon + `数据` + chevron-down.
+  Keys: `live-info-collapsed` (container) → `live-info-toggle` (tap target; also used when expanded).
+  No rail card, no status/metrics/elapsed/task/replay/speed texts (`live-right-info`, `live-status-pill`, `live-fs-elapsed`,
+  `live-fs-base-name`, `live-fs-replay`, `live-replay-speed`, `live-metrics-card`, `live-metric-*`, archive stats all absent).
+- Expanded: the existing right vertical rail `live-right-info` (same width clamp 168–190, right 10, top 8, same content/order:
+  status pill → 用时 → 任务 → replay progress (+ `live-replay-speed` only while capturing) → divider → metrics/archive stats),
+  with a new top row `chevron-up + 收起` (key `live-info-collapse` wrapper, same `live-info-toggle` tap target). Tapping collapses
+  back to the `数据` pill. Rail ~35 px taller but fits 800×360 @1.3× / 914×411 / 1280×720 without overflow.
+- Works while the left-docked `控制` panel is open (toggle both ways; rail sits beside panel; no overlap). Right-docked
+  `状态` / `显示` / result overlays hide the rail and the pill/toggle as before; closing restores the previous expansion state.
+  Windowed HUD / terminal dock unchanged (no rail/pill outside fullscreen). Idle unchanged.
+- Keys: new `live-info-toggle`, `live-info-collapsed`, `live-info-collapse`; all existing rail keys unchanged.
+- Tests: live suite still 33 tests (rewritten fullscreen tests): default collapsed (no readouts, geometry of pill), expand → rail
+  content/geometry, collapse, toggle while control/overlays open, expanded survives result/状态/显示 close, 再次建图 resets to
+  collapsed, archive/replay terminal, 1.3× 800×360 & 1280×720 fit, AppShell fullscreen round-trip. AppShell/windowed tests pass.
+- Emulator: 01 (collapsed, terminal after result closed), 02 (expanded terminal: 285,061/777/36.9 ms, 收起),
+  03 (active replay, default collapsed: only 控制 + 数据 pill; cloud building), 04 (active replay expanded at 00:13:
+  96,978 pts/672/19.9 ms/0.75×). (First collapsed/expanded screenshots were taken on terminal; 03/04 are the active-run pair.)
+
+== 2. PCD viewer: display-only 显示 + separate 地图工具 floating window (pages-dev) ==
+Files: lib/ui/viewer_settings_page.dart (ViewerSettingsPanel `includeMapTools = true` default; ViewerInfoRow public),
+new lib/ui/map_tools_panel.dart (MapToolsPanel), lib/ui/library/pcd_viewer_page.dart, tests.
+- **显示设置** (`pcd-viewer-display`): `ViewerSettingsPanel(controller: _viewer, includeMapTools: false)` → only
+  点云显示 (点大小 / 着色 3 / 背景 / 坐标轴 / 轨迹开关) + 点云密度 (稀疏/标准/密集/超密) + 显示默认值 → 恢复默认
+  (`viewer-reset-defaults`). No 自由选区 / 旋转中心 / 数据概览 / 重新加载. Keys kept: `viewer-point-width-slider`,
+  `viewer-color-*`, `viewer-bg-*`, `viewer-toggle-axes`, `viewer-toggle-trajectory`, `viewer-density-*`,
+  `viewer-reset-defaults`, `viewer-settings-scroll`. (Screenshot 12; top of display window; density below fold.)
+- **Tools button**: bottom-right cluster now 4 tools, right-aligned Wrap: `适配` (`pcd-viewer-fit`) · **`工具`**
+  (`pcd-viewer-map-tools`, blue, handyman icon) · `显示` (`pcd-viewer-display`, blue) · `全屏/退出全屏` (`pcd-viewer-fullscreen`).
+  `pcd-viewer-share`/分享 remain absent. Tools hidden while any panel is open; clicking same tool closes it; 工具 ↔ 显示
+  mutually exclusive (close one, open the other). Screenshot 05.
+- **地图工具** (`pcd-viewer-map-tools-panel`, `MapToolsPanel`, inside existing `pcd-viewer-overlay-panel` OverlayPanel,
+  title `地图工具`, right-docked, non-modal; back/X/canvas-tap/system back close it):
+  * **自由选区** (`viewer-selection-toggle` 开始选区/退出选区; `viewer-selection-clear` 清除选区 when hasSelection;
+    `viewer-selection-summary` `已筛选：显示 N / M 点`). Tapping 开始选区/退出选区 **auto-closes the tools panel** so the canvas
+    is unobstructed; drawing a closed polygon auto-filters & exits selection mode (controller unchanged); reopen `工具`
+    for summary / 清除选区 / 退出选区. 清除选区 keeps panel open. (Screenshots 08–11.)
+  * **旋转中心**: current value `viewer-pivot-current` (`当前旋转中心`, -0.00 normalised to 0.00) + `viewer-reset-pivot`
+    (`旋转中心归零`); double-tap pivot unchanged.
+  * **地图 → 重新加载** (`viewer-map-reload`, `重新加载` / `重新加载中…` + `正在重新加载…` while loading): reloads PCD + sidecar
+    trajectory from disk non-destructively when data already exists (camera, pivot, selection, fullscreen, open panel kept;
+    old cloud stays visible while loading; no flash to loading/error; toast `已重新加载`; file size/overview/trajectory refresh).
+    Failure with old data keeps old cloud, toast `重新加载失败`, button re-enabled, no error page. (Screenshots 06/07.)
+  * **数据概览**: `viewer-info-source`, `viewer-info-display`, `viewer-info-render` (interaction LOD / 已筛选 trailing),
+    `viewer-info-pivot` — same keys, moved here from 显示. Page top 数据概览 summary card unchanged.
+- **Back chain**: current panel (工具 or 显示) → exit fullscreen → page; PopScope/handleBack drive `_panel`. Windowed &
+  fullscreen both supported; tools return after closing; fullscreen state/painter reuse unchanged.
+- Live page keeps `ViewerSettingsPanel(controller: c)` default (`includeMapTools: true`) → old full panel with selection/pivot/
+  overview; live code untouched; live tests 33 pass.
+- Tests: `pcd_viewer_page_test.dart` 17 → **22** (display-only assertions; 工具 panel content/right-dock/back/mutual exclusion;
+  selection start→auto-close→draw→filtered→reopen summary→clear→exit; pivot reset; data overview; reload success/failure/
+  fullscreen/camera+pivot kept; restore defaults clears selection & keeps camera/pivot/no reload; 4-tool layout at 914×411,
+  1280×720+1.3×, 800×360+1.3×; share still absent). `test/files test/license`: **110 passed**
+  (file_manager 17, pcd_viewer 22, pcd_library 8, file_manager_service 25, license 18+13+7). Version constants 0.22.0/31.
+
+== Emulator walkthrough (0.22.0 final build, host idle) ==
+- Install & launch (ANR dialog dismissed as usual).
+- 文件 → 录包 filter → first recording → 回放测试 → 0.75× replay; after ~9 s: 03 shows clean canvas + `控制` + `数据` pill
+  (no rail/readouts). Tap `数据` (actual 2267,131): 04 shows expanded rail (00:13, 回放 19699/51666, 0.75×, 96,978 pts,
+  672 matches, 19.9 ms) + `收起`.
+- Run completed tracked: L_20261224_150631_H.pcd 4,558,095 B; 284,871 pts / 742 matches / 89.8 ms; telemetry run2.
+  Earlier run L_20261224_150508_H: 285,061 pts / 777 matches / 36.9 ms; expanded terminal rail 02; collapsed terminal 01.
+- Result → 查看地图 → newest map → post viewer: 4 tools 05 (适配/工具/显示/全屏; no share; overview 原始 284,871 · 显示 20,746).
+- Tap `工具` (1761,932): 地图工具 06 — 自由选区 (开始选区), 旋转中心 (当前 (0.00,0.00,0.00), 旋转中心归零), 地图 重新加载,
+  数据概览 below fold. Tap `重新加载` (1557,882): Toast `已重新加载` 07; panel stays; counts unchanged.
+- Tap `开始选区` (1557,362): panel auto-closes (08; semantic hint says 自由选区模式). Drew a closed polygon with
+  `adb shell input motionevent DOWN/MOVE.../UP` around the cloud region → SnackBar `选区完成：显示 18804 / 20746 个点` (09),
+  filtered cloud remains. Reopen `工具` (1761,932): summary `已筛选：显示 18,804 / 20,746 点`, `清除选区` (10).
+  Tap `清除选区` (1831,362): full cloud restored, summary gone, panel stays (11).
+- Close tools → tap `显示` (2008,932): display-only window 12 (点云显示/点大小/着色/背景/坐标轴/轨迹; density & 恢复默认 below);
+  UI dump contains 显示设置/点云显示/坐标轴/轨迹, no 自由选区/旋转中心/开始选区.
+- Close display → expand 数据概览: 13 shows 原始 284,871 · 显示 20,746 · 渲染 20,746 · 大小 4.35 MB · BINARY ·
+  距离着色 · 轨迹 208 点; gold path visible. PCD SHA-256 3CD678B2D8B6114AFEA0474EA989956AC2C57D695E62079CFE0CDA6E866F24F9.
+
+== Replay telemetry (0.75× default, 51,666-record .zz; MappingBridge final telemetry) ==
+Run 1 — L_20261224_150508_H (screenshots 01/02):
+  pointReceived 46,868 / 47,096 = 99.5% · imuReceived 4,560 · inputDropped 1 · processed 227 · totalPoints **285,061** ·
+  mapPoints 6,461 · matches **777** · 36.9 ms · tracked=true · PCD 4,561,135 B · 用时 00:32.
+Run 2 — L_20261224_150631_H (screenshots 03/04/05–13; evidence PCD):
+  pointReceived 46,862 = 99.5% · imuReceived 4,560 · inputDropped 1 · processed 227 · totalPoints **284,871** ·
+  mapPoints 6,460 · matches **742** · 89.8 ms · tracked=true · PCD 4,558,095 B (4.35 MB) · POINTS 284,871 ·
+  SHA-256 3CD678B2D8B6114AFEA0474EA989956AC2C57D695E62079CFE0CDA6E866F24F9 · 轨迹 208 点.
+  Post viewer: 原始 284,871 · 显示 20,746 (standard 0.25 m); gold trajectory visible.
+Both fresh-start runs tracked on an idle host; no failed runs this round. 0.21's emulator caveats still apply (AVD timing
+sensitive under host load / uiautomator dumps; 0.75× default; 1× not retested; 再次建图 same-process limit not fixed/retested).
+
+== Limits / notes ==
+- Only Android emulator executed; real phone not tested this round (device disconnected). 0.21 data/behaviour unchanged:
+  voxel density + all points retained, optional trajectory, file multi-select/全选, Capture icon, active-only speed.
+- Selection is a display filter (same as Capture/our controller): it does not delete/export/crop points; clearing restores the
+  full density set. The emulator walkthrough used synthetic touch motion events; normal touch drawing is covered by widget tests.
+- 重新加载 failure edge: if both PCD reload fails and the sidecar is missing, the trajectory may be cleared (existing _load
+  logic); covered only for standard failure case in tests (old cloud retained, toast `重新加载失败`). Fullscreen reload & 4-tool
+  layout validated by widget tests; emulator reload was in windowed mode.
+- Starting/exiting selection auto-closes the tools panel by design; reopen via the 工具 button. Live page still has its full
+  combined 显示 panel (selection/pivot/overview retained there) — the split applies to the post PCD viewer.
+- 0.22 emulator screenshots 01/02 are terminal-state (after result closed) for the collapsed/expanded pair; 03/04 are the
+  active-replay collapsed/expanded pair.
+- Not tested on physical phone; no golden pixel tests; batch delete etc. from 0.21 unchanged. No secrets in source.

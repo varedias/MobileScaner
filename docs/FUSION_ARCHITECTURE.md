@@ -417,4 +417,41 @@ tools/
 
 - `dart format` 71 文件 0 变更；`flutter analyze` clean；`flutter test` **240 全过**（acq 20 / live 33 / files+license 105 / engine 10 / task 21 / viewer+root 51）。
 - `releases/mobilescaner-0.21.0-debug.apk`：134,288,094 B，SHA-256 `352F5D05D0262032AFC5B899D4D81DE2C0DBC2E9547EF90B1650D3332EECEDE7`（clean 重打包无 zip 空洞；`SHA256SUMS.txt` 追加）；APK 已安装启动。
-- 限制：仅 Android 模拟器；模拟器对宿主机负载/`uiautomator dump` 敏感（回放期间避免）；`再次建图` 同进程二次回放限制未修复未重测；实时密集/超密未做帧时间测量（慢设备选稀疏/标准）；轨迹叠加/私有侧车不进 PCD 不导出，旧 PCD 无路径；批量删除/系统分享面板仅 widget 测试；真机本轮未测；未推送 GitHub。
+- 限制：仅 Android 模拟器；模拟器对宿主机负载/`uiautomator dump` 敏感（回放期间避免）；`再次建图` 同进程二次回放限制未修复未重测；实时密集/超密未做帧时间测量（慢设备选稀疏/标准）；轨迹叠加/私有侧车不进 PCD 不导出，旧 PCD 无路径；批量删除/系统分享面板仅 widget 测试；真机本轮未测；0.21 交付时未推送 GitHub（0.22 轮已获授权并补推，见 §17）。
+
+---
+
+## 17. 0.22.0：全屏右侧建模数据可折叠（默认折叠）· PCD 查看器「显示设置 / 地图工具」双浮窗（选区、旋转中心、重新加载、数据概览）（2026-12-24）
+
+证据：`docs/evidence/0.22/`。版本 `0.22.0+31`（APK 134,300,202 B，SHA-256 `ECFAB205…99B13FB`；`flutter test` 245 全过；`flutter analyze` clean）。本轮用户授权推送 GitHub：0.21.0（`1d45a70`）已推送 `origin/main`（快进 0304622→1d45a70）与 `origin/feature/live-capture-fusion`；0.22.0 提交后同样推送。
+
+### 17.1 全屏右侧建模数据可折叠，默认折叠
+
+- `live_mapping_page.dart`：`_LiveMappingPageState` 新增 `bool _infoExpanded = false`；`_buildRightInfoCorner(pageWidth)`：折叠 → `_InfoCollapsedPill`（`live-info-collapsed` 包 `_InfoToggleButton` key `live-info-toggle`：bar-chart 图标 + `数据` + chevron-down，right 10 / top 8，高 36；无任何数据文字）；展开 → `_RightInfoRail(task, onToggle)`（原 `live-right-info`：状态 pill → 用时 → 任务 → 回放进度（仅展开且采集中才含 `live-replay-speed`）→ divider → 指标/录包统计；顶部新增 `收起` 行（`live-info-collapse` 包同一个 `live-info-toggle`，chevron-up + `收起`））。
+- 状态：fresh page 默认折叠；`_onTaskChanged` 在 `phase == starting`（idle→starting、再次建图/重试/replay restart）与 `idle` 时重置 `_infoExpanded=false`；active/stopping/terminal 与跨浮层、跨 Tab、窗口化往返保持用户展开状态。右侧停靠浮层（状态/显示/结果）打开时仍隐藏右栏与胶囊（原逻辑），关闭后恢复。窗口化 HUD/终端 dock、idle 不变。
+- 与 `控制` 面板共存：左上 `控制` 不变；`控制` 打开时折叠胶囊/展开栏仍在右侧，可随时切换；展开栏不再与左面板重叠（几何测试沿用）。800×360@1.3× / 914×411 / 1280×720 无溢出。
+- 测试（live 33）：默认折叠（无 rail/readout keys、仅 pill、几何）；展开/收起；控制面板打开时两向切换；结果/状态/显示浮层关闭后保持原展开状态；再次建图重置折叠；archive/replay/terminal；1.3× 与 AppShell 全屏往返。
+- 实测：03 采集中默认折叠（`控制` + `数据` 胶囊，画布洁净）；04 展开（00:13 / 回放 19699/51666 / 0.75× / 96,978 点 / 672 匹配 / 19.9ms / `收起`）；01/02 终端折叠/展开（285,061 点 / 777 / 36.9ms / 用时 00:32）。
+
+### 17.2 PCD 回看页：显示设置只做显示；地图操作独立 `地图工具` 浮窗
+
+- **`ViewerSettingsPanel`**（`viewer_settings_page.dart`）：新增 `includeMapTools = true` 参数；`_InfoRow` 公开为 `ViewerInfoRow`。`includeMapTools:false`（回看页 `显示`）只渲染 点云显示（点大小/着色/背景/坐标轴/轨迹）+ 点云密度 + 显示默认值（`恢复默认`，`viewer-reset-defaults`）；`includeMapTools:true`（默认，实时建图页 `显示`）保持旧完整面板（显示 + 密度 + 自由选区 + 视角与默认值〔旋转中心归零/恢复默认〕+ 数据概览）。实时页代码零改动、live 33 测试通过。
+- **`MapToolsPanel`**（新 `lib/ui/map_tools_panel.dart`，`map-tools-scroll`）：`PanelScrollBody` 内：
+  * 自由选区：`viewer-selection-toggle`（开始选区/退出选区）、`viewer-selection-clear`（清除选区，仅 hasSelection）、`viewer-selection-summary`（`已筛选：显示 N / M 点`）。宿主 `onRequestClose`：进入/退出选区后自动收起浮窗让出画布；画闭合圈自动筛选并退出选区模式（controller 原逻辑）；清除选区保持浮窗。
+  * 旋转中心：`viewer-pivot-current`（当前旋转中心，数值显示 `-0.00`→`0.00`）+ `viewer-reset-pivot`（旋转中心归零）；双击选点仍由控制器处理。
+  * 地图：`viewer-map-reload`（重新加载 / 重新加载中…，加载中禁用并显示 `正在重新加载…` 进度行）。
+  * 数据概览：`viewer-info-source` / `viewer-info-display` / `viewer-info-render`（交互降采样 / 已筛选 trailing）/ `viewer-info-pivot`（keys 同旧，从显示移来）。
+- **`PcdViewerPage`**：`_ViewerPanel { display, mapTools }` + `_panel`（null=关闭）；`_openPanel/_closePanel/_toggleDisplay/_toggleMapTools`；`OverlayPanel` 标题：`显示设置` 或 `地图工具`；内层 `ViewerSettingsPanel(key: pcd-viewer-display-panel, includeMapTools:false)` / `MapToolsPanel(key: pcd-viewer-map-tools-panel)`；同一时间一个面板；打开时工具簇隐藏；`PopScope`/`_handleBack`：当前浮窗 → 退出全屏 → 页面。
+  * 工具簇 4 个：`pcd-viewer-fit`（适配）· `pcd-viewer-map-tools`（**工具**，蓝，`Icons.handyman_rounded`）· `pcd-viewer-display`（显示，蓝）· `pcd-viewer-fullscreen`（全屏/退出全屏）；`pcd-viewer-share` 仍不存在。
+  * `_reloadMap`（`viewer-map-reload`）：调用 `_load()` 重读 PCD + 侧车。已有数据时 `_loadCompleted` 不降为 loading、旧云保留；控制器 `loadSnapshot` 非 firstLoad 保留相机/pivot、对活动选区重新投影（`_reapplySelectionWithPredictedScale`）；轨迹侧车重读；成功 toast `已重新加载`，失败且已有旧数据 toast `重新加载失败`（不切 error 占位）、按钮恢复；`_readFileSize` 更新大小。首次失败仍 error/retry。
+- 测试（`pcd_viewer_page_test` 17→22）：显示仅显示项（8 个地图操作 keys 全不在显示）；工具按钮/面板/右侧停靠/互斥/返回；选区全流程（面板自动收起→画圈→筛选→重开摘要→清除→重开退出）；旋转中心归零；数据概览；重新加载成功（4→9 点、侧车 4→5，统计/轨迹/大小更新、相机/pivot/浮窗保持、2 次加载）与失败保留旧云；全屏重载保持全屏/浮窗；恢复默认；四工具 914×411 / 1280×720+1.3× / 800×360+1.3×；无分享。`test/files test/license` 110；全套 245。
+- 实测（窗口模式，`L_20261224_150631_H.pcd`）：四工具 05；`工具` 面板 06；重新加载 07（Toast `已重新加载`）；开始选区→面板收起 08；合成触控 `input motionevent DOWN/MOVE/UP` 画圈→`选区完成：显示 18804 / 20746 个点` 09；重开工具摘要+清除 10；清除恢复 11；显示窗口只显示项 12；概览 原始 284,871 · 显示 20,746 · 轨迹 208 点 13。
+
+### 17.3 回放实测、APK、限制
+
+- 0.75× 默认、51,666 条 `.zz`、宿主机空闲，两次 fresh-start 均 `tracked=true`：
+  * `L_20261224_150508_H`：pointReceived 46,868/47,096=99.5% · IMU 4,560 · inputDropped 1 · processed 227 · **285,061 点** · mapPoints 6,461 · **777 匹配** · 36.9ms · PCD 4,561,135 B（01/02）。
+  * `L_20261224_150631_H`：46,862=99.5% · 4,560 IMU · dropped 1 · processed 227 · **284,871 点** · mapPoints 6,460 · **742 匹配** · 89.8ms · PCD 4,558,095 B（4.35MB，`POINTS 284871`，SHA-256 `3CD678B2D8B6114AFEA0474EA989956AC2C57D695E62079CFE0CDA6E866F24F9`）；后查看 原始 284,871 · 显示 20,746 · 轨迹 208 点（05–13）。
+- 校验：`dart format --output=none --set-exit-if-changed lib test` 72 文件 0；`flutter analyze` clean；`flutter test` 245 全过（acq 20 / live 33 / files+license 110 / engine 10 / task 21 / viewer+root 51）。
+- APK：`releases/mobilescaner-0.22.0-debug.apk` 134,300,202 B，SHA-256 `ECFAB205FD8369980F2141B826D2F880B1460DAB906A08626E52CF98C99B13FB`（无 zip 空洞；`SHA256SUMS.txt` 追加；已安装验证）。
+- 限制：仅 Android 模拟器；真机未测；0.21 的模拟器时序敏感（宿主机负载/uiautomator dump）、默认 0.75×、1× 未重测、同进程再次建图限制仍在；选区是显示过滤（不删除/不导出/不裁剪；清除恢复全量），模拟器用合成触控画圈验证、正常触摸由 widget 测试覆盖；选区开关自动收起工具浮窗为设计选择；重新加载失败且侧车同时缺失的极端组合可能按现有 `_load` 清轨迹（常规失败保留旧云已测）；全屏重载/四工具布局由 widget 测试覆盖，模拟器为窗口模式；实时页仍保留旧的完整 `显示` 面板（含选区/旋转中心/概览）；轨迹/密度/文件全选/图标/速度行为沿用 0.21；无 golden 像素回归。

@@ -37,8 +37,13 @@ enum _LiveOverlay { display, status, result, control }
 ///    for the whole mapping/result lifetime): the black [PointCloudViewer] fills
 ///    the page edge to edge and the centre/left is pure canvas. Chrome sits at
 ///    the two top corners: the 「控制」 pill (`live-control-button`, top-left)
-///    and the narrow vertical modeling-info rail (`live-right-info`, flush right:
-///    status pill, 用时, 任务, replay progress, each metric on its own row).
+///    and, at the top-right, the modeling-info rail — **collapsed by default**
+///    to a compact `数据` pill (`live-info-toggle` / `live-info-collapsed`) so
+///    the canvas stays clean; tapping it expands the narrow vertical rail
+///    (`live-right-info`, flush right: 收起 toggle, status pill, 用时, 任务,
+///    replay progress, each metric on its own row). The state resets to
+///    collapsed on every new task / idle, persists across overlays, and the
+///    toggle also works while the `控制` panel is open.
 ///    No legend, no bottom rail. The `控制` panel opens left-docked beside the
 ///    rail: metrics, replay progress, elapsed + task name, replay-speed chips
 ///    **only while an active replay is capturing**, amber stop, 状态 · 显示 ·
@@ -91,6 +96,13 @@ class LiveMappingPage extends StatefulWidget {
 
 class _LiveMappingPageState extends State<LiveMappingPage> {
   _LiveOverlay? _overlay;
+
+  /// Fullscreen right modeling-info rail expanded? Collapsed by default so the
+  /// canvas stays clean; reset when a new task starts / returns to idle;
+  /// persists across overlays (状态/显示/result hide it, then it comes back as
+  /// it was).
+  bool _infoExpanded = false;
+
   late TaskPhase _lastPhase;
   StreamSubscription<String>? _taskMessageSub;
   StreamSubscription<String>? _viewerMessageSub;
@@ -159,7 +171,9 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       return;
     }
     if (phase == TaskPhase.starting || phase == TaskPhase.capturing) {
-      // New task started (again / retry / replay): show the live canvas.
+      // New task started (again / retry / replay): show the live canvas and
+      // start with the right data rail collapsed again (clean canvas).
+      if (phase == TaskPhase.starting) _infoExpanded = false;
       if (_overlay != null) setState(() => _overlay = null);
       return;
     }
@@ -169,9 +183,28 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       return;
     }
     if (phase == TaskPhase.idle) {
-      // clearResult(): back to the idle start card + host tabs.
+      // clearResult(): back to the idle start card + host tabs; data rail
+      // collapsed again for the next task.
+      _infoExpanded = false;
       if (_overlay != null) setState(() => _overlay = null);
     }
+  }
+
+  /// 数据 / 收起 — expand or collapse the fullscreen right modeling-info rail.
+  /// Works while the left-docked 控制 panel is open too.
+  void _toggleInfo() => setState(() => _infoExpanded = !_infoExpanded);
+
+  /// Top-right corner of the fullscreen canvas: the compact `数据` pill while the
+  /// rail is collapsed (default), or the expanded vertical rail card (which
+  /// carries its own `收起` toggle at the top).
+  Widget _buildRightInfoCorner(double pageWidth) {
+    if (_infoExpanded) {
+      return SizedBox(
+        width: _infoWidthFor(pageWidth),
+        child: _RightInfoRail(task: _task, onToggle: _toggleInfo),
+      );
+    }
+    return _InfoCollapsedPill(onTap: _toggleInfo);
   }
 
   // ---------------------------------------------------------------------------
@@ -434,10 +467,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                     Positioned(
                       top: 8,
                       right: 10,
-                      child: SizedBox(
-                        width: _infoWidthFor(size.width),
-                        child: _RightInfoRail(task: _task),
-                      ),
+                      child: _buildRightInfoCorner(size.width),
                     ),
                   _buildOverlay(context, size),
                 ],
@@ -478,7 +508,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   /// `等待数据输入` placeholder while there is no data); no legend, no rail on
   /// the canvas, no bottom chrome.
   Widget _buildFullscreenChrome(Size size) {
-    final infoWidth = _infoWidthFor(size.width);
     return Stack(
       children: <Widget>[
         Positioned.fill(child: _canvasBackdrop()),
@@ -495,10 +524,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                 Positioned(
                   top: 8,
                   right: 10,
-                  child: SizedBox(
-                    width: infoWidth,
-                    child: _RightInfoRail(task: _task),
-                  ),
+                  child: _buildRightInfoCorner(size.width),
                 ),
               ],
             ),
@@ -707,13 +733,19 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
 ///   status pill → 用时 → 任务 → replay progress (replay only) → divider →
 ///   注册点数 / 有效匹配 / 单帧耗时 (archive: 点云包 / IMU 包 / 采集大小).
 ///
-/// No legend / colour hint. Keys: live-right-info, live-status-pill,
-/// live-fs-elapsed, live-fs-base-name, live-fs-replay, live-metrics-card,
-/// live-metric-a/b/c.
+/// Collapsed by default: the fullscreen top-right corner shows only a compact
+/// `数据` pill (`live-info-toggle` inside `live-info-collapsed`). Tapping it
+/// expands this rail (which carries a `收起` toggle at the top, also
+/// `live-info-toggle`, wrapped by `live-info-collapse`).
+///
+/// No legend / colour hint. Keys: live-right-info, live-info-toggle,
+/// live-info-collapse, live-status-pill, live-fs-elapsed, live-fs-base-name,
+/// live-fs-replay, live-metrics-card, live-metric-a/b/c.
 class _RightInfoRail extends StatelessWidget {
-  const _RightInfoRail({required this.task});
+  const _RightInfoRail({required this.task, required this.onToggle});
 
   final MappingTaskController task;
+  final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -779,6 +811,20 @@ class _RightInfoRail extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
+          // 收起 — same toggle key as the collapsed pill; collapses the rail back
+          // to the compact `数据` pill. (Wrapped by `live-info-collapse`.)
+          Align(
+            alignment: Alignment.centerRight,
+            child: KeyedSubtree(
+              key: const ValueKey<String>('live-info-collapse'),
+              child: _InfoToggleButton(
+                key: const ValueKey<String>('live-info-toggle'),
+                expanded: true,
+                onTap: onToggle,
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
           Row(
             children: <Widget>[
               Flexible(
@@ -997,7 +1043,105 @@ class _RailMetricRow extends StatelessWidget {
   }
 }
 
-/// Floating white 「控制」 pill at the top-right of the fullscreen canvas.
+/// Collapsed-state compact white pill at the top-right: bar-chart icon + `数据`
+/// + chevron-down. Small footprint, clearly tappable (36 high); no metrics text.
+/// Keys: `live-info-collapsed` (container), `live-info-toggle` (tap target).
+class _InfoCollapsedPill extends StatelessWidget {
+  const _InfoCollapsedPill({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey<String>('live-info-collapsed'),
+      child: _InfoToggleButton(
+        key: const ValueKey<String>('live-info-toggle'),
+        expanded: false,
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+/// The shared `数据` / `收起` toggle pill for the collapsible right info rail.
+/// Collapsed: bar-chart icon + `数据` + chevron-down. Expanded (inside the rail
+/// card): chevron-up + `收起`. `live-info-toggle` is tappable in both states.
+class _InfoToggleButton extends StatelessWidget {
+  const _InfoToggleButton({
+    super.key,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = expanded ? '收起' : '数据';
+    return Semantics(
+      button: true,
+      label: expanded ? '收起建模数据' : '展开建模数据',
+      child: ExcludeSemantics(
+        child: Material(
+          color: const Color(0xF7FFFFFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: const BorderSide(color: PtColors.border),
+          ),
+          elevation: 2,
+          shadowColor: Colors.black.withValues(alpha: 0.35),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: expanded ? 30 : 36),
+              child: Padding(
+                padding: expanded
+                    ? const EdgeInsets.fromLTRB(7, 5, 7, 5)
+                    : const EdgeInsets.fromLTRB(9, 8, 7, 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.bar_chart_rounded,
+                      size: expanded ? 17 : 18,
+                      color: PtColors.accent,
+                    ),
+                    SizedBox(width: expanded ? 1 : 4),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: expanded ? 11.5 : 12.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                        color: PtColors.accent,
+                      ),
+                    ),
+                    if (!expanded) ...<Widget>[
+                      const SizedBox(width: 1),
+                      const Icon(
+                        Icons.expand_more_rounded,
+                        size: 17,
+                        color: PtColors.accent,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating white 「控制」 pill at the top-left of the fullscreen canvas.
 class _FullscreenControlButton extends StatelessWidget {
   const _FullscreenControlButton({required this.onTap});
 

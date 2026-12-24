@@ -66,8 +66,8 @@ MappingBootstrap _bootstrap({
     cacheDir: cacheDir,
     filesDir: externalDir,
     externalFilesDir: externalDir,
-    version: '0.21.0',
-    build: 30,
+    version: '0.22.0',
+    build: 31,
   );
 }
 
@@ -480,6 +480,36 @@ Future<String> _beginReplay(
   return src.path;
 }
 
+/// v0.22: the fullscreen right modeling-info rail is COLLAPSED by default — a
+/// compact `数据` pill (`live-info-collapsed` / `live-info-toggle`) sits at the
+/// top-right instead of the rail. Tap it to expand the vertical rail.
+Future<void> _expandInfo(WidgetTester tester) async {
+  expect(_k('live-info-toggle'), findsOneWidget);
+  expect(_k('live-info-collapsed'), findsOneWidget);
+  expect(_k('live-right-info'), findsNothing, reason: 'collapsed by default');
+  expect(_k('live-info-collapse'), findsNothing);
+  await tester.tap(_k('live-info-toggle'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 120));
+  expect(_k('live-right-info'), findsOneWidget);
+  expect(_k('live-info-collapsed'), findsNothing);
+  expect(_k('live-info-collapse'), findsOneWidget);
+  expect(_k('live-info-toggle'), findsOneWidget);
+}
+
+/// Tap the in-rail `收起` toggle → the rail collapses back to the `数据` pill.
+Future<void> _collapseInfo(WidgetTester tester) async {
+  expect(_k('live-right-info'), findsOneWidget);
+  expect(_k('live-info-toggle'), findsOneWidget);
+  await tester.tap(_k('live-info-toggle'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 120));
+  expect(_k('live-right-info'), findsNothing);
+  expect(_k('live-info-collapsed'), findsOneWidget);
+  expect(_k('live-info-toggle'), findsOneWidget);
+  expect(_k('live-info-collapse'), findsNothing);
+}
+
 Future<void> _tearDown(WidgetTester tester, _H h) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
@@ -709,6 +739,10 @@ void main() {
         expect(find.text('0.75×'), findsNothing);
         // The stored speed default is still 0.75× for the next replay.
         expect(h.task.replaySpeed, 0.75);
+        // Idle has no fullscreen info rail / 数据 pill (windowed start card only).
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsNothing);
+        expect(_k('live-info-toggle'), findsNothing);
         expect(find.text('开始建图'), findsOneWidget);
         expect(_k('live-status-button'), findsOneWidget);
         expect(find.text('状态'), findsOneWidget);
@@ -822,6 +856,10 @@ void main() {
         expect(_k('live-hud-speed-0.5'), findsNothing);
         expect(_k('live-replay-speed'), findsNothing);
         expect(find.text('回放速度'), findsNothing);
+        // Windowed layout has no fullscreen info rail / 数据 pill at all.
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsNothing);
+        expect(_k('live-info-toggle'), findsNothing);
         await tester.tap(_k('live-enter-fullscreen'));
         await tester.pump();
         expect(h.enterFullscreenCalls, 1);
@@ -1699,11 +1737,63 @@ void main() {
           expect(_k('live-start-card'), findsNothing);
           expect(_k('live-empty-placeholder'), findsOneWidget);
 
-          // Chrome corners: 控制 pill top-left; narrow vertical rail top-right.
+          // Chrome corners: 控制 pill top-left; the right data rail is COLLAPSED
+          // by default (v0.22) — only a compact 数据 pill at the top-right.
           final cRect0 = tester.getRect(_k('live-control-button'));
           expect(cRect0.left, closeTo(10, 1.5));
           expect(cRect0.top, closeTo(8, 1.5));
           expect(cRect0.right, lessThan(200));
+          expect(
+            _k('live-right-info'),
+            findsNothing,
+            reason: 'rail collapsed by default',
+          );
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(_k('live-info-collapse'), findsNothing);
+          final pill0 = tester.getRect(_k('live-info-collapsed'));
+          expect(pill0.right, closeTo(800 - 10, 1.5));
+          expect(pill0.top, closeTo(8, 1.5));
+          expect(pill0.left, greaterThanOrEqualTo(800 * 0.75));
+          expect(pill0.width, lessThan(90), reason: 'compact pill footprint');
+          expect(pill0.height, greaterThanOrEqualTo(36));
+          expect(pill0.height, lessThan(50));
+          expect(find.text('数据'), findsOneWidget);
+          // Collapsed: no data readouts / rail texts at all.
+          for (final key in <String>[
+            'live-status-pill',
+            'live-fs-elapsed',
+            'live-fs-base-name',
+            'live-metrics-card',
+            'live-metric-a',
+            'live-metric-b',
+            'live-metric-c',
+            'live-replay-speed',
+          ]) {
+            expect(_k(key), findsNothing, reason: 'collapsed hides $key');
+          }
+          expect(find.text('用时'), findsNothing);
+          expect(find.text('任务'), findsNothing);
+          expect(find.text('收起'), findsNothing);
+          // Canvas clean: only 控制 (top-left) + 数据 pill (top-right) text.
+          for (final element in find.byType(Text).evaluate()) {
+            final widget = element.widget as Text;
+            final ro = element.renderObject;
+            if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
+            final r = ro.localToGlobal(Offset.zero) & ro.size;
+            final isControlLabel = r.left >= 9 && r.right <= 200 && r.top <= 60;
+            final isDataPill = r.left >= 800 * 0.75 && r.top <= 60;
+            // The centred `等待数据输入` canvas placeholder is content, not chrome.
+            final isPlaceholderText = widget.data == '等待数据输入';
+            expect(
+              isControlLabel || isDataPill || isPlaceholderText,
+              isTrue,
+              reason: 'collapsed canvas not clean: "${widget.data}" @ $r',
+            );
+          }
+
+          // Tap 数据 → expanded vertical rail (top-right, flush right, narrow).
+          await _expandInfo(tester);
           final info0 = tester.getRect(_k('live-right-info'));
           expect(info0.right, closeTo(800 - 10, 1.5));
           expect(info0.top, closeTo(8, 1.5));
@@ -1714,8 +1804,23 @@ void main() {
           expect(_text(tester, 'live-metric-a'), '—');
           expect(_text(tester, 'live-metric-b'), '—');
           expect(_text(tester, 'live-metric-c'), '—');
+          expect(find.text('收起'), findsOneWidget);
+          for (final element in find.byType(Text).evaluate()) {
+            final widget = element.widget as Text;
+            final ro = element.renderObject;
+            if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
+            final r = ro.localToGlobal(Offset.zero) & ro.size;
+            final isControlLabel = r.left >= 9 && r.right <= 200 && r.top <= 60;
+            final isInRail = r.left >= info0.left - 0.5;
+            final isPlaceholderText = widget.data == '等待数据输入';
+            expect(
+              isControlLabel || isInRail || isPlaceholderText,
+              isTrue,
+              reason: 'expanded chrome outside 控制/rail: "${widget.data}" @ $r',
+            );
+          }
 
-          // 控制 while starting: left-docked panel, rail stays visible, placeholder behind.
+          // 控制 while starting: left-docked panel, expanded rail stays visible, placeholder behind.
           await _tapKey(
             tester,
             'live-control-button',
@@ -1724,6 +1829,7 @@ void main() {
           expect(_text(tester, 'overlay-title'), '控制');
           expect(_k('live-control-button'), findsNothing);
           expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-info-collapsed'), findsNothing);
           expect(_k('live-empty-placeholder'), findsOneWidget);
           final cpStart = tester.getRect(_k('overlay-panel'));
           expect(cpStart.left, closeTo(10, 1.5));
@@ -1741,6 +1847,33 @@ void main() {
           expect(_k('live-control-speed-0.5'), findsNothing);
           expect(find.text('回放速度'), findsNothing);
           expect(_k('live-replay-speed'), findsNothing);
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
+
+          // 收起 → rail disappears, compact pill returns; 控制 still there.
+          await _collapseInfo(tester);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-control-button'), findsOneWidget);
+
+          // Toggle works while 控制 is open too: collapsed pill stays beside
+          // the left-docked panel; expanding shows the rail beside it.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-control-button'), findsNothing);
+          await _expandInfo(tester);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsNothing);
           await _tapKey(
             tester,
             'overlay-close',
@@ -1965,6 +2098,9 @@ void main() {
           expect(_text(tester, 'overlay-title'), '显示设置');
           expect(_k('live-right-info'), findsNothing);
           expect(_k('live-control-button'), findsNothing);
+          // Right-docked 显示 overlay hides the rail AND its 数据 pill/toggle.
+          expect(_k('live-info-collapsed'), findsNothing);
+          expect(_k('live-info-toggle'), findsNothing);
           expect(_k('viewer-color-distance'), findsOneWidget);
           expect(_k('viewer-color-height'), findsOneWidget);
           expect(_k('viewer-color-flat'), findsOneWidget);
@@ -2023,6 +2159,8 @@ void main() {
           );
           expect(_text(tester, 'overlay-title'), '任务状态');
           expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsNothing);
+          expect(_k('live-info-toggle'), findsNothing);
           expect(_text(tester, 'live-status-phase'), '进行中');
           await _tapUncoveredMap(tester);
           expect(_k('overlay-panel'), findsNothing);
@@ -2056,6 +2194,9 @@ void main() {
           expect(_text(tester, 'overlay-title'), '建图完成');
           expect(_k('live-right-info'), findsNothing);
           expect(_k('live-control-button'), findsNothing);
+          // Result card covers the right region: rail + 数据 pill/toggle hidden.
+          expect(_k('live-info-collapsed'), findsNothing);
+          expect(_k('live-info-toggle'), findsNothing);
           expect(_k('live-again'), findsOneWidget);
           expect(_k('live-open-library'), findsOneWidget);
           // Result card is right-docked (not centered): centre/left cloud stays visible.
@@ -2094,6 +2235,14 @@ void main() {
           expect(_k('live-hud-panel'), findsNothing);
           expect(_k('live-enter-fullscreen'), findsNothing);
           expectCanvasCentreClear();
+
+          // State survived the result overlay: rail was expanded before stop and
+          // comes back expanded after X. 收起 works in terminal chrome too.
+          await _collapseInfo(tester);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-right-info'), findsNothing);
+          await _expandInfo(tester);
+          expect(_k('live-right-info'), findsOneWidget);
 
           // 控制 → terminal panel left-docked; rail stays; actions; 退出全屏 closes panel & notifies host.
           await _tapKey(
@@ -2162,6 +2311,29 @@ void main() {
           expect(find.byType(PointCloudViewer), findsNothing);
           expect(_k('capture-viewer-canvas'), findsNothing);
           expect(_k('legend-card'), findsNothing);
+          // v0.22: right rail is COLLAPSED by default — only the compact 数据 pill;
+          // no archive metrics/readouts on the canvas until expanded.
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(find.text('数据'), findsOneWidget);
+          for (final key in <String>[
+            'live-status-pill',
+            'live-fs-elapsed',
+            'live-fs-base-name',
+            'live-metrics-card',
+            'live-metric-a',
+            'live-metric-b',
+            'live-metric-c',
+            'live-replay-speed',
+          ]) {
+            expect(_k(key), findsNothing, reason: 'collapsed hides $key');
+          }
+          expect(find.text('点云包'), findsNothing);
+          expect(find.text('IMU 包'), findsNothing);
+          expect(find.text('采集大小'), findsNothing);
+          // Tap 数据 → expanded vertical rail with archive stats.
+          await _expandInfo(tester);
           expect(_k('live-right-info'), findsOneWidget);
           expect(
             find.descendant(
@@ -2308,6 +2480,13 @@ void main() {
           expect(_k('live-empty-placeholder'), findsNothing);
           expect(find.text('等待数据输入'), findsNothing);
           expect(_k('capture-viewer-canvas'), findsOneWidget);
+          // New replay task after 切换模式 → rail starts collapsed again.
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(_k('live-fs-replay'), findsNothing);
+          expect(_k('live-replay-speed'), findsNothing);
+          await _expandInfo(tester);
           expect(
             find.descendant(
               of: _k('live-status-pill'),
@@ -2413,12 +2592,20 @@ void main() {
           expect(h.task.phase, TaskPhase.capturing);
           expect(h.bridge.startReplayCount, startsBefore + 1);
           expect(_k('overlay-panel'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
           expect(_k('live-control-button'), findsOneWidget);
+          // 再次建图 = a brand-new task → the rail resets to collapsed (clean
+          // canvas) even though it was expanded before the result.
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(_k('live-fs-replay'), findsNothing);
+          expect(_k('live-replay-speed'), findsNothing);
           // Let the replay status poll run (real trajectory I/O) before reading
-          // the rail's 回放 0/10 包 progress.
+          // the rail's 回放 0/10 包 progress; expand again to read it.
           await tester.pump(const Duration(milliseconds: 20));
           await _settleIo(tester);
+          await _expandInfo(tester);
+          expect(_k('live-right-info'), findsOneWidget);
           expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
           for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
             await tester.pump(const Duration(milliseconds: 20));
@@ -2458,6 +2645,15 @@ void main() {
         expect(h.task.replayStatus.speed, 0.75);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
+        // v0.22: rail collapsed by default — only the 数据 pill, no readouts.
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_k('live-info-toggle'), findsOneWidget);
+        expect(find.text('数据'), findsOneWidget);
+        expect(_k('live-fs-replay'), findsNothing);
+        expect(_k('live-replay-speed'), findsNothing);
+        expect(_k('live-metric-a'), findsNothing);
+        await _expandInfo(tester);
         expect(_k('live-right-info'), findsOneWidget);
         expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
         expect(_text(tester, 'live-replay-speed'), '0.75×');
@@ -2587,9 +2783,32 @@ void main() {
         expect(h.task.replaySpeed, 1.5);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
-        // Active again → speed readout + chips are back.
+        // 再次建图 = new task → rail resets to collapsed; expand to read speed.
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_k('live-info-toggle'), findsOneWidget);
+        expect(_k('live-fs-replay'), findsNothing);
+        expect(_k('live-replay-speed'), findsNothing);
+        expect(_k('live-metric-a'), findsNothing);
+        await _expandInfo(tester);
+        // Active again → speed readout is back (chips live in the 控制 panel).
         expect(_text(tester, 'live-replay-speed'), '1.5×');
         expect(_k('live-control-button'), findsOneWidget);
+        expect(_k('live-control-speed-0.5'), findsNothing);
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_k('live-replay-speed'), findsOneWidget);
+        expect(_k('live-control-speed-1.5'), findsOneWidget);
+        expect(_k('live-control-speed-row'), findsOneWidget);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-right-info'), findsOneWidget);
       },
       fullscreen: true,
     );
@@ -2707,6 +2926,15 @@ void main() {
             h,
             _telem(totalPoints: 1024, matches: 40),
           );
+          // Collapsed by default; expand the 数据 pill to read speed/rail.
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(find.text('数据'), findsOneWidget);
+          expect(_k('live-replay-speed'), findsNothing);
+          expect(_k('live-metric-a'), findsNothing);
+          expect(_k('live-fs-replay'), findsNothing);
+          await _expandInfo(tester);
           expect(_k('live-right-info'), findsOneWidget);
           expect(_text(tester, 'live-replay-speed'), '0.75×');
           expect(h.task.replaySpeed, 0.75);
@@ -2843,6 +3071,20 @@ void main() {
         expect(h.bridge.lastStartReplaySpeed, 0.75);
         await tester.pump(const Duration(milliseconds: 20));
         await _settleIo(tester);
+        // Collapsed pill fits at 800×360 @1.3× and is tappable; no readouts yet.
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_k('live-info-toggle'), findsOneWidget);
+        final pill = tester.getRect(_k('live-info-collapsed'));
+        expect(pill.right, closeTo(800 - 10, 1.5));
+        expect(pill.top, closeTo(8, 1.5));
+        expect(pill.left, greaterThanOrEqualTo(800 * 0.75));
+        expect(pill.height, greaterThanOrEqualTo(36));
+        expect(pill.bottom, lessThan(80));
+        expect(_k('live-replay-speed'), findsNothing);
+        expect(_k('live-fs-replay'), findsNothing);
+        expect(_k('live-metric-a'), findsNothing);
+        await _expandInfo(tester);
         expect(_k('live-right-info'), findsOneWidget);
         expect(_text(tester, 'live-replay-speed'), '0.75×');
 
@@ -2960,7 +3202,14 @@ void main() {
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('nav-live'), findsNothing);
         expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-right-info'), findsOneWidget);
+        // v0.22: the right data rail starts COLLAPSED — only the compact 数据 pill.
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_k('live-info-toggle'), findsOneWidget);
+        expect(find.text('数据'), findsOneWidget);
+        expect(_k('live-fs-elapsed'), findsNothing);
+        expect(_k('live-metrics-card'), findsNothing);
+        expect(_k('live-metric-a'), findsNothing);
         expect(_k('live-start-card'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
         final viewerRect = tester.getRect(find.byType(PointCloudViewer));
@@ -2976,6 +3225,9 @@ void main() {
           after: const Duration(milliseconds: 300),
         );
         expect(_text(tester, 'overlay-title'), '控制');
+        // 控制 open beside the collapsed rail: only the 数据 pill remains at right.
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_k('live-right-info'), findsNothing);
         await tester.tap(_k('live-exit-fullscreen'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
@@ -2986,14 +3238,19 @@ void main() {
         expect(_k('live-enter-fullscreen'), findsOneWidget);
         expect(_k('live-control-button'), findsNothing);
         expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsNothing);
 
-        // 全屏 in the HUD → tabs hidden + full canvas again.
+        // 全屏 in the HUD → tabs hidden + full canvas again; rail still collapsed.
         await tester.tap(_k('live-enter-fullscreen'));
         await tester.pump();
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-right-info'), findsOneWidget);
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsOneWidget);
         expect(_k('live-hud-panel'), findsNothing);
+        // Expand: the rail stays expanded through result → 查看地图 → back → terminal.
+        await _expandInfo(tester);
+        expect(_k('live-right-info'), findsOneWidget);
 
         // Stop → auto result overlay in fullscreen (tabs hidden).
         await _pushTelemetry(
@@ -3068,13 +3325,17 @@ void main() {
         expect(_k('live-terminal-dock'), findsOneWidget);
         expect(_k('live-enter-fullscreen'), findsOneWidget);
         expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsNothing);
 
-        // 全屏 from the windowed terminal dock → hidden tabs again.
+        // 全屏 from the windowed terminal dock → hidden tabs again; the rail's
+        // expanded state was retained while windowed.
         await tester.tap(_k('live-enter-fullscreen'));
         await tester.pump();
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('live-control-button'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsNothing);
+        expect(_k('live-right-info'), findsOneWidget);
+        expect(_k('live-info-collapsed'), findsNothing);
       },
       shell: true,
     );
@@ -3610,8 +3871,36 @@ void main() {
             h,
             _telem(totalPoints: 4096, matches: 88, milliseconds: 10.0),
           );
-          // Right-side geometry at this size: narrow vertical info rail flush
-          // far right (190 wide here); 控制 pill at top-left; centre pure canvas.
+          // v0.22: the modeling-info rail is COLLAPSED by default → only a
+          // compact 数据 pill at the top-right; no data readouts on the canvas.
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(find.text('数据'), findsOneWidget);
+          for (final key in <String>[
+            'live-fs-elapsed',
+            'live-fs-base-name',
+            'live-metrics-card',
+            'live-metric-a',
+            'live-metric-b',
+            'live-metric-c',
+          ]) {
+            expect(_k(key), findsNothing, reason: 'collapsed hides $key');
+          }
+          expect(find.text('用时'), findsNothing);
+          expect(find.text('任务'), findsNothing);
+          final pillCollapsed = tester.getRect(_k('live-info-collapsed'));
+          expect(pillCollapsed.right, closeTo(size.width - 10, 1.5));
+          expect(pillCollapsed.top, closeTo(8, 1.5));
+          expect(pillCollapsed.left, greaterThanOrEqualTo(size.width * 0.8));
+          expect(pillCollapsed.width, lessThan(90));
+          expect(pillCollapsed.height, greaterThanOrEqualTo(36));
+          expect(pillCollapsed.height, lessThan(50));
+
+          // Tap 数据 → expanded vertical rail flush far right (190 wide here);
+          // 控制 pill at top-left; centre pure canvas.
+          await _expandInfo(tester);
+          expect(_k('live-right-info'), findsOneWidget);
           final widthOfControl = (size.width * 0.40)
               .clamp(320.0, 380.0)
               .toDouble();
@@ -3749,12 +4038,29 @@ void main() {
         '1.3x fullscreen: chrome + control panel (active / display / status / result / terminal) no overflow at $label',
         (tester, h) async {
           await _startTask(tester, h);
-          expect(_k('live-right-info'), findsOneWidget);
+          // v0.22: collapsed by default at 1.3× too — compact 数据 pill inside
+          // the screen, no rail readouts yet; tapping it expands the rail.
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-info-toggle'), findsOneWidget);
+          expect(_k('live-fs-elapsed'), findsNothing);
+          expect(_k('live-metrics-card'), findsNothing);
+          expect(_k('live-metric-a'), findsNothing);
+          final pill13 = tester.getRect(_k('live-info-collapsed'));
+          expect(pill13.left, greaterThanOrEqualTo(0));
+          expect(pill13.right, lessThanOrEqualTo(size.width - 9));
+          expect(pill13.top, closeTo(8, 2));
+          expect(pill13.bottom, lessThan(80));
           expect(_k('live-control-button'), findsOneWidget);
           expect(_k('live-hud-panel'), findsNothing);
           await tester.pump(const Duration(milliseconds: 30));
           await _pushTelemetry(tester, h, _telem());
           expect(_k('legend-card'), findsNothing);
+          // Expand at 1.3× → vertical rail renders without overflow.
+          await _expandInfo(tester);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-fs-elapsed'), findsOneWidget);
+          expect(_k('live-metric-a'), findsOneWidget);
 
           // Control panel at 1.3×: scroll, stop + actions reachable.
           await _tapKey(
@@ -3775,6 +4081,15 @@ void main() {
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
+          expect(_k('live-right-info'), findsOneWidget);
+          // Collapse / expand round-trip at 1.3× keeps the pill on-screen & tappable.
+          await _collapseInfo(tester);
+          final pill13b = tester.getRect(_k('live-info-collapsed'));
+          expect(pill13b.left, greaterThanOrEqualTo(0));
+          expect(pill13b.right, lessThanOrEqualTo(size.width - 9));
+          expect(pill13b.top, lessThan(80));
+          expect(pill13b.bottom, lessThan(90));
+          await _expandInfo(tester);
           expect(_k('live-right-info'), findsOneWidget);
 
           // Display overlay at 1.3×.
