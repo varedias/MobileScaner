@@ -272,3 +272,30 @@ tools/
 - 全屏/控制/结果/终端/退出全屏/重新全屏/查看地图/文件页回放自动全屏均实测；PCD 后查看云明显放大（对比 0.16 截图）；开始卡与全屏界面均无引擎选择。
 - 测试 207 全过；analyze/format 干净；APK `releases/mobilescaner-0.17.0-debug.apk`（133,622,628 B，SHA-256 `4F1956…DAF3`）。
 - 限制：回放仍 0.5×；真机 10Hz 未测；默认 3.0× 不显示全部离群点；退出全屏状态保存在 AppShell 并在下一次任务开始时重置为全屏。
+
+---
+
+## 13. 0.18.0：去掉距离着色/图例，信息与控制靠最右，结果卡右停靠（2026-12-24）
+
+证据：`docs/evidence/0.18/`。版本 `0.18.0+27`。
+
+### 13.1 去掉距离着色
+- `viewer_settings.dart`：`ViewerColorMode` 仅 `height('高度着色')`（默认）+ `flat('单色')`；删除 `distance`、`viewerDistanceColor`、`kDistanceLegendColors`；`viewerLegendFor` 仅 height/flat；`ViewerSettings.defaults.colorMode = height`。
+- `point_cloud_viewer.dart`：删除 `_distancePoints` 与距离色生成/选择；默认按高度 teal→orange；保留 `_minDistance/_maxDistance` 只读 getter 供诊断。
+- UI：`LegendCard` 从 `live_mapping_page.dart`（全屏 + 窗口化）与 `pcd_viewer_page.dart`（后查看）移除；`lib/ui/widgets/legend_card.dart` 删除；显示设置着色 chips 只剩 `viewer-color-height`（默认）/`viewer-color-flat`；后查看 `数据概览` 的着色事实显示 `高度着色`/`单色`；无 `距离着色`/近远标签/色条。
+- 测试：lead 改 `viewer_settings_test`（默认 height、无 distance 枚举、legend height/flat）、`point_cloud_viewer_controller_test`（颜色/图例/恢复默认）、`point_cloud_viewer_widget_test`（遍历 2 个模式）；ui-dev 改 live 测试；pages-dev 改 post viewer/library/file-manager 测试（图例不存在断言、就绪选择器换 `pcd-viewer-overview`）。
+
+### 13.2 全屏右侧单列信息 + 控制；中央/左侧纯画布
+- `live_mapping_page.dart` 全屏（非空闲、无浮层）仅保留右侧一列：
+  * `live-right-info`（白卡，right:10/top:8，宽 clamp 236–264）：状态 pill + 用时 + `L_..._H` + 回放进度（`live-fs-replay`，`回放 sent/total 包` + 细进度条）+ 3 指标（`live-metrics-card` / `live-metric-a/b/c`；录包为点云包/IMU 包/采集大小）。
+  * `live-control-button`（`控制` 胶囊）right=pageW−10，位于信息卡下方。
+  * 删除 `live-fs-chip`（左上状态条）与所有 `LegendCard`（含窗口化）；无 rail/左侧面板/引擎。
+- 浮层：`控制` / `状态` / `显示` 依旧右侧停靠白卡；打开时隐藏右侧信息列；点画布/X/返回关闭后恢复。结果卡（成功/失败）从居中改为 **右侧停靠**（`Positioned(right:10, top:10)`，宽 clamp 340–420，内容自适应、可滚动），云中心/左侧保持可见；内容与 keys 不变。全屏常规开始 toast 抑制；其他 SnackBar 贴左下未覆盖区域。
+- 窗口化/空闲：标签栏 + 左侧开始卡/HUD/终端 + 右侧查看器 + `全屏`；无图例。AppShell 的全屏逻辑（`_immersive`、自动全屏、退出/进入）不变。
+- 测试：live 27 tests 新增右侧几何断言（全屏所有可见 Text 在右侧 ≥68% 带内；`live-right-info` 贴右；`控制` right=pageW−10；无 `legend-card`/`legend-text`/`距离`；结果卡 left≥50%、宽≤420.5、非居中、914×411/1280×720 主操作免滚动；800×360 1.3× 无溢出）。`test/files test/license` 90 绿；viewer 43；全套 206。
+
+### 13.3 0.18 实测（最终 APK，2400×1080）
+- 全屏回放 `.zz` 51,666/51,666：`L_20261224_092245_H.pcd` 4,537,103 B（283,559 点，SHA-256 `d9d85216…5aea3e9`）；pointReceived 46,514（98.8%）+ IMU 4,560（99.8%）；tracked=true、invalid=0、inputDropped=1、processed=227、mapPoints=6,446、matches=752、93.7 ms；用时 00:48。
+- 实拍确认：全屏左侧/中央只有高度着色点云；右侧信息卡（状态/00:29/任务/回放 31646/51666/166,596·568·22.1ms）+ 右下 `控制`；无图例、无距离色；结果卡右停靠（283,559 / 752 / 93.7 ms），点云中心可见；关闭后终端只余右侧信息列 + `控制`；后查看无图例、高度着色、3.0×；显示设置只有 高度着色/单色。
+- APK `releases/mobilescaner-0.18.0-debug.apk`：133,619,488 B，SHA-256 `97A4231B…C72E16E`；`flutter analyze` 无问题；`flutter test` 206 全过。
+- 限制：距离着色已移除——默认高度着色，纯色观感可切 `单色`；3.0× 默认视角仍可能使远处离群点出画；回放固定 0.5×；真机 10Hz 未测；系统选择器外部竖屏；结果卡右停靠在 800×360/1.3× 时占右侧较大区域并需卡内滚动。

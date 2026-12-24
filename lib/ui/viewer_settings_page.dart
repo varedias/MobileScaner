@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -13,8 +13,9 @@ import 'widgets/pt_buttons.dart';
 ///
 /// Replaces the old native `VisualSettings` page (which edited the removed
 /// GLES CloudView). Everything here drives [PointCloudViewerController]:
-/// point size 1.0–5.0 (default 1.2), colouring (distance = Capture default /
-/// height / flat), background (pure black = Capture default / deep blue),
+/// point size 1.0–5.0 (default 1.2), colouring (height = default / flat; the
+/// old distance mode + legend were removed in 0.18.0), background (pure black
+/// = Capture default / deep blue),
 /// axes switch, display budget (2.5万 / 5万 / 10万 / 20万; default 2.5万), polygon selection
 /// controls, pivot reset, Capture defaults, and a live data overview
 /// (source / display / render counts + pivot).

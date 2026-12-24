@@ -11,7 +11,6 @@ import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
 import '../files/capture_style.dart';
 import '../viewer_settings_page.dart';
-import '../widgets/legend_card.dart';
 import '../widgets/overlay_panel.dart';
 
 /// 建图成果（`.pcd`）的查看页（Capture 浅色外壳 + 黑色点云画布）。
@@ -19,13 +18,14 @@ import '../widgets/overlay_panel.dart';
 /// 结构与 Capture PCD 查看器一致：
 ///  * 白色顶栏：返回、文件名、右侧图标（适配 / 显示 / 分享）；
 ///  * 白色 `数据概览` 卡片：`原始: N · 显示: M`（点按展开：渲染 / 大小 /
-///    格式 / 旋转中心）；无数据时隐藏；
-///  * 黑色 [PointCloudViewer] 画布（与实时建图共用同一组件）：左下紧凑
-///    [LegendCard]，右下 `适配`（白）与 `显示`（蓝）胶囊按钮；
+///    格式 / 旋转中心 / 着色）；无数据时隐藏；
+///  * 黑色 [PointCloudViewer] 画布（与实时建图共用同一组件）：**不叠加任何
+///    图例 / LegendCard**，画布保持干净；右下仅 `适配`（白）与 `显示`（蓝）
+///    胶囊按钮；
 ///  * `显示` 打开非模态 [OverlayPanel] + [ViewerSettingsPanel]（点大小 /
-///    着色 / 背景 / 坐标轴 / 显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 /
-///    数据概览）；点未被遮挡的画布、面板返回 / 关闭、顶栏返回或系统返回都会
-///    先关闭面板；
+///    着色（高度着色 / 单色 — v0.18 已移除距离着色）/ 背景 / 坐标轴 /
+///    显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 / 数据概览）；点未被
+///    遮挡的画布、面板返回 / 关闭、顶栏返回或系统返回都会先关闭面板；
 ///  * 加载 / 失败 / 空点云状态用浅色占位（无长说明），失败可重试；
 ///  * 分享走 `share_plus`；页面自建控制器（测试可注入 [controller]），不触碰
 ///    实时任务的查看器。
@@ -212,7 +212,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               final loading = !hasData && (c.isLoading || !_loadCompleted);
               final failed = !hasData && !loading && c.lastError != null;
               final empty = !hasData && !loading && !failed;
-              final legend = hasData ? c.legend : null;
+              // 画布上只保留右下「适配 / 显示」胶囊；不渲染 LegendCard（v0.18）。
               final showChrome = hasData && !_overlayOpen;
 
               return Stack(
@@ -281,25 +281,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                           'pcd-viewer-empty-back',
                                         ),
                                       ),
-                              ),
-                            if (showChrome && legend != null)
-                              Positioned(
-                                left: 12,
-                                bottom: 12 + bottomInset,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: math.min(
-                                      300.0,
-                                      math.max(160.0, screen.width - 280),
-                                    ),
-                                  ),
-                                  child: LegendCard(
-                                    text: legend.text,
-                                    colors: legend.colors,
-                                    lowLabel: legend.lowLabel,
-                                    highLabel: legend.highLabel,
-                                  ),
-                                ),
                               ),
                             if (showChrome)
                               Positioned(
@@ -591,12 +572,15 @@ class _OverviewCard extends StatelessWidget {
                         label: '旋转中心',
                         value: pivotLabel,
                       ),
-                      if (c.hasColorSource)
-                        const _OverviewFact(
-                          valueKey: ValueKey<String>('pcd-viewer-fact-color'),
-                          label: '颜色',
-                          value: 'RGB',
+                      // 着色方式跟随当前 ViewerSettings：高度着色（默认）/ 单色。
+                      // v0.18 已移除距离着色；这里不再展示近 / 远距离或 RGB 标签。
+                      _OverviewFact(
+                        valueKey: const ValueKey<String>(
+                          'pcd-viewer-fact-color',
                         ),
+                        label: '着色',
+                        value: c.settings.colorMode.label,
+                      ),
                     ],
                   ),
                 ],

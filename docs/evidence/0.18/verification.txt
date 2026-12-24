@@ -1,0 +1,64 @@
+MobileScaner 0.18.0+27 — remove distance colouring/legend, right-edge info + control, right-docked result
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader.
+
+== Final APK ==
+releases/mobilescaner-0.18.0-debug.apk
+size 133,619,488 B · SHA-256 97A4231B90267A98E57F5C8AF3D93DD1B0C495EB7198FFC678F3AA9D1C72E16E
+package com.pointtrail.flutter · versionCode 27 · versionName 0.18.0 · label MobileScaner
+native-code arm64-v8a + x86_64
+Final checks: `dart format` 69 files changed→formatted; `flutter analyze` No issues found ·
+`flutter test` **206 tests passed** (acq 20 / live 27 / files+license 90 / engine 8 / task 18 / viewer 43).
+(full log build/test-full-0.18.log; build/fusion-build-0.18a.log; APK built after the final format.)
+
+== User feedback this round ==
+1) "首先把距离着色这个给去掉"
+2) "将我的控制放到最右侧，建模的信息也是放在最右侧，确保我的中间部分是不会出现其他东西来影响建模时候的观感"
+
+== Changes ==
+### A) Distance colouring removed entirely (viewer model + UI)
+- `lib/viewer/viewer_settings.dart`: `ViewerColorMode` now only `height('高度着色')` + `flat('单色')`; `distance` removed. Default `ViewerSettings.colorMode = ViewerColorMode.height`. Removed `viewerDistanceColor`, `kDistanceLegendColors`; `viewerLegendFor` has no distance case.
+- `lib/viewer/point_cloud_viewer.dart`: removed `_distancePoints` generation/selection; colours come from the teal→orange height ramp (default) or flat white. `_minDistance/_maxDistance` getters kept for diagnostics but unused by UI.
+- **LegendCard deleted from UI**: removed from live page (fullscreen + windowed) and post PCD viewer; widget file `lib/ui/widgets/legend_card.dart` deleted (no references left). No distance legend / near-far labels / colour bar anywhere on the canvas or in settings.
+- 显示设置 colour chips now only `高度着色` / `单色`; `距离着色` text and controls are gone (`viewer-color-distance` removed; `viewer-color-height` default + `viewer-color-flat`).
+- Post viewer expanded `数据概览` colour fact: `着色: 高度着色` / `单色` (key `pcd-viewer-fact-color`).
+- Cloud visual: default height ramp teal→orange (mean on this room scan mostly teal with green/yellow highlights), no rainbow distance gradient.
+
+### B) Fullscreen chrome moved to the far right; centre/left kept pure canvas
+- `lib/ui/live/live_mapping_page.dart` fullscreen (non-idle, no overlay) now has **only a right-edge column**:
+  * **Modeling info card** `live-right-info` (white rounded card anchored right:10/top:8; width clamp 236–264 logical):
+    - status pill (`回放建图中` / `实时建图中` / `录包中` / `建图完成` …),
+    - elapsed clock + `L_..._H`,
+    - replay row `回放 sent/total 包` + slim progress bar (when replay),
+    - 3 metrics: 注册点数 / 有效匹配 / 单帧耗时 (archive: 点云包 / IMU 包 / 采集大小).
+  * **`控制`** pill (`live-control-button`) right-aligned at the far right edge directly below the info card.
+  * Nothing else: old top-left status chip removed (`live-fs-chip` gone), no legend/rail/left panel/engine; **centre and left are the black PointCloudViewer canvas only**.
+- Tapping `控制` opens the same right-docked floating control panel (metrics/replay/stop/状态/显示/适配/退出全屏; terminal variant with 再次建图/查看地图/导入测试/切换模式). Status/display overlays stay right-docked. Canvas remains tappable; X/back/tap closes → right info card + 控制 return. While an overlay is open the right info/control column is hidden.
+- **Result card moved from centre to right-docked** (`Positioned(right:10, top:10)`, width clamp 340–420 logical, content-sized, scroll safety) for both success and failure; the cloud centre/left stays visible. Keys unchanged (`live-result-*`, `live-again`, `live-retry`, `live-open-library`, `live-open-files`, `live-result-close`). Primary actions fit without scrolling at 914×411 & 1280×720; 800×360 fits at 1.0×, scrolls at 1.3×.
+- SnackBars in fullscreen: routine start toast suppressed; other transient messages float bottom-left over uncovered canvas; result overlay suppresses them.
+- Windowed mode (退出全屏 / idle): tabs + left HUD/terminal + viewer card + 全屏 button unchanged; legend removed. Auto-fullscreen on start, tabs hidden iff index0 && immersive && phase!=idle, replay, exit/re-enter fullscreen, no engine selector all unchanged.
+- `pages-dev` post viewer: removed LegendCard; header/overview/black canvas/floating 适配·显示 unchanged; colour fact updated; tests updated.
+- `ui-dev` tests: legend/distance assertions removed; right-column geometry assertions (info card rect in right ≥68% band, control right=pageW−10, **no visible Text left of 68% band** with data in fullscreen, same after result dismissed, at 800×360 / 914×411 / 1280×720); result right-docked (not centered; left≥50%, centre dx >62%, width ≤420.5, buttons direct-tap without scroll at 914×411/1280×720); colour chips only height/flat; 1.3× no overflow. 27 live tests.
+- Lead tests: viewer_settings (8→7? final suite viewer 43), controller colours/legend/restoreDefaults updated to height; widget memory loop iterates 2 modes. pages tests: 90 green; settings version 0.18.0/27.
+
+== Emulator validation on final APK (2400×1080) ==
+- Idle home: tabs + start card (no engine selector) — unchanged from 0.17.
+- 导入测试 → DocumentsUI → `mid360_archive.zz` (copy `mid360_archive (4).zz`) → 0.5× replay, task `L_20261224_092245_H`:
+  * Fullscreen live screenshot (02): **left/centre completely empty except cloud/axes**; right-edge white info card: `回放建图中 · 00:29 · L_20261224_092245_H`, `回放 31646/51666 包` + bar, 注册点数 166,596 · 有效匹配 568 · 单帧耗时 22.1 ms; `控制` pill at far right below; **no legend, no top-left chip**; cloud height-coloured teal/orange. Right info card occupies roughly x 1397–1935 preview of 1960 (actual 1710–2370 of 2400); control right edge at 2374; all in right ~28–29%.
+  * Replay closed sent=51,666/51,666; auto-stop saved `L_20261224_092245_H.pcd` **4,537,103 B** (POINTS 283,559 = 283,559×16+159; SHA-256
+    `d9d85216a888505dfb0adb00254fc045577b52199cbbf0f2a041639625aea3e9`). Telemetry: pointReceived **46,514** (98.8% of 47,096), imuReceived **4,560** (99.8%), invalid=0, inputDropped=1, processed=227, tracked=true, stalled=false, totalPoints=283,559, mapPoints=6,446, matches=752, 93.7 ms, scanSeconds=22.7, engineId=fastlio2.
+  * Result (03): **right-docked** white card (`建图完成` / `L_20261224_092245_H.pcd` / 用时 00:48 / 完整点云 283559 点 / 283,559 · 752 · 93.7 ms / 再次建图 + 查看地图), width ~870 actual px on the right; cloud remains visible left/centre; tabs hidden; no centred card.
+  * Dismiss result: terminal fullscreen — right info column (`任务状态：建图完成`, task, `回放 51666/51666 包`) + `控制` at far right (bounds [2197,507][2374,591]); centre clear.
+  * 控制 → right-docked panel (再次建图 / 查看地图 / 导入测试 / 切换模式 / 状态 / 显示 / 适配 / 退出全屏) — unchanged from 0.17; 查看地图 switches to 地图 tab with top tabs visible.
+- Post PCD viewer (05): `L_20261224_092245_H.pcd` (`原始: 283,559 · 显示: 23,630`), **no legend**, black canvas clean, cloud height-coloured & 3.0× default zoom; floating 适配/显示 unchanged. 显示设置 (06): 着色方式 only `高度着色` + `单色`; no `距离着色` option; no legend/near/far text.
+- Compare before: `02b-before-0.17-left-chip-and-legend.png` (0.17: top-left chip + bottom-left legend), `05b-before-0.17-viewer-with-legend.png` (0.17: distance rainbow + legend).
+- No OOM/ANR/crash; no prose; no engine selector; no distance-colouring UI.
+
+== Remaining limits ==
+- Distance colouring removed: default is now height colouring; if a plain single-colour cloud is preferred, 显示设置 → 单色 (or change `ViewerSettings.defaults.colorMode` to flat).
+- Default zoom 3.0× unchanged; far outliers may be outside the view until pinch-out; 适配 returns to 3.0×.
+- Replay fixed 0.5×; real-device 10 Hz live mapping still untested.
+- System DocumentsUI picker opens portrait on the emulator (external app).
+- Right info card shows metrics; `控制` panel duplicates them for actions. At 1.3×/800×360 task name ellipsizes; 914×411 & 1280×720 verified by widget tests.
+- Result card is right-docked, so at 800×360 it covers most of the right half; centre-left cloud remains visible; scroll inside at 1.3×.
+- Engine selection remains removed from UI; backend `selectEngine` kept.

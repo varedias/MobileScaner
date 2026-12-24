@@ -10,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String _validKey = '123-456-789-AD9';
 const String _storageDir =
     '/data/user/0/com.pointtrail.pointtrail_flutter/app_flutter/ZZ';
-const String _version = '0.17.0';
-const int _build = 26;
+const String _version = '0.18.0';
+const int _build = 27;
 
 /// 记录 deactivate 调用并可与回调比对先后顺序。
 class _CountingLicenseService extends LicenseService {
@@ -142,7 +142,7 @@ void main() {
       );
       expect(find.text('永久有效'), findsOneWidget);
 
-      // 关于：应用名、版本 / Build、存储目录（0.17.0 Build 26）。
+      // 关于：应用名、版本 / Build、存储目录（0.18.0 Build 27）。
       expect(find.text('关于'), findsOneWidget);
       expect(find.text('MobileScaner · PointTrail'), findsOneWidget);
       expect(
@@ -151,7 +151,7 @@ void main() {
               find.byKey(const ValueKey<String>('settings-version')),
             )
             .data,
-        '0.17.0（Build 26）',
+        '0.18.0（Build 27）',
       );
       expect(
         tester
@@ -348,7 +348,7 @@ void main() {
               find.byKey(const ValueKey<String>('settings-version')),
             )
             .data,
-        '0.17.0（Build 26）',
+        '0.18.0（Build 27）',
       );
       for (final prose in <String>['尚未激活', '请输入注册码', '激活后可在本页查看']) {
         expect(find.textContaining(prose), findsNothing, reason: prose);

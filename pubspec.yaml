@@ -2,7 +2,7 @@
 description: "MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）"
 publish_to: 'none'
 
-version: 0.17.0+26
+version: 0.18.0+27
 
 environment:
   sdk: ^3.9.2

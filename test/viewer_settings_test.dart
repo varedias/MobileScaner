@@ -5,11 +5,11 @@ import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 void main() {
   group('ViewerSettings defaults & copyWith', () {
     test(
-      'Capture defaults: 1.2 px, distance colouring, pure black, axes on, 5 万 budget',
+      'v0.18 defaults: 1.2 px, height colouring (distance removed), pure black, axes on, 2.5 万 budget',
       () {
         const s = ViewerSettings.defaults;
         expect(s.pointWidth, 1.2);
-        expect(s.colorMode, ViewerColorMode.distance);
+        expect(s.colorMode, ViewerColorMode.height);
         expect(s.background, ViewerBackground.black);
         expect(s.showAxes, isTrue);
         expect(s.displayBudget, 25000);
@@ -41,13 +41,13 @@ void main() {
 
         final custom = s.copyWith(
           pointWidth: 3.0,
-          colorMode: ViewerColorMode.height,
+          colorMode: ViewerColorMode.flat,
           background: ViewerBackground.deepBlue,
           showAxes: false,
           displayBudget: 200000,
         );
         expect(custom.pointWidth, 3.0);
-        expect(custom.colorMode, ViewerColorMode.height);
+        expect(custom.colorMode, ViewerColorMode.flat);
         expect(custom.background, ViewerBackground.deepBlue);
         expect(custom.showAxes, isFalse);
         expect(custom.displayBudget, 200000);
@@ -73,44 +73,28 @@ void main() {
       expect(viewerBudgetLabel(200000), '20万');
     });
 
-    test('enum labels', () {
-      expect(ViewerColorMode.distance.label, '距离着色');
-      expect(ViewerColorMode.height.label, '高度着色');
-      expect(ViewerColorMode.flat.label, '单色');
-      expect(ViewerBackground.black.label, '纯黑');
-      expect(ViewerBackground.deepBlue.label, '深蓝');
-    });
+    test(
+      'v0.18 colour modes: distance colouring is gone; height default + flat',
+      () {
+        expect(ViewerColorMode.values, <ViewerColorMode>[
+          ViewerColorMode.height,
+          ViewerColorMode.flat,
+        ]);
+        expect(ViewerColorMode.values.map((e) => e.label), <String>[
+          '高度着色',
+          '单色',
+        ]);
+        expect(
+          ViewerColorMode.values.map((e) => e.label),
+          isNot(contains('距离着色')),
+        );
+        expect(ViewerBackground.black.label, '纯黑');
+        expect(ViewerBackground.deepBlue.label, '深蓝');
+      },
+    );
   });
 
-  group('colour mapping (Capture maths)', () {
-    test('distance colour is HSV hue 240→0 at full saturation/value', () {
-      expect(
-        viewerDistanceColor(0.0),
-        const HSVColor.fromAHSV(1, 240, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(1.0),
-        const HSVColor.fromAHSV(1, 0, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(0.25),
-        const HSVColor.fromAHSV(1, 180, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(0.5),
-        const HSVColor.fromAHSV(1, 120, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(0.75),
-        const HSVColor.fromAHSV(1, 60, 1, 1).toColor(),
-      );
-      // Near = pure blue-ish, far = pure red; clamped outside 0..1.
-      expect(viewerDistanceColor(-3).b, 1.0);
-      expect(viewerDistanceColor(9).r, 1.0);
-      expect(viewerDistanceColor(0.0), isNot(viewerDistanceColor(1.0)));
-      expect(viewerDistanceColor(0.5).g, 1.0);
-    });
-
+  group('colour mapping (Capture height ramp)', () {
     test('height colour interpolates teal → orange', () {
       expect(viewerHeightColor(0.0), const Color(0xFF1FC7D9));
       expect(viewerHeightColor(1.0), const Color(0xFFFFA63B));
@@ -120,32 +104,13 @@ void main() {
       expect(mid, isNot(viewerHeightColor(0.0)));
       expect(mid, isNot(viewerHeightColor(1.0)));
     });
+
+    test('flat colour constant is white', () {
+      expect(kViewerFlatColorArgb, 0xFFFFFFFF);
+    });
   });
 
-  group('viewer legend', () {
-    test(
-      'distance: text + Capture blue→cyan→green→yellow→red gradient + near/far labels',
-      () {
-        final legend = viewerLegendFor(
-          mode: ViewerColorMode.distance,
-          minDistance: 0.0,
-          maxDistance: 37.912,
-          zMin: -4.46,
-          zMax: 37.91,
-        );
-        expect(legend.text, '距离着色 · 0.00 ~ 37.91 m');
-        expect(legend.colors, <int>[
-          0xFF2196F3,
-          0xFF00BCD4,
-          0xFF4CAF50,
-          0xFFFFEB3B,
-          0xFFF44336,
-        ]);
-        expect(legend.lowLabel, '近 0.00 m');
-        expect(legend.highLabel, '远 37.91 m');
-      },
-    );
-
+  group('viewer legend model (no distance legend)', () {
     test('height: Z height text + teal→orange gradient, no end labels', () {
       final legend = viewerLegendFor(
         mode: ViewerColorMode.height,
@@ -158,6 +123,7 @@ void main() {
       expect(legend.colors, <int>[0xFF1FC7D9, 0xFFFFA63B]);
       expect(legend.lowLabel, isNull);
       expect(legend.highLabel, isNull);
+      expect(legend.text, isNot(contains('距离着色')));
     });
 
     test('flat: solid white legend', () {
@@ -178,18 +144,6 @@ void main() {
           maxDistance: 99,
           zMin: -5,
           zMax: 99,
-        ),
-      );
-      expect(
-        legend,
-        isNot(
-          viewerLegendFor(
-            mode: ViewerColorMode.distance,
-            minDistance: 0,
-            maxDistance: 1,
-            zMin: 0,
-            zMax: 1,
-          ),
         ),
       );
     });

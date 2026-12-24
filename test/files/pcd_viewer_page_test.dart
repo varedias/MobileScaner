@@ -6,7 +6,6 @@ import 'package:pointtrail_flutter/core/formatters.dart';
 import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/ui/viewer_settings_page.dart';
-import 'package:pointtrail_flutter/ui/widgets/legend_card.dart';
 import 'package:pointtrail_flutter/ui/widgets/overlay_panel.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
@@ -20,6 +19,11 @@ const ValueKey<String> _retryKey = ValueKey<String>('pcd-viewer-retry');
 const ValueKey<String> _overlayKey = ValueKey<String>(
   'pcd-viewer-overlay-panel',
 );
+
+/// 查看器加载完成的稳定标志：白色「数据概览」卡（有数据才出现）。
+const ValueKey<String> _overviewKey = ValueKey<String>('pcd-viewer-overview');
+
+/// v0.18 起查看器不再显示图例：此 key 必须始终找不到。
 const ValueKey<String> _legendKey = ValueKey<String>('legend-card');
 
 /// 生成一个最小的 ASCII PCD 文件内容；[points] 个点沿 x 轴等距排布。
@@ -82,7 +86,7 @@ Future<void> _waitForOutcome(WidgetTester tester) async {
     );
     await tester.pump(const Duration(milliseconds: 10));
     final done =
-        find.byKey(_legendKey).evaluate().isNotEmpty ||
+        find.byKey(_overviewKey).evaluate().isNotEmpty ||
         find.byKey(_errorKey).evaluate().isNotEmpty ||
         find.byKey(_emptyKey).evaluate().isNotEmpty;
     if (done) {
@@ -144,10 +148,18 @@ void main() {
 
     expect(find.byType(PcdViewerPage), findsOneWidget);
     expect(find.byType(PointCloudViewer), findsOneWidget);
-    expect(find.byKey(_legendKey), findsOneWidget);
-    expect(find.byType(LegendCard), findsOneWidget);
+    expect(find.byKey(_overviewKey), findsOneWidget);
     expect(find.byKey(_errorKey), findsNothing);
     expect(find.byKey(_emptyKey), findsNothing);
+    // v0.18：查看器不显示任何图例（LegendCard / legend-text 均不存在），
+    // 画布中心保持干净。
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+    expect(find.textContaining('距离着色'), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('capture-viewer-canvas')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
 
     // 顶栏：返回、文件名、适配 / 显示 / 分享图标。
@@ -187,11 +199,10 @@ void main() {
       findsNothing,
     );
 
-    // 图例内容来自 viewer legend（默认距离着色）；画布右下 适配 / 显示。
-    final legendText = tester
-        .widget<Text>(find.byKey(const ValueKey<String>('legend-text')))
-        .data!;
-    expect(legendText, startsWith('距离着色'));
+    // 画布上没有图例 / 近远距离标签；右下仅 适配 / 显示。
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.textContaining('近 '), findsNothing);
+    expect(find.textContaining('远 '), findsNothing);
     expect(find.byKey(_fitKey), findsOneWidget);
     expect(find.byKey(_displayKey), findsOneWidget);
     expect(find.text('适配'), findsOneWidget);
@@ -248,6 +259,18 @@ void main() {
           .data,
       isNotEmpty,
     );
+    // 着色事实：v0.18 默认高度着色（距离着色已移除，不再出现近 / 远标签）。
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+          )
+          .data,
+      '高度着色',
+    );
+    expect(find.textContaining('距离着色'), findsNothing);
+    expect(find.textContaining('近 '), findsNothing);
+    expect(find.textContaining('远 '), findsNothing);
     // 再点折叠。
     await tester.tap(
       find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
@@ -283,7 +306,7 @@ void main() {
     );
     await tester.pump();
     await _waitForOutcome(tester);
-    expect(find.byType(LegendCard), findsOneWidget);
+    expect(find.byKey(_overviewKey), findsOneWidget);
 
     // 1) 打开：OverlayPanel + 真正的 ViewerSettingsPanel，查看器仍在其后。
     await _openOverlay(tester);
@@ -299,6 +322,19 @@ void main() {
       find.byKey(const ValueKey<String>('viewer-color-height')),
       findsOneWidget,
     );
+    // v0.18：着色选项只剩 高度着色（默认）/ 单色；没有距离着色 chip，也没有图例。
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-flat')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-distance')),
+      findsNothing,
+    );
+    expect(find.text('距离着色'), findsNothing);
+    expect(find.textContaining('距离着色'), findsNothing);
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
     expect(
       find.byKey(const ValueKey<String>('viewer-bg-deepBlue')),
       findsOneWidget,
@@ -322,7 +358,7 @@ void main() {
     await tester.tapAt(_mapTap);
     await _waitOverlayClosed(tester);
     expect(find.byType(ViewerSettingsPanel), findsNothing);
-    expect(find.byType(LegendCard), findsOneWidget);
+    expect(find.byKey(_overviewKey), findsOneWidget);
     expect(find.byType(PcdViewerPage), findsOneWidget);
     expect(tester.takeException(), isNull);
 
@@ -382,21 +418,75 @@ void main() {
     expect(controller.rotationY, kViewerInitialRotationY);
     expect(controller.translation, Offset.zero);
 
-    // 打开面板 → 切换高度着色 + 深蓝背景。
+    // v0.18：默认着色为高度着色；距离着色模式已从共享查看器移除。
+    expect(controller.settings.colorMode, ViewerColorMode.height);
+    expect(ViewerColorMode.values, <ViewerColorMode>[
+      ViewerColorMode.height,
+      ViewerColorMode.flat,
+    ]);
+
+    // 打开面板：只有 高度着色 / 单色 两个选项，没有距离着色。
+    await _openOverlay(tester);
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-height')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-flat')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-distance')),
+      findsNothing,
+    );
+    expect(find.text('距离着色'), findsNothing);
+    expect(find.textContaining('距离着色'), findsNothing);
+
+    // 切到单色 → 立即生效；关闭面板后概览「着色」事实同步为 单色，且不出现图例。
+    await tester.tap(find.byKey(const ValueKey<String>('viewer-color-flat')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.flat);
+    await tester.tapAt(_mapTap);
+    await _waitOverlayClosed(tester);
+    expect(find.byKey(_legendKey), findsNothing, reason: 'v0.18 不再显示任何图例');
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+          )
+          .data,
+      '单色',
+    );
+
+    // 再切回高度着色并设深蓝背景。
     await _openOverlay(tester);
     await tester.tap(find.byKey(const ValueKey<String>('viewer-color-height')));
     await tester.pump(const Duration(milliseconds: 80));
     expect(controller.settings.colorMode, ViewerColorMode.height);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+          )
+          .data,
+      '高度着色',
+    );
     await tester.tap(find.byKey(const ValueKey<String>('viewer-bg-deepBlue')));
     await tester.pump(const Duration(milliseconds: 80));
     expect(controller.settings.background, ViewerBackground.deepBlue);
     expect(find.byKey(_overlayKey), findsOneWidget);
     await tester.tapAt(_mapTap);
     await _waitOverlayClosed(tester);
-    final legendText = tester
-        .widget<Text>(find.byKey(const ValueKey<String>('legend-text')))
-        .data!;
-    expect(legendText, startsWith('Z 高度'));
+    expect(find.byKey(_legendKey), findsNothing);
+    // 收起概览，恢复后续相机 / 适配断言使用的布局。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
 
     // 移动相机与旋转中心 → 浮动「适配」复位（Capture 默认视角）。
     controller.camera.update(
@@ -491,7 +581,7 @@ void main() {
       expect(controller.translation, Offset.zero);
       expect(controller.pivotViewer.length, 0);
       expect(controller.hasData, isTrue, reason: '适配只重置相机，不清空点云');
-      expect(find.byType(LegendCard), findsOneWidget);
+      expect(find.byKey(_overviewKey), findsOneWidget);
 
       // 控制器 resetView（适配 / 复位共用的入口）同样回到 3.0×。
       controller.camera.update(userScale: 5.0, rotationX: 40, rotationY: 80);
@@ -540,7 +630,7 @@ void main() {
     await tester.pump();
     await _waitForOutcome(tester);
     expect(find.byKey(_errorKey), findsNothing);
-    expect(find.byType(LegendCard), findsOneWidget);
+    expect(find.byKey(_overviewKey), findsOneWidget);
     expect(find.byKey(_displayKey), findsOneWidget);
     expect(
       tester
@@ -672,7 +762,7 @@ void main() {
     await tester.pump();
     await _waitForOutcome(tester);
     expect(tester.takeException(), isNull);
-    expect(find.byType(LegendCard), findsOneWidget);
+    expect(find.byKey(_overviewKey), findsOneWidget);
 
     // 概览展开后事实自动换行。
     await tester.tap(

@@ -7,7 +7,6 @@ import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/files/file_manager_page.dart';
 import 'package:pointtrail_flutter/ui/files/recorded_file_card.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
-import 'package:pointtrail_flutter/ui/widgets/legend_card.dart';
 
 import 'support/fake_mapping_task.dart';
 
@@ -467,9 +466,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.byType(PcdViewerPage), findsOneWidget);
+    // 等查看器完成真实文件加载（稳定标志：白色数据概览卡出现）。
     final loaded = await _waitFor(
       tester,
-      () => find.byType(LegendCard).evaluate().isNotEmpty,
+      () => find
+          .byKey(const ValueKey<String>('pcd-viewer-overview'))
+          .evaluate()
+          .isNotEmpty,
     );
     expect(loaded, isTrue);
     expect(
@@ -478,6 +481,8 @@ void main() {
           .data,
       'demo.pcd',
     );
+    // v0.18：后查看器不再显示图例（cleaned canvas）。
+    expect(find.byKey(const ValueKey<String>('legend-card')), findsNothing);
 
     // 查看器里返回 → 回到文件列表（返回后会触发刷新转圈，不能 pumpAndSettle）。
     await tester.binding.handlePopRoute();

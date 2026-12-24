@@ -11,7 +11,6 @@ import '../../task/task_phase.dart';
 import '../../theme.dart';
 import '../../viewer/point_cloud_viewer.dart';
 import '../viewer_settings_page.dart';
-import '../widgets/legend_card.dart';
 import '../widgets/overlay_panel.dart';
 import 'live_control_panel.dart';
 import 'live_controls.dart';
@@ -36,15 +35,16 @@ enum _LiveOverlay { display, status, result, control }
 ///    viewer card with the black canvas. No engine selector; no prose.
 ///  * **Fullscreen** (`fullscreen == true && phase != idle`, driven by AppShell
 ///    for the whole mapping/result lifetime): the black [PointCloudViewer] fills
-///    the page edge to edge. Minimal floating chrome: top-left status chip
-///    (statusLabel · elapsed · base name · replay progress), top-right 「控制」
-///    button, bottom-left compact legend when there is data. **No persistent
-///    metrics / stop / engine chip / rail** — everything lives in the floating
-///    「控制」 panel (right-docked white overlay): metrics, replay progress,
-///    elapsed + task name, amber stop, 状态 · 显示 · 适配 · 退出全屏; terminal
-///    state adds 再次建图/再次录包/重试, 查看地图/查看文件, 导入测试, 切换模式.
-///    The auto-opened result overlay stays a compact centered white card; X /
-///    back / map tap dismisses it to the full-canvas terminal view.
+///    the page edge to edge and the centre/left is pure canvas. **All** info &
+///    controls live in a single right-edge column (`live-right-info` modeling
+///    card: status pill, elapsed + task name, replay progress, 3 metrics; then
+///    the 「控制」 button `live-control-button` directly below it, right-aligned).
+///    No legend, no left chip, no rail. Everything else lives in the floating
+///    「控制」 panel (right-docked white card): metrics, replay progress, elapsed
+///    + task name, amber stop, 状态 · 显示 · 适配 · 退出全屏; terminal state adds
+///    再次建图/再次录包/重试, 查看地图/查看文件, 导入测试, 切换模式. The auto-opened
+///    result is a right-docked compact white card (cloud centre stays visible);
+///    X / back / map tap dismisses it to the full-canvas terminal view.
 ///  * **Windowed active/terminal** (`fullscreen == false`, e.g. after 退出全屏):
 ///    the regular left control card (HUD / terminal dock) beside the viewer
 ///    card, with a 全屏 button (`live-enter-fullscreen`) to re-enter fullscreen.
@@ -333,7 +333,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
 
   // ---------------------------------------------------------------------------
   // SnackBars — float over the canvas only (never over the windowed left
-  // panel's buttons, the legend, an overlay's actions or the result card).
+  // panel's buttons, the fullscreen right column, an overlay's actions or the
+  // result card).
   // ---------------------------------------------------------------------------
 
   EdgeInsets _snackBarMargin() {
@@ -344,14 +345,12 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       w = box.size.width;
       h = box.size.height;
     }
-    if (_overlay != null) {
-      // Overlay is right-docked: float in the uncovered canvas area on the left.
+    if (_overlay != null || _fullscreenActive) {
+      // Overlays are right-docked and the fullscreen chrome lives in a right
+      // column: float transient toasts over the bottom-left canvas only, never
+      // over the info/control column or a panel's actions.
       final right = math.min(438.0, math.max(180.0, w - 240.0));
       return EdgeInsets.fromLTRB(14, 0, right, 12);
-    }
-    if (_fullscreenActive) {
-      // Fullscreen: bottom-centre over the canvas (the legend is not an action).
-      return const EdgeInsets.fromLTRB(14, 0, 14, 12);
     }
     // Windowed: float just inside the top of the viewer card, right of the
     // left control panel.
@@ -367,6 +366,13 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     // The result card already shows completion / failure / partial notes;
     // never stack a SnackBar over it.
     if (_overlay == _LiveOverlay.result) return;
+    // Fullscreen mapping keeps the canvas pure: the routine "started" toast is
+    // redundant with the right-edge status pill, so it is not shown there.
+    if (_fullscreenActive &&
+        _overlay == null &&
+        (text == '开始实时建图' || text == '开始保存录包')) {
+      return;
+    }
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.hideCurrentSnackBar();
@@ -386,11 +392,17 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   double _panelWidthFor(double pageWidth) =>
       (pageWidth * 0.34).clamp(280.0, 360.0).toDouble();
 
-  /// Centered-dialog width for the compact result card: Capture-like white
-  /// card, wide enough that the 3-metric strip and the action row fit on one
-  /// line without scrolling at 2400×1080 (~914×411 logical) and 1280×720.
+  /// Right-edge column width for the fullscreen modeling info card + 控制
+  /// button: ~236 @800×360, 256 @914×411, 264 @1280×720 — entirely inside the
+  /// right ~30% of the screen so the centre/left stays pure canvas.
+  double _infoWidthFor(double pageWidth) =>
+      (pageWidth * 0.28).clamp(236.0, 264.0).toDouble();
+
+  /// Width of the right-docked result card: 352 @800×360, 402 @914×411,
+  /// 420 @1280×720 — keeps the cloud centre visible while reading the result
+  /// and keeps the action row on one line (2400×1080 / 1280×720: no scrolling).
   double _resultWidthFor(double pageWidth) => math
-      .min(pageWidth - 24.0, (pageWidth * 0.72).clamp(480.0, 760.0))
+      .min(pageWidth - 20.0, (pageWidth * 0.44).clamp(340.0, 420.0))
       .toDouble();
 
   double _overlayWidthFor(double pageWidth, _LiveOverlay overlay) {
@@ -434,8 +446,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   Widget _buildStack(BuildContext context, Size size) {
     if (_overlay != null) {
       // Overlay open: the canvas fills the page behind the floating panel and
-      // stays tappable; the persistent chrome (chip / 控制 / legend / left
-      // panel / rail) is hidden.
+      // stays tappable; the persistent right-edge chrome (info card / 控制) and
+      // the windowed left panel / rail are hidden.
       return Stack(
         children: <Widget>[
           Positioned.fill(
@@ -454,7 +466,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       );
     }
     if (_fullscreenActive) {
-      return _buildFullscreenChrome();
+      return _buildFullscreenChrome(size);
     }
     final panelWidth = _panelWidthFor(size.width);
     return SafeArea(
@@ -473,11 +485,16 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     );
   }
 
-  /// Fullscreen canvas with only the minimal floating chrome: top-left status
-  /// chip, top-right 控制 button, bottom-left legend (when there is data).
-  Widget _buildFullscreenChrome() {
+  /// Fullscreen canvas with a single right-edge chrome column:
+  ///  * **modeling info card** (`live-right-info`): status pill, elapsed +
+  ///    task name, replay progress (when replay) and the 3 metrics;
+  ///  * **控制** button (`live-control-button`), right-aligned directly below it.
+  ///
+  /// The whole centre and left of the screen is pure canvas (axes / pivot /
+  /// cloud only) — there is no left chip, no legend, no bottom rail.
+  Widget _buildFullscreenChrome(Size size) {
     final viewer = _task.viewer;
-    final legend = viewer.legend;
+    final infoWidth = _infoWidthFor(size.width);
     return Stack(
       children: <Widget>[
         Positioned.fill(
@@ -490,30 +507,23 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
               children: <Widget>[
                 Positioned(
                   top: 8,
-                  left: 10,
                   right: 10,
-                  child: Row(
-                    children: <Widget>[
-                      Flexible(child: _FullscreenStatusChip(task: _task)),
-                      const SizedBox(width: 8),
-                      _FullscreenControlButton(onTap: _openControl),
-                    ],
-                  ),
-                ),
-                if (legend != null)
-                  Positioned(
-                    left: 10,
-                    bottom: 10,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 360),
-                      child: LegendCard(
-                        text: legend.text,
-                        colors: legend.colors,
-                        lowLabel: legend.lowLabel,
-                        highLabel: legend.highLabel,
-                      ),
+                  child: SizedBox(
+                    width: infoWidth,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _RightInfoCard(task: _task),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: _FullscreenControlButton(onTap: _openControl),
+                        ),
+                      ],
                     ),
                   ),
+                ),
               ],
             ),
           ),
@@ -564,7 +574,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   Widget _buildViewerCard() {
     final task = _task;
     final viewer = task.viewer;
-    final legend = viewer.legend;
     // Rail for any view that has something to inspect (live cloud, cleared
     // result) or while a task is running (settings/adapt remain reachable).
     // Hidden for archive results / failures without any cloud.
@@ -595,25 +604,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
               child: _ViewerRail(
                 onFit: viewer.resetView,
                 onDisplay: _openDisplay,
-              ),
-            ),
-          if (legend != null)
-            Positioned(
-              left: 8,
-              bottom: 8,
-              right: showRail ? 134 : 8,
-              child: Align(
-                alignment: Alignment.bottomLeft,
-                heightFactor: 1.0,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 380),
-                  child: LegendCard(
-                    text: legend.text,
-                    colors: legend.colors,
-                    lowLabel: legend.lowLabel,
-                    highLabel: legend.highLabel,
-                  ),
-                ),
               ),
             ),
         ],
@@ -703,32 +693,33 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
           ),
         );
       case _LiveOverlay.result:
-        // Compact centered card (dialog-like white card over the canvas): title
-        // header with back/X, file + elapsed inline, one-line path, horizontal
-        // metric strip and a single action row that stays above the fold on
-        // 2400×1080 / 1280×720 and fits (or scrolls) on 800×360.
+        // Right-docked compact result card: title header with back/X, file +
+        // elapsed inline, one-line path, horizontal metric strip and a single
+        // action row. Keeps the cloud centre fully visible while reading the
+        // result; content-sized (maxHeight = page-20, scrolls inside) so the
+        // primary actions stay above the fold at 2400×1080 / 1280×720.
         final resultWidth = _resultWidthFor(size.width);
-        return Positioned.fill(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: resultWidth,
-                maxHeight: maxHeight,
-              ),
-              child: OverlayPanel(
-                key: const ValueKey<String>('live-overlay-result'),
-                title: taskResultTitle(task),
-                onBack: _closeOverlay,
+        return Positioned(
+          right: 10,
+          top: 10,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: resultWidth,
+              maxHeight: maxHeight,
+            ),
+            child: OverlayPanel(
+              key: const ValueKey<String>('live-overlay-result'),
+              title: taskResultTitle(task),
+              onBack: _closeOverlay,
+              onClose: _closeOverlay,
+              child: LiveResultPanel(
+                task: task,
+                onPrimary: _againOrRetry,
                 onClose: _closeOverlay,
-                child: LiveResultPanel(
-                  task: task,
-                  onPrimary: _againOrRetry,
-                  onClose: _closeOverlay,
-                  onOpenLibrary: widget.onOpenLibrary == null
-                      ? null
-                      : _openLibrary,
-                  onOpenFiles: widget.onOpenFiles == null ? null : _openFiles,
-                ),
+                onOpenLibrary: widget.onOpenLibrary == null
+                    ? null
+                    : _openLibrary,
+                onOpenFiles: widget.onOpenFiles == null ? null : _openFiles,
               ),
             ),
           ),
@@ -737,11 +728,14 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 }
 
-/// Top-left compact floating status chip in fullscreen: status pill + elapsed +
-/// base name (+ replay progress). Keys: live-fs-chip / live-fs-elapsed /
-/// live-fs-base-name / live-fs-replay (+ the shared live-status-pill).
-class _FullscreenStatusChip extends StatelessWidget {
-  const _FullscreenStatusChip({required this.task});
+/// Right-edge fullscreen modeling info card: status pill, elapsed + task name,
+/// replay progress (when replay) and the 3 metrics (live: 注册点数 / 有效匹配 /
+/// 单帧耗时; archive: 点云包 / IMU 包 / 采集大小). Always visible while
+/// fullscreen & no overlay; the whole centre/left of the screen stays canvas.
+/// Keys: live-right-info, live-status-pill, live-fs-elapsed, live-fs-base-name,
+/// live-fs-replay, live-metrics-card / live-metric-a/b/c.
+class _RightInfoCard extends StatelessWidget {
+  const _RightInfoCard({required this.task});
 
   final MappingTaskController task;
 
@@ -751,82 +745,124 @@ class _FullscreenStatusChip extends StatelessWidget {
     final hasBase = base != null && base.isNotEmpty;
     final replay = task.isReplay;
     final rs = task.replayStatus;
+    final total = rs.total;
+    final sent = rs.sent;
+    final progress = total > 0
+        ? (sent / total).clamp(0.0, 1.0).toDouble()
+        : 0.0;
     return Container(
-      key: const ValueKey<String>('live-fs-chip'),
-      padding: const EdgeInsets.fromLTRB(6, 5, 10, 5),
+      key: const ValueKey<String>('live-right-info'),
       decoration: BoxDecoration(
-        color: const Color(0xF7FFFFFF),
+        color: PtColors.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: PtColors.border),
         boxShadow: <BoxShadow>[
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.30),
-            blurRadius: 12,
-            offset: const Offset(0, 3),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Flexible(
-            child: LiveStatusPill(
-              label: task.statusLabel,
-              tone: liveToneFor(task),
-            ),
+          Row(
+            children: <Widget>[
+              Flexible(
+                child: LiveStatusPill(
+                  label: task.statusLabel,
+                  tone: liveToneFor(task),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 7),
-          const Icon(Icons.schedule_rounded, size: 13, color: PtColors.muted),
-          const SizedBox(width: 4),
-          Text(
-            formatClock(task.elapsed),
-            key: const ValueKey<String>('live-fs-elapsed'),
-            style: const TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              height: 1.25,
-              color: PtColors.textSoft,
-              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-            ),
-          ),
-          if (hasBase) ...<Widget>[
-            const SizedBox(width: 6),
-            const Text(
-              '·',
-              style: TextStyle(fontSize: 11.5, color: PtColors.faint),
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                base,
-                key: const ValueKey<String>('live-fs-base-name'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.schedule_rounded,
+                size: 12,
+                color: PtColors.muted,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                formatClock(task.elapsed),
+                key: const ValueKey<String>('live-fs-elapsed'),
                 style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
                   height: 1.25,
-                  color: PtColors.muted,
+                  color: PtColors.textSoft,
                   fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                 ),
               ),
-            ),
-          ],
+              if (hasBase) ...<Widget>[
+                const SizedBox(width: 5),
+                const Text(
+                  '·',
+                  style: TextStyle(fontSize: 11.5, color: PtColors.faint),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    base,
+                    key: const ValueKey<String>('live-fs-base-name'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      height: 1.25,
+                      color: PtColors.muted,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
           if (replay) ...<Widget>[
-            const SizedBox(width: 6),
-            Text(
-              '· 回放 ${rs.sent}/${rs.total} 包',
-              key: const ValueKey<String>('live-fs-replay'),
-              maxLines: 1,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                height: 1.25,
-                color: PtColors.accent,
-                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.replay_rounded,
+                  size: 12,
+                  color: PtColors.accent,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '回放 ${rs.sent}/${rs.total} 包',
+                    key: const ValueKey<String>('live-fs-replay'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                      color: PtColors.accent,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 3,
+                backgroundColor: const Color(0xFFE2E8F0),
               ),
             ),
           ],
+          const SizedBox(height: 8),
+          LiveMetricsStrip(task: task),
         ],
       ),
     );

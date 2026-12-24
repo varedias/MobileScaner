@@ -16,6 +16,7 @@ import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/live/live_mapping_page.dart';
 import 'package:pointtrail_flutter/ui/live/live_widgets.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 
 import 'support/fake_pcd_parser.dart';
 
@@ -65,8 +66,8 @@ MappingBootstrap _bootstrap({
     cacheDir: cacheDir,
     filesDir: externalDir,
     externalFilesDir: externalDir,
-    version: '0.17.0',
-    build: 26,
+    version: '0.18.0',
+    build: 27,
   );
 }
 
@@ -770,7 +771,7 @@ void main() {
         expect(_text(tester, 'live-metric-c'), '12.5 ms');
         expect(_k('live-waiting-radar'), findsNothing);
         expect(h.viewer.hasData, isTrue);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
         expect(_k('live-rail-fit'), findsOneWidget);
         expect(_k('live-rail-display'), findsOneWidget);
 
@@ -804,7 +805,7 @@ void main() {
     );
 
     _liveTest(
-      'snapshot feed loads viewer + legend; 显示 settings (light, no prose) → density 5万 → 适配 resets camera',
+      'snapshot feed loads viewer (no legend / no distance colouring); 显示 settings: 高度着色/单色 only → density 5万 → 适配 resets camera',
       (tester, h) async {
         await _startTask(tester, h);
         final task = h.task;
@@ -826,11 +827,14 @@ void main() {
         expect(viewer.displayPointCount, 12);
         expect(task.lastSnapshotAt, isNotNull);
         expect(task.lastSnapshotPoints, 12);
-        // Legend stays readable on the black canvas: compact card with text.
-        expect(_k('legend-card'), findsOneWidget);
-        expect(_text(tester, 'legend-text'), '距离着色 · 1.41 ~ 12.82 m');
-        expect(find.text('近 1.41 m'), findsOneWidget);
-        expect(find.text('远 12.82 m'), findsOneWidget);
+        // Distance colouring + legend are gone: no LegendCard, no distance text,
+        // no near/far labels anywhere (windowed layout included).
+        expect(_k('legend-card'), findsNothing);
+        expect(_k('legend-text'), findsNothing);
+        expect(_k('legend-near-label'), findsNothing);
+        expect(_k('legend-far-label'), findsNothing);
+        expect(find.textContaining('距离着色'), findsNothing);
+        expect(find.textContaining('距离'), findsNothing);
 
         await _pushTelemetry(tester, h, _telem());
         expect(_text(tester, 'live-metric-a'), '2,048');
@@ -856,6 +860,29 @@ void main() {
         expect(find.textContaining('快照格式'), findsNothing);
         expect(find.byType(PanelNoteProbe), findsNothing);
 
+        // Colour modes: only 高度着色 (default) + 单色 remain; distance is gone.
+        expect(_k('viewer-color-height'), findsOneWidget);
+        expect(_k('viewer-color-flat'), findsOneWidget);
+        expect(_k('viewer-color-distance'), findsNothing);
+        expect(find.textContaining('距离着色'), findsNothing);
+        expect(find.text('高度着色'), findsOneWidget);
+        expect(find.text('单色'), findsOneWidget);
+        await tester.ensureVisible(_k('viewer-color-flat'));
+        await tester.pump();
+        expect(viewer.settings.colorMode, ViewerColorMode.height);
+        await _tapKey(
+          tester,
+          'viewer-color-flat',
+          after: const Duration(milliseconds: 220),
+        );
+        expect(viewer.settings.colorMode, ViewerColorMode.flat);
+        await _tapKey(
+          tester,
+          'viewer-color-height',
+          after: const Duration(milliseconds: 220),
+        );
+        expect(viewer.settings.colorMode, ViewerColorMode.height);
+
         // Density: 5万 → budget stored + snapshot reloaded with maxPoints 50000.
         final callsBefore = parser.calls.length;
         await _tapKey(
@@ -868,7 +895,7 @@ void main() {
         expect(parser.calls.last.maxPoints, 50000);
         expect(viewer.displayPointCount, 12);
 
-        // Close with X → HUD + legend + rail are back.
+        // Close with X → HUD + rail are back; still no legend.
         await _tapKey(
           tester,
           'overlay-close',
@@ -876,7 +903,8 @@ void main() {
         );
         expect(_k('overlay-panel'), findsNothing);
         expect(_k('live-hud-panel'), findsOneWidget);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
+        expect(find.textContaining('距离着色'), findsNothing);
 
         // 适配 = viewer.resetView; silent.
         viewer.camera.update(
@@ -1001,7 +1029,7 @@ void main() {
         expect(_k('live-hud-panel'), findsNothing);
         expect(_k('live-rail-fit'), findsOneWidget);
         expect(_k('live-rail-display'), findsOneWidget);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
         expect(_k('live-status-button'), findsOneWidget);
 
         // 再次建图: clears the result and starts a new task; new base name from
@@ -1061,7 +1089,7 @@ void main() {
         expect(_k('overlay-panel'), findsNothing);
         expect(_k('live-terminal-dock'), findsOneWidget);
         expect(h.viewer.hasData, isTrue);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
 
         // 显示 works from the terminal view (final-cloud inspection).
         await _tapKey(
@@ -1110,7 +1138,7 @@ void main() {
         expect(_k('live-start-card'), findsOneWidget);
         expect(find.text('开始建图'), findsOneWidget);
         expect(h.viewer.hasData, isTrue);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
         expect(_k('live-rail-display'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
@@ -1378,7 +1406,7 @@ void main() {
         await tester.pump();
         expect(h.task.phase, TaskPhase.starting);
         // Starting already counts as non-idle → fullscreen chrome.
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-control-button'), findsOneWidget);
         expect(_k('live-start-card'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
@@ -1403,7 +1431,7 @@ void main() {
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         await _drive(
           tester,
           () => h.task.phase == TaskPhase.capturing,
@@ -1412,34 +1440,89 @@ void main() {
         await tester.pump(const Duration(milliseconds: 25));
         await tester.pump();
 
-        // Minimal chrome only: no left panel, no rail, no persistent metrics /
-        // stop / engine chip.
-        expect(_k('live-fs-chip'), findsOneWidget);
+        // Minimal right-edge chrome only: modeling info card + 控制 button.
+        // The whole centre/left of the screen is pure canvas (no left chip,
+        // no legend, no rail, no persistent stop).
+        expect(_k('live-right-info'), findsOneWidget);
         expect(
-          find.descendant(of: _k('live-fs-chip'), matching: find.text('实时建图中')),
+          find.descendant(
+            of: _k('live-right-info'),
+            matching: find.text('实时建图中'),
+          ),
           findsOneWidget,
         );
         expect(_text(tester, 'live-fs-elapsed'), '00:00');
         expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
+        expect(_k('live-metrics-card'), findsOneWidget);
+        expect(find.text('注册点数'), findsOneWidget);
+        expect(find.text('有效匹配'), findsOneWidget);
+        expect(find.text('单帧耗时'), findsOneWidget);
+        expect(_text(tester, 'live-metric-a'), '—');
         expect(_k('live-control-button'), findsOneWidget);
         expect(find.text('控制'), findsOneWidget);
         expect(_k('live-hud-panel'), findsNothing);
+        expect(_k('live-viewer-card'), findsNothing);
         expect(_k('live-rail-fit'), findsNothing);
         expect(_k('live-rail-display'), findsNothing);
-        expect(_k('live-metrics-card'), findsNothing);
-        expect(_k('live-stop'), findsNothing);
+        expect(_k('live-stop'), findsNothing, reason: 'stop lives in 控制');
+        expect(_k('legend-card'), findsNothing);
+        expect(find.textContaining('距离着色'), findsNothing);
+        expect(find.textContaining('距离'), findsNothing);
         expect(_k('live-engine-chip'), findsNothing);
         expect(find.textContaining('FAST-LIO2'), findsNothing);
         expect(find.textContaining('SLAM 引擎'), findsNothing);
 
-        // Legend appears bottom-left once the viewer has data; chip elapsed ticks.
+        // Geometry: info card entirely in the right band; 控制 button is
+        // right-aligned directly below it, near the far right edge.
+        final infoRect = tester.getRect(_k('live-right-info'));
+        final controlRect = tester.getRect(_k('live-control-button'));
+        expect(
+          infoRect.left,
+          greaterThanOrEqualTo(800 * 0.68),
+          reason: 'info card entirely in the right band',
+        );
+        expect(infoRect.right, closeTo(800 - 10, 1.5));
+        expect(infoRect.top, 8);
+        expect(infoRect.width, closeTo(236, 1.5));
+        expect(controlRect.right, closeTo(800 - 10, 1.5));
+        expect(controlRect.top, greaterThanOrEqualTo(infoRect.bottom + 4));
+        expect(controlRect.left, greaterThanOrEqualTo(800 * 0.8));
+
+        // Scan every visible Text: nothing may sit in the centre or left band.
+        void expectOnlyRightColumnText() {
+          for (final element in find.byType(Text).evaluate()) {
+            final widget = element.widget as Text;
+            final ro = element.renderObject;
+            if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
+            final r = ro.localToGlobal(Offset.zero) & ro.size;
+            expect(
+              r.left,
+              greaterThanOrEqualTo(800 * 0.68),
+              reason: 'text outside the right column: "${widget.data}"',
+            );
+          }
+        }
+
+        expectOnlyRightColumnText();
+
+        // Viewer data + telemetry: info-card metrics fill; elapsed ticks; still
+        // no legend and nothing outside the right column once data is shown.
         await _pushTelemetry(tester, h, _telem());
         expect(h.viewer.hasData, isTrue);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
+        expect(find.textContaining('距离着色'), findsNothing);
+        expect(_text(tester, 'live-metric-a'), '2,048');
+        expect(_text(tester, 'live-metric-b'), '77');
+        expect(_text(tester, 'live-metric-c'), '12.5 ms');
         h.clock.now = h.clock.now.add(const Duration(seconds: 5));
         await tester.pump(const Duration(milliseconds: 30));
         await tester.pump();
         expect(_text(tester, 'live-fs-elapsed'), '00:05');
+        expectOnlyRightColumnText();
+        expect(
+          tester.getRect(_k('live-right-info')).left,
+          greaterThanOrEqualTo(800 * 0.68),
+        );
 
         // Canvas fills the page edge to edge.
         final viewerRect = tester.getRect(find.byType(PointCloudViewer));
@@ -1455,7 +1538,7 @@ void main() {
           after: const Duration(milliseconds: 300),
         );
         expect(_text(tester, 'overlay-title'), '控制');
-        expect(_k('live-fs-chip'), findsNothing);
+        expect(_k('live-right-info'), findsNothing);
         expect(_k('live-control-button'), findsNothing);
         expect(_k('legend-card'), findsNothing);
         final panelRect = tester.getRect(_k('overlay-panel'));
@@ -1537,7 +1620,7 @@ void main() {
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-control-button'), findsOneWidget);
 
         // 状态 → task status panel; tapping the uncovered canvas returns to chrome.
@@ -1555,7 +1638,7 @@ void main() {
         expect(_text(tester, 'live-status-phase'), '进行中');
         await _tapUncoveredMap(tester);
         expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
 
         // Stop via the 控制 panel → stopping label → result auto-opens.
         await _tapKey(
@@ -1581,7 +1664,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 40));
         expect(h.task.phase, TaskPhase.completed);
         expect(_text(tester, 'overlay-title'), '建图完成');
-        expect(_k('live-fs-chip'), findsNothing);
+        expect(_k('live-right-info'), findsNothing);
         expect(_k('live-control-button'), findsNothing);
         expect(_k('live-again'), findsOneWidget);
         expect(_k('live-open-library'), findsOneWidget);
@@ -1592,16 +1675,28 @@ void main() {
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(
-          find.descendant(of: _k('live-fs-chip'), matching: find.text('建图完成')),
+          find.descendant(
+            of: _k('live-right-info'),
+            matching: find.text('建图完成'),
+          ),
           findsOneWidget,
         );
         expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('legend-card'), findsOneWidget);
+        expect(_k('legend-card'), findsNothing);
+        expect(find.textContaining('距离着色'), findsNothing);
         expect(_k('live-terminal-dock'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
         expect(_k('live-enter-fullscreen'), findsNothing);
+        // Terminal chrome also stays in the right column only.
+        final termInfoRect = tester.getRect(_k('live-right-info'));
+        expect(termInfoRect.left, greaterThanOrEqualTo(800 * 0.68));
+        expect(
+          tester.getRect(_k('live-control-button')).right,
+          closeTo(790, 1.5),
+        );
+        expectOnlyRightColumnText();
 
         // 控制 → terminal control panel: summary + all actions.
         await _tapKey(
@@ -1644,7 +1739,7 @@ void main() {
         // --- archive in fullscreen (no SLAM, no legend) ---
         await _tapKey(tester, 'live-mode-archive');
         await _startTask(tester, h);
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(
           find.descendant(
             of: _k('live-status-pill'),
@@ -1681,7 +1776,7 @@ void main() {
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(_k('legend-card'), findsNothing);
         await _tapKey(
           tester,
@@ -1718,7 +1813,7 @@ void main() {
         expect(h.task.isReplay, isTrue);
 
         // Fullscreen chrome chip shows replay progress; no 等待数据.
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(
           find.descendant(
             of: _k('live-status-pill'),
@@ -1726,7 +1821,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        expect(_text(tester, 'live-fs-replay'), '· 回放 0/10 包');
+        expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
         expect(find.text('等待数据'), findsNothing);
         expect(_k('live-waiting-radar'), findsNothing);
 
@@ -1741,7 +1836,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 30));
         await tester.pump(const Duration(milliseconds: 40));
         await tester.pump();
-        expect(_text(tester, 'live-fs-replay'), '· 回放 4/10 包');
+        expect(_text(tester, 'live-fs-replay'), '回放 4/10 包');
 
         await _tapKey(
           tester,
@@ -1790,7 +1885,7 @@ void main() {
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
 
         final startsBefore = h.bridge.startReplayCount;
         await _tapKey(
@@ -1812,8 +1907,8 @@ void main() {
         expect(h.task.phase, TaskPhase.capturing);
         expect(h.bridge.startReplayCount, startsBefore + 1);
         expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-fs-chip'), findsOneWidget);
-        expect(_text(tester, 'live-fs-replay'), '· 回放 0/10 包');
+        expect(_k('live-right-info'), findsOneWidget);
+        expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
       },
       fullscreen: true,
     );
@@ -1852,7 +1947,7 @@ void main() {
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('nav-live'), findsNothing);
         expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-start-card'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
         final viewerRect = tester.getRect(find.byType(PointCloudViewer));
@@ -1877,14 +1972,14 @@ void main() {
         expect(_k('live-hud-panel'), findsOneWidget);
         expect(_k('live-enter-fullscreen'), findsOneWidget);
         expect(_k('live-control-button'), findsNothing);
-        expect(_k('live-fs-chip'), findsNothing);
+        expect(_k('live-right-info'), findsNothing);
 
         // 全屏 in the HUD → tabs hidden + full canvas again.
         await tester.tap(_k('live-enter-fullscreen'));
         await tester.pump();
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-hud-panel'), findsNothing);
 
         // Stop → auto result overlay in fullscreen (tabs hidden).
@@ -1939,7 +2034,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 120));
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-fs-chip'), findsOneWidget);
+        expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
         expect(find.textContaining('建图完成'), findsWidgets);
@@ -1959,7 +2054,7 @@ void main() {
         expect(_k('app-top-tabs'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsOneWidget);
         expect(_k('live-enter-fullscreen'), findsOneWidget);
-        expect(_k('live-fs-chip'), findsNothing);
+        expect(_k('live-right-info'), findsNothing);
 
         // 全屏 from the windowed terminal dock → hidden tabs again.
         await tester.tap(_k('live-enter-fullscreen'));
@@ -2367,10 +2462,23 @@ void main() {
           final panel = tester.getRect(_k('overlay-panel'));
           final again = tester.getRect(_k('live-again'));
           final open = tester.getRect(_k('live-open-library'));
-          // Dialog-like centered white card, not a full-height sheet.
+          // Right-docked floating white card (v0.18): not centered, not
+          // full-width — the cloud centre/left stays visible while reading.
           expect(panel.height, lessThan(size.height * 0.8));
-          expect(panel.width, lessThanOrEqualTo(760.0 + 0.5));
-          expect((panel.center.dx - size.width / 2).abs(), lessThan(2.0));
+          expect(panel.width, lessThanOrEqualTo(420.5));
+          expect(
+            panel.right,
+            closeTo(size.width - 10, 1.5),
+            reason: 'result card is right-docked',
+          );
+          expect(panel.top, 10);
+          expect(
+            panel.left,
+            greaterThanOrEqualTo(size.width * 0.5),
+            reason: 'centre/left of the canvas stays clear',
+          );
+          expect(panel.bottom, lessThanOrEqualTo(size.height - 9.5));
+          expect(panel.center.dx, greaterThan(size.width * 0.62));
           // Every primary action is inside the card and on screen — no scroll.
           for (final r in <Rect>[again, open]) {
             expect(r.top, greaterThanOrEqualTo(panel.top - 0.5));
@@ -2427,6 +2535,14 @@ void main() {
           final retry = tester.getRect(_k('live-retry'));
           final close = tester.getRect(_k('live-result-close'));
           expect(panel.height, lessThan(size.height * 0.8));
+          expect(panel.width, lessThanOrEqualTo(420.5));
+          expect(
+            panel.right,
+            closeTo(size.width - 10, 1.5),
+            reason: 'failed result card is right-docked too',
+          );
+          expect(panel.top, 10);
+          expect(panel.left, greaterThanOrEqualTo(size.width * 0.5));
           for (final r in <Rect>[error, retry, close]) {
             expect(r.top, greaterThanOrEqualTo(panel.top - 0.5));
             expect(r.bottom, lessThanOrEqualTo(panel.bottom + 0.5));
@@ -2464,6 +2580,22 @@ void main() {
             h,
             _telem(totalPoints: 4096, matches: 88, milliseconds: 10.0),
           );
+          // Right-edge column geometry at this size: info card + 控制 button
+          // entirely in the right band; centre/left stays pure canvas.
+          final infoRect = tester.getRect(_k('live-right-info'));
+          final controlRect = tester.getRect(_k('live-control-button'));
+          expect(
+            infoRect.left,
+            greaterThanOrEqualTo(size.width * 0.68),
+            reason: 'info card entirely in the right band',
+          );
+          expect(infoRect.right, closeTo(size.width - 10, 1.5));
+          expect(infoRect.top, 8);
+          expect(controlRect.right, closeTo(size.width - 10, 1.5));
+          expect(controlRect.top, greaterThanOrEqualTo(infoRect.bottom + 4));
+          expect(_k('legend-card'), findsNothing);
+          expect(find.textContaining('距离着色'), findsNothing);
+
           await _tapKey(
             tester,
             'live-control-button',
@@ -2567,12 +2699,12 @@ void main() {
         '1.3x fullscreen: chrome + control panel (active / display / status / result / terminal) no overflow at $label',
         (tester, h) async {
           await _startTask(tester, h);
-          expect(_k('live-fs-chip'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
           expect(_k('live-control-button'), findsOneWidget);
           expect(_k('live-hud-panel'), findsNothing);
           await tester.pump(const Duration(milliseconds: 30));
           await _pushTelemetry(tester, h, _telem());
-          expect(_k('legend-card'), findsOneWidget);
+          expect(_k('legend-card'), findsNothing);
 
           // Control panel at 1.3×: scroll, stop + actions reachable.
           await _tapKey(
@@ -2593,7 +2725,7 @@ void main() {
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
-          expect(_k('live-fs-chip'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
 
           // Display overlay at 1.3×.
           await _tapKey(
@@ -2614,7 +2746,7 @@ void main() {
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
-          expect(_k('live-fs-chip'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
 
           // Status overlay at 1.3×.
           await _tapKey(
@@ -2634,7 +2766,7 @@ void main() {
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
-          expect(_k('live-fs-chip'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
 
           // Stop via the control panel at 1.3×.
           await _tapKey(
@@ -2669,7 +2801,7 @@ void main() {
           );
 
           // Terminal chrome + control panel at 1.3×.
-          expect(_k('live-fs-chip'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
           await _tapKey(
             tester,
             'live-control-button',
@@ -2686,7 +2818,7 @@ void main() {
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
-          expect(_k('live-fs-chip'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
         },
         fullscreen: true,
         size: size,
@@ -2744,7 +2876,7 @@ void main() {
           await _pushTelemetry(tester, h, _telem());
           expect(h.viewer.hasData, isTrue);
           expect(_k('live-waiting-radar'), findsNothing);
-          expect(_k('legend-card'), findsOneWidget);
+          expect(_k('legend-card'), findsNothing);
 
           await _tapKey(
             tester,

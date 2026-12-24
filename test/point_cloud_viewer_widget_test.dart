@@ -478,7 +478,9 @@ void main() {
       // created dozens of painters retained by the camera controller here.
       for (var i = 0; i < 40; i++) {
         c.setPointWidth(1.0 + (i % 9) * 0.4);
-        c.setColorMode(ViewerColorMode.values[i % 3]);
+        c.setColorMode(
+          ViewerColorMode.values[i % ViewerColorMode.values.length],
+        );
         c.setShowAxes(i.isEven);
         c.setBackground(
           i.isEven ? ViewerBackground.black : ViewerBackground.deepBlue,
