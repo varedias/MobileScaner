@@ -206,6 +206,10 @@ void main() {
     expect(viewer.controller.displayPointCount, 4);
     expect(viewer.controller.renderedPointCount, greaterThan(0));
     expect(viewer.controller.dataType, 'ascii');
+    // v0.17：查看器首次加载即按默认放大 kViewerDefaultUserScale（3.0×）显示，
+    // 不再是旧的 1.0× —— 用户希望打开 PCD 时细节更大、无需先手动放大。
+    expect(viewer.controller.userScale, kViewerDefaultUserScale);
+    expect(kViewerDefaultUserScale, greaterThan(1.0));
 
     // 数据概览展开：渲染 / 大小 / 格式 / 旋转中心（数值准确，无说明文案）。
     await tester.tap(
@@ -371,6 +375,12 @@ void main() {
     expect(controller.hasData, isTrue);
     expect(controller.sourcePointCount, 6);
     expect(find.byType(PointCloudViewer), findsOneWidget);
+    // 首次加载 → 默认放大 3.0×，相机其余参数为 Capture 默认。
+    expect(controller.userScale, kViewerDefaultUserScale);
+    expect(controller.userScale, greaterThan(1.0));
+    expect(controller.rotationX, kViewerInitialRotationX);
+    expect(controller.rotationY, kViewerInitialRotationY);
+    expect(controller.translation, Offset.zero);
 
     // 打开面板 → 切换高度着色 + 深蓝背景。
     await _openOverlay(tester);
@@ -423,11 +433,78 @@ void main() {
     expect(controller.rotationY, kViewerInitialRotationY);
     expect(controller.rotationZ, 0);
     expect(controller.translation, Offset.zero);
-    expect(controller.userScale, 1.0);
+    // 适配 → 回到新的默认放大 3.0×（不是旧的 1.0×）。
+    expect(controller.userScale, kViewerDefaultUserScale);
+    expect(controller.userScale, greaterThan(1.0));
     expect(controller.pivotViewer.length, 0);
     expect(controller.hasData, isTrue);
     expect(find.byType(PcdViewerPage), findsOneWidget);
   });
+
+  testWidgets(
+    'v0.17 默认放大：加载即 3.0×（> 旧默认 1.0）；手动缩放后适配 / resetView 回到 kViewerDefaultUserScale',
+    (tester) async {
+      final file = _writePcd(sandbox, 'zoom.pcd', points: 6);
+      final controller = PointCloudViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildPointTrailTheme(),
+          home: PcdViewerPage(
+            filePath: file.path,
+            fileName: 'zoom.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+
+      // 首次加载：默认 userScale = 3.0，明显大于旧默认 1.0。
+      expect(kViewerDefaultUserScale, 3.0);
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.userScale, greaterThan(1.0));
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.rotationY, kViewerInitialRotationY);
+      expect(controller.rotationZ, 0);
+      expect(controller.translation, Offset.zero);
+      expect(controller.pivotViewer.length, 0);
+
+      // 手动放大到 7.5× 并移动相机 / 旋转中心 → 点右下「适配」。
+      controller.camera.update(
+        rotationX: 25,
+        rotationY: 150,
+        translation: const Offset(10, -6),
+        userScale: 7.5,
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(controller.userScale, 7.5);
+      await tester.tap(find.byKey(_fitKey));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.userScale, isNot(1.0));
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.rotationY, kViewerInitialRotationY);
+      expect(controller.rotationZ, 0);
+      expect(controller.translation, Offset.zero);
+      expect(controller.pivotViewer.length, 0);
+      expect(controller.hasData, isTrue, reason: '适配只重置相机，不清空点云');
+      expect(find.byType(LegendCard), findsOneWidget);
+
+      // 控制器 resetView（适配 / 复位共用的入口）同样回到 3.0×。
+      controller.camera.update(userScale: 5.0, rotationX: 40, rotationY: 80);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(controller.userScale, 5.0);
+      controller.resetView();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.rotationY, kViewerInitialRotationY);
+      expect(controller.translation, Offset.zero);
+    },
+  );
 
   testWidgets('文件缺失：浅色错误状态 + 重试；补上文件后重试成功加载', (tester) async {
     final missing = File('${sandbox.path}${Platform.pathSeparator}missing.pcd');

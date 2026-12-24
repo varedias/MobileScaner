@@ -7,156 +7,46 @@ import '../../task/task_phase.dart';
 import '../../theme.dart';
 import 'live_widgets.dart';
 
-/// Left control card shown while a task is starting / capturing / stopping:
-///
-///  * status pill (`task.statusLabel`: 实时建图中 / 回放建图中 / 录包中) + 状态;
-///  * engine chip (live mode; informational while active) or 保存录包 badge;
-///  * replay block while `task.isReplay`: `回放测试 · <file>` + `sent / total 包`
-///    progress from `task.replayStatus` (waiting-for-radar is hidden then);
-///  * three metrics — live: 注册点数 / `<matchLabel>` / 单帧耗时;
-///    archive: 点云包 / IMU 包 / 采集大小; `—` before data;
-///  * elapsed + task base name, optional short 等待数据 chip;
-///  * pinned amber stop button (`停止并保存 PCD` / `停止并保存录包`).
-///
-/// The upper part scrolls when the 1.3× text scale or a short 800×360 window
-/// needs more room; the stop button always stays visible at the bottom.
-class LiveHud extends StatelessWidget {
-  const LiveHud({
-    super.key,
-    required this.task,
-    required this.onStatusTap,
-    required this.onEngineTap,
-    required this.onStop,
-  });
+// ---------------------------------------------------------------------------
+// Shared live status helpers / widgets. Used by the windowed HUD, the
+// fullscreen floating control panel, the terminal dock and the top chip.
+// Keys are unique per visible screen because only one of those is shown at a
+// time (HUD / terminal dock vs. fullscreen chrome + control overlay).
+// ---------------------------------------------------------------------------
 
-  final MappingTaskController task;
-  final VoidCallback onStatusTap;
-  final VoidCallback onEngineTap;
-  final VoidCallback onStop;
-
-  @override
-  Widget build(BuildContext context) {
-    final live = task.mode == CaptureOutputMode.liveMapping;
-    final phase = task.phase;
-    final replay = task.isReplay;
-    final stopping = phase == TaskPhase.stopping;
-    final starting = phase == TaskPhase.starting;
-
-    final LiveTone tone;
-    if (phase == TaskPhase.failed) {
-      tone = LiveTone.warn;
-    } else if (phase == TaskPhase.completed) {
-      tone = LiveTone.success;
-    } else if (task.isActive) {
-      tone = LiveTone.active;
-    } else {
-      tone = LiveTone.neutral;
-    }
-
-    final String stopLabel;
-    final IconData stopIcon;
-    if (stopping) {
-      stopLabel = '正在收尾并保存…';
-      stopIcon = Icons.hourglass_top_rounded;
-    } else if (starting) {
-      stopLabel = '准备中…';
-      stopIcon = Icons.hourglass_empty_rounded;
-    } else if (live) {
-      stopLabel = '停止并保存 PCD';
-      stopIcon = Icons.stop_circle_outlined;
-    } else {
-      stopLabel = '停止并保存录包';
-      stopIcon = Icons.stop_circle_outlined;
-    }
-    final canStop = task.canStop && !stopping && !starting;
-
-    final upper = <Widget>[
-      Row(
-        children: <Widget>[
-          Flexible(
-            child: LiveStatusPill(label: task.statusLabel, tone: tone),
-          ),
-          const Spacer(),
-          const SizedBox(width: 6),
-          LivePillButton(
-            key: const ValueKey<String>('live-status-button'),
-            label: '状态',
-            icon: Icons.article_outlined,
-            semanticLabel: '打开任务状态面板',
-            onTap: onStatusTap,
-          ),
-        ],
-      ),
-      const SizedBox(height: 8),
-      Row(
-        children: <Widget>[
-          if (live)
-            Flexible(
-              child: EngineChipButton(
-                name: task.engineName,
-                matchLabel: task.matchLabel,
-                enabled: !task.isActive,
-                onTap: onEngineTap,
-              ),
-            )
-          else
-            const LiveModeBadge(
-              label: '保存录包',
-              icon: Icons.fiber_manual_record_rounded,
-            ),
-        ],
-      ),
-      if (replay) ...<Widget>[
-        const SizedBox(height: 8),
-        _ReplayBlock(task: task),
-      ],
-      const SizedBox(height: 8),
-      _LiveMetrics(task: task),
-      const SizedBox(height: 7),
-      _SessionLine(task: task),
-      if (task.waitingForRadar) ...<Widget>[
-        const SizedBox(height: 6),
-        const _WaitingChip(),
-      ],
-    ];
-
-    return Container(
-      key: const ValueKey<String>('live-hud-panel'),
-      decoration: liveCardDecoration(),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Expanded(
-            child: SingleChildScrollView(
-              key: const ValueKey<String>('live-hud-scroll'),
-              physics: const ClampingScrollPhysics(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: upper,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          LiveActionButton(
-            key: const ValueKey<String>('live-stop'),
-            label: stopLabel,
-            icon: stopIcon,
-            warning: true,
-            height: 44,
-            onPressed: canStop ? onStop : null,
-          ),
-        ],
-      ),
-    );
-  }
+/// Semantic tone for [LiveStatusPill] from the current task phase.
+LiveTone liveToneFor(MappingTaskController task) {
+  final phase = task.phase;
+  if (phase == TaskPhase.failed) return LiveTone.warn;
+  if (phase == TaskPhase.completed) return LiveTone.success;
+  if (task.isActive) return LiveTone.active;
+  return LiveTone.neutral;
 }
+
+/// Label of the stop / save button: `停止并保存 PCD` / `停止并保存录包`, or the
+/// disabled progress labels 准备中… / 正在收尾并保存….
+String liveStopLabel(MappingTaskController task) {
+  final phase = task.phase;
+  if (phase == TaskPhase.stopping) return '正在收尾并保存…';
+  if (phase == TaskPhase.starting) return '准备中…';
+  return task.mode == CaptureOutputMode.liveMapping ? '停止并保存 PCD' : '停止并保存录包';
+}
+
+IconData liveStopIcon(MappingTaskController task) {
+  final phase = task.phase;
+  if (phase == TaskPhase.stopping) return Icons.hourglass_top_rounded;
+  if (phase == TaskPhase.starting) return Icons.hourglass_empty_rounded;
+  return Icons.stop_circle_outlined;
+}
+
+/// Stop is only enabled while actually capturing (not starting / stopping).
+bool liveCanStop(MappingTaskController task) =>
+    task.canStop && task.phase == TaskPhase.capturing;
 
 /// Compact `等待数据` state while live capture has no radar packets yet.
 /// Hidden for replay (`task.waitingForRadar` is already false then).
-class _WaitingChip extends StatelessWidget {
-  const _WaitingChip();
+class LiveWaitingChip extends StatelessWidget {
+  const LiveWaitingChip({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -193,8 +83,8 @@ class _WaitingChip extends StatelessWidget {
 }
 
 /// Replay progress block: `回放测试 · <file>` and `sent / total 包` + bar.
-class _ReplayBlock extends StatelessWidget {
-  const _ReplayBlock({required this.task});
+class LiveReplayBlock extends StatelessWidget {
+  const LiveReplayBlock({super.key, required this.task});
 
   final MappingTaskController task;
 
@@ -278,8 +168,8 @@ class _ReplayBlock extends StatelessWidget {
 }
 
 /// Elapsed clock + task base name (`L_<timestamp>_H`).
-class _SessionLine extends StatelessWidget {
-  const _SessionLine({required this.task});
+class LiveSessionLine extends StatelessWidget {
+  const LiveSessionLine({super.key, required this.task});
 
   final MappingTaskController task;
 
@@ -332,9 +222,10 @@ class _SessionLine extends StatelessWidget {
 }
 
 /// Three live metrics / capture counters, with `—` placeholders until data
-/// arrives.
-class _LiveMetrics extends StatelessWidget {
-  const _LiveMetrics({required this.task});
+/// arrives (live: 注册点数 / `<matchLabel>` / 单帧耗时; archive: 点云包 / IMU 包 /
+/// 采集大小).
+class LiveMetricsStrip extends StatelessWidget {
+  const LiveMetricsStrip({super.key, required this.task});
 
   final MappingTaskController task;
 
@@ -456,6 +347,111 @@ class _MetricCell extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Windowed (non-fullscreen) left control card shown while a task is starting /
+/// capturing / stopping: status + 全屏 + 状态, metrics, elapsed + task name,
+/// replay block, 等待数据 chip and the pinned amber stop button.
+///
+/// No engine selector (the engine is internal, always the default) and no
+/// explanatory prose. The upper part scrolls at 1.3× / short windows; the stop
+/// button always stays visible at the bottom.
+class LiveHud extends StatelessWidget {
+  const LiveHud({
+    super.key,
+    required this.task,
+    required this.onStatusTap,
+    required this.onStop,
+    this.onEnterFullscreen,
+  });
+
+  final MappingTaskController task;
+  final VoidCallback onStatusTap;
+  final VoidCallback onStop;
+
+  /// 全屏 — shown when the host supports fullscreen (AppShell).
+  final VoidCallback? onEnterFullscreen;
+
+  @override
+  Widget build(BuildContext context) {
+    final stopLabel = liveStopLabel(task);
+    final stopIcon = liveStopIcon(task);
+    final canStop = liveCanStop(task);
+
+    final upper = <Widget>[
+      Row(
+        children: <Widget>[
+          Flexible(
+            child: LiveStatusPill(
+              label: task.statusLabel,
+              tone: liveToneFor(task),
+            ),
+          ),
+          const SizedBox(width: 5),
+          if (onEnterFullscreen != null) ...<Widget>[
+            LivePillButton(
+              key: const ValueKey<String>('live-enter-fullscreen'),
+              label: '全屏',
+              icon: Icons.fullscreen_rounded,
+              semanticLabel: '进入全屏',
+              onTap: onEnterFullscreen,
+            ),
+            const SizedBox(width: 4),
+          ],
+          LivePillButton(
+            key: const ValueKey<String>('live-status-button'),
+            label: '状态',
+            icon: Icons.article_outlined,
+            semanticLabel: '打开任务状态面板',
+            onTap: onStatusTap,
+          ),
+        ],
+      ),
+      if (task.isReplay) ...<Widget>[
+        const SizedBox(height: 8),
+        LiveReplayBlock(task: task),
+      ],
+      const SizedBox(height: 8),
+      LiveMetricsStrip(task: task),
+      const SizedBox(height: 7),
+      LiveSessionLine(task: task),
+      if (task.waitingForRadar) ...<Widget>[
+        const SizedBox(height: 6),
+        const LiveWaitingChip(),
+      ],
+    ];
+
+    return Container(
+      key: const ValueKey<String>('live-hud-panel'),
+      decoration: liveCardDecoration(),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey<String>('live-hud-scroll'),
+              physics: const ClampingScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: upper,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          LiveActionButton(
+            key: const ValueKey<String>('live-stop'),
+            label: stopLabel,
+            icon: stopIcon,
+            warning: true,
+            height: 44,
+            onPressed: canStop ? onStop : null,
+          ),
+        ],
+      ),
     );
   }
 }

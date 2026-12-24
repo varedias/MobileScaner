@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../license/license_service.dart';
 import '../license/license_state.dart';
 import '../task/mapping_task_controller.dart';
+import '../task/task_phase.dart';
 import '../theme.dart';
 import '../ui/files/file_manager_page.dart';
 import '../ui/library/pcd_library_page.dart';
@@ -16,9 +17,17 @@ import '../ui/live/live_mapping_page.dart';
 /// The live page stays alive in the stack and the task controller is owned by
 /// the app root — switching tabs never interrupts a running task.
 ///
+/// **Fullscreen mapping (v0.17)**: while the 建图 tab is showing and a task is
+/// running or has a result (phase != idle), the top tab bar is hidden and the
+/// live page gets the whole screen (`_immersive`, default true). Starting a
+/// task — including a replay-test started from the file manager — auto-enters
+/// fullscreen; `退出全屏` (floating control panel) sets `_immersive = false` so
+/// the tabs + the regular left-panel layout come back. Idle always shows the
+/// tabs and the start card.
+///
 /// `onReplayFile` lets the file manager start an imported `.zz / .pcap` replay
-/// test: it refuses while a task is active, otherwise switches to 建图 and
-/// starts the replay.
+/// test: it refuses while a task is active, otherwise switches to 建图,
+/// re-enters fullscreen and starts the replay.
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -40,12 +49,69 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _index = 0;
 
+  /// True = fullscreen while mapping / showing a result in the 建图 tab.
+  bool _immersive = true;
+  late TaskPhase _lastPhase;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPhase = widget.task.phase;
+    widget.task.addListener(_onTaskChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.task, widget.task)) {
+      oldWidget.task.removeListener(_onTaskChanged);
+      _lastPhase = widget.task.phase;
+      widget.task.addListener(_onTaskChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.task.removeListener(_onTaskChanged);
+    super.dispose();
+  }
+
+  /// Auto fullscreen whenever a task leaves idle (start button, 导入测试,
+  /// replay from the file manager, 再次建图 …). If the user had pressed
+  /// `退出全屏` during the previous task, the next task still starts large.
+  void _onTaskChanged() {
+    final phase = widget.task.phase;
+    if (phase == _lastPhase) return;
+    final wasIdle = _lastPhase == TaskPhase.idle;
+    final isIdle = phase == TaskPhase.idle;
+    _lastPhase = phase;
+    if (!mounted) return;
+    if (wasIdle && !isIdle) {
+      // Auto fullscreen on every task start — even if the user had pressed
+      // 退出全屏 during the previous task. Rebuild so the tab bar hides.
+      setState(() => _immersive = true);
+    } else if (!wasIdle && isIdle) {
+      // clearResult() / idle: rebuild so the tab bar comes back.
+      setState(() {});
+    }
+  }
+
   void _select(int index) {
     if (_index == index) return;
     setState(() => _index = index);
   }
 
-  /// 文件页的「回放测试」入口：任务进行中拒绝；否则切到建图页并开始回放。
+  void _exitFullscreen() {
+    if (!_immersive) return;
+    setState(() => _immersive = false);
+  }
+
+  void _enterFullscreen() {
+    if (_immersive) return;
+    setState(() => _immersive = true);
+  }
+
+  /// 文件页的「回放测试」入口：任务进行中拒绝；否则切到建图页、进入全屏并开始回放。
   Future<void> _onReplayFile(String path) async {
     final task = widget.task;
     if (task.isActive) {
@@ -59,45 +125,65 @@ class _AppShellState extends State<AppShell> {
       );
       return;
     }
-    _select(0);
+    if (mounted) {
+      setState(() {
+        _immersive = true;
+        _index = 0;
+      });
+    }
     await task.startReplay(path);
   }
 
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).height < 460;
+    final phase = widget.task.phase;
+    final fullscreenLive = _index == 0 && _immersive && phase != TaskPhase.idle;
+    final liveFullscreenArg = _immersive && phase != TaskPhase.idle;
+
+    final pages = IndexedStack(
+      index: _index,
+      children: <Widget>[
+        LiveMappingPage(
+          task: widget.task,
+          fullscreen: liveFullscreenArg,
+          onEnterFullscreen: _enterFullscreen,
+          onExitFullscreen: _exitFullscreen,
+          onOpenLibrary: () => _select(2),
+          onOpenFiles: () => _select(1),
+        ),
+        FileManagerPage(task: widget.task, onReplayFile: _onReplayFile),
+        PcdLibraryPage(task: widget.task),
+        SettingsPage(
+          licenseService: widget.licenseService,
+          license: widget.license,
+          onDeactivated: widget.onLicenseDeactivated,
+          version: widget.task.version,
+          build: widget.task.build,
+          storageDirectory: widget.task.outputDirectory,
+        ),
+      ],
+    );
+
     return Scaffold(
-      backgroundColor: PtColors.bg,
+      backgroundColor: fullscreenLive ? Colors.black : PtColors.bg,
       body: SafeArea(
+        // Fullscreen live canvas is edge-to-edge; only its floating chrome is
+        // insets-aware. Every other state keeps the regular safe-area padding.
+        top: !fullscreenLive,
+        bottom: !fullscreenLive,
+        left: !fullscreenLive,
+        right: !fullscreenLive,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _TopTabBar(index: _index, onSelect: _select, compact: compact),
-            Expanded(
-              child: IndexedStack(
-                index: _index,
-                children: <Widget>[
-                  LiveMappingPage(
-                    task: widget.task,
-                    onOpenLibrary: () => _select(2),
-                    onOpenFiles: () => _select(1),
-                  ),
-                  FileManagerPage(
-                    task: widget.task,
-                    onReplayFile: _onReplayFile,
-                  ),
-                  PcdLibraryPage(task: widget.task),
-                  SettingsPage(
-                    licenseService: widget.licenseService,
-                    license: widget.license,
-                    onDeactivated: widget.onLicenseDeactivated,
-                    version: widget.task.version,
-                    build: widget.task.build,
-                    storageDirectory: widget.task.outputDirectory,
-                  ),
-                ],
-              ),
-            ),
+            // Keep the Column child count / position stable so the live page
+            // state survives fullscreen <-> windowed toggles.
+            if (fullscreenLive)
+              const SizedBox.shrink()
+            else
+              _TopTabBar(index: _index, onSelect: _select, compact: compact),
+            Expanded(child: pages),
           ],
         ),
       ),

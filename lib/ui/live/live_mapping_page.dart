@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
+import '../../core/formatters.dart';
 import '../../task/mapping_task_controller.dart';
 import '../../task/task_phase.dart';
 import '../../theme.dart';
@@ -12,42 +13,47 @@ import '../../viewer/point_cloud_viewer.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/legend_card.dart';
 import '../widgets/overlay_panel.dart';
-import 'engine_sheet.dart';
+import 'live_control_panel.dart';
 import 'live_controls.dart';
 import 'live_hud.dart';
 import 'live_start_card.dart';
+import 'live_widgets.dart';
 import 'result_panel.dart';
 import 'task_status_panel.dart';
 
-/// What is currently open on top of the shared point-cloud viewer. At most one
-/// at a time; all are non-modal in-page `Stack` children (no routes / barriers
-/// / BottomSheets), so the uncovered map stays interactive and a tap on it
-/// closes the overlay.
-enum _LiveOverlay { display, engine, status, result }
+/// What is currently open over the canvas. At most one at a time; all are
+/// non-modal in-page `Stack` children (no routes / barriers / BottomSheets), so
+/// the uncovered canvas stays interactive and a tap on it closes the overlay.
+enum _LiveOverlay { display, status, result, control }
 
-/// Live capture / mapping page — the Capture-style, landscape-only fusion of
-/// radar acquisition and the shared PCD viewer.
+/// Live capture / mapping page — Capture-style, landscape-only fusion of radar
+/// acquisition and the shared PCD viewer.
 ///
-/// Layout (landscape): a white left control card (idle start card / active HUD
-/// with metrics & amber stop button / terminal result dock) beside a white
-/// rounded viewer card with the black live point-cloud canvas (legend, 适配 /
-/// 显示). Overlays are right-docked white panels. No explanatory prose.
+/// Two layouts:
 ///
-/// * **idle** — 实时建图 / 保存录包 switch, engine chip, green 开始建图 / 开始录包,
-///   outlined 导入测试 (picks `.zz / .pcap`, imports & starts a replay);
-/// * **active** — status pill, engine chip, metrics (`—` before data), elapsed +
-///   task name, optional short 等待数据 chip, amber 停止并保存 PCD / 录包. For
-///   replay: `回放测试 · <file>` + `sent / total 包` from `task.replayStatus`,
-///   status `回放建图中`, no waiting hint;
-/// * **completed / failed** — auto-opened, dismissible result overlay (clean
-///   rows + 再次建图/重试/查看地图/查看文件); after dismissing it the terminal
-///   view keeps the final cloud inspectable with 适配 / 显示;
-/// * four overlays: 显示设置 (`ViewerSettingsPanel`), SLAM 引擎, 任务状态
-///   (opened from 「状态」) and the result panel. Map tap / back arrow / X /
-///   system back closes them first.
+///  * **Idle** (phase == idle): white left start card (status + 状态, 实时建图 /
+///    保存录包 switch, green 开始建图/开始录包, outlined 导入测试) beside a white
+///    viewer card with the black canvas. No engine selector; no prose.
+///  * **Fullscreen** (`fullscreen == true && phase != idle`, driven by AppShell
+///    for the whole mapping/result lifetime): the black [PointCloudViewer] fills
+///    the page edge to edge. Minimal floating chrome: top-left status chip
+///    (statusLabel · elapsed · base name · replay progress), top-right 「控制」
+///    button, bottom-left compact legend when there is data. **No persistent
+///    metrics / stop / engine chip / rail** — everything lives in the floating
+///    「控制」 panel (right-docked white overlay): metrics, replay progress,
+///    elapsed + task name, amber stop, 状态 · 显示 · 适配 · 退出全屏; terminal
+///    state adds 再次建图/再次录包/重试, 查看地图/查看文件, 导入测试, 切换模式.
+///    The auto-opened result overlay stays a compact centered white card; X /
+///    back / map tap dismisses it to the full-canvas terminal view.
+///  * **Windowed active/terminal** (`fullscreen == false`, e.g. after 退出全屏):
+///    the regular left control card (HUD / terminal dock) beside the viewer
+///    card, with a 全屏 button (`live-enter-fullscreen`) to re-enter fullscreen.
+///    The 适配 / 显示 rail sits on the viewer card.
 ///
-/// `pickReplayFile` is injectable for tests; the default uses
-/// `FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false)`.
+/// `onExitFullscreen` / `onEnterFullscreen` are wired by AppShell (which hides
+/// the top tab bar while fullscreen); `pickReplayFile` is injectable for tests
+/// (default: `FilePicker.platform.pickFiles(type: FileType.any, allowMultiple:
+/// false)`). `导入测试` imports `.zz/.pcap` into the library and starts a replay.
 class LiveMappingPage extends StatefulWidget {
   const LiveMappingPage({
     super.key,
@@ -55,6 +61,9 @@ class LiveMappingPage extends StatefulWidget {
     this.onOpenLibrary,
     this.onOpenFiles,
     this.pickReplayFile,
+    this.fullscreen = false,
+    this.onEnterFullscreen,
+    this.onExitFullscreen,
   });
 
   final MappingTaskController task;
@@ -69,6 +78,17 @@ class LiveMappingPage extends StatefulWidget {
   /// paths, or `null` / empty when the user cancels.
   final Future<List<String>?> Function()? pickReplayFile;
 
+  /// Host-controlled fullscreen mode (AppShell hides its tab bar and passes
+  /// `true` while a task is running / showing a result). Only takes effect
+  /// when the task is not idle.
+  final bool fullscreen;
+
+  /// 全屏 — re-enter fullscreen from the windowed active/terminal layout.
+  final VoidCallback? onEnterFullscreen;
+
+  /// 退出全屏 — leave fullscreen from the floating control panel.
+  final VoidCallback? onExitFullscreen;
+
   @override
   State<LiveMappingPage> createState() => _LiveMappingPageState();
 }
@@ -81,6 +101,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   bool _importing = false;
 
   MappingTaskController get _task => widget.task;
+  bool get _fullscreenActive =>
+      widget.fullscreen && _task.phase != TaskPhase.idle;
 
   @override
   void initState() {
@@ -134,28 +156,31 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     _lastPhase = phase;
 
     if (phase.isTerminal && !previous.isTerminal) {
-      // Finished (completed or failed): open the dismissible result overlay.
-      // Drop any lingering transient SnackBar (e.g. the start toast) so the
-      // result panel owns the screen.
+      // Finished (completed or failed): open the dismissible result overlay
+      // (replacing a control/status/display overlay if one was open) and drop
+      // any transient SnackBar.
       ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
       setState(() => _overlay = _LiveOverlay.result);
       return;
     }
-    if (phase == TaskPhase.starting ||
-        phase == TaskPhase.capturing ||
-        phase == TaskPhase.stopping) {
-      // New task started (again / retry / replay): show the live HUD.
+    if (phase == TaskPhase.starting || phase == TaskPhase.capturing) {
+      // New task started (again / retry / replay): show the live canvas.
       if (_overlay != null) setState(() => _overlay = null);
       return;
     }
+    if (phase == TaskPhase.stopping) {
+      // Keep an open control / status overlay so the disabled
+      // 正在收尾并保存… stop state stays visible until the result opens.
+      return;
+    }
     if (phase == TaskPhase.idle) {
-      // clearResult(): back to the idle start card.
+      // clearResult(): back to the idle start card + host tabs.
       if (_overlay != null) setState(() => _overlay = null);
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Overlay state
+  // Overlay / fullscreen state
   // ---------------------------------------------------------------------------
 
   void _openOverlay(_LiveOverlay overlay) {
@@ -179,9 +204,19 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     }
   }
 
-  void _openEngineChooser() {
-    if (_task.isActive || _task.mode != CaptureOutputMode.liveMapping) return;
-    _openOverlay(_LiveOverlay.engine);
+  void _openControl() => _openOverlay(_LiveOverlay.control);
+
+  void _openDisplay() => _openOverlay(_LiveOverlay.display);
+
+  void _openStatus() => _openOverlay(_LiveOverlay.status);
+
+  void _fitViewer() => _task.viewer.resetView();
+
+  /// 退出全屏 from the floating control panel: close the panel, then let
+  /// AppShell show the tab bar + windowed left-panel layout again.
+  void _exitFullscreen() {
+    _closeOverlay();
+    widget.onExitFullscreen?.call();
   }
 
   // ---------------------------------------------------------------------------
@@ -218,7 +253,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 
   /// 切换模式: clear the result and return to the idle start card (viewer keeps
-  /// the final cloud).
+  /// the final cloud; AppShell auto-shows the tabs again because phase == idle).
   void _changeMode() {
     if (_task.isActive || _importing) return;
     _task.clearResult();
@@ -242,8 +277,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     return widget.onOpenFiles == null ? null : _openFiles;
   }
 
-  /// 查看地图/查看文件 for the terminal dock: hidden for a failed task without
-  /// a saved output (nothing to open).
+  /// 查看地图/查看文件 for terminal views: hidden for a failed task without a
+  /// saved output (nothing to open).
   VoidCallback? get _terminalOpenCallback {
     final cb = _openResultCallback;
     if (cb == null) return null;
@@ -297,8 +332,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // SnackBars — float over the viewer canvas only (never over the left panel's
-  // buttons, the legend, the rail or an open overlay's contents).
+  // SnackBars — float over the canvas only (never over the windowed left
+  // panel's buttons, the legend, an overlay's actions or the result card).
   // ---------------------------------------------------------------------------
 
   EdgeInsets _snackBarMargin() {
@@ -310,11 +345,16 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       h = box.size.height;
     }
     if (_overlay != null) {
-      // Overlay is right-docked: float in the uncovered map area on the left.
+      // Overlay is right-docked: float in the uncovered canvas area on the left.
       final right = math.min(438.0, math.max(180.0, w - 240.0));
       return EdgeInsets.fromLTRB(14, 0, right, 12);
     }
-    // Float just inside the top of the viewer card (right of the left panel).
+    if (_fullscreenActive) {
+      // Fullscreen: bottom-centre over the canvas (the legend is not an action).
+      return const EdgeInsets.fromLTRB(14, 0, 14, 12);
+    }
+    // Windowed: float just inside the top of the viewer card, right of the
+    // left control panel.
     final left = _panelWidthFor(w) + 22.0;
     final bottom = math.max(12.0, h - 62.0);
     return EdgeInsets.fromLTRB(left, 0, 14, bottom);
@@ -324,7 +364,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     if (!mounted) return;
     final text = message.trim();
     if (text.isEmpty) return;
-    // The result panel already shows completion / failure / partial notes;
+    // The result card already shows completion / failure / partial notes;
     // never stack a SnackBar over it.
     if (_overlay == _LiveOverlay.result) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -358,8 +398,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       case _LiveOverlay.display:
       case _LiveOverlay.status:
         return (pageWidth * 0.40).clamp(310.0, 420.0).toDouble();
-      case _LiveOverlay.engine:
-        return math.min(420.0, pageWidth - 20.0);
+      case _LiveOverlay.control:
+        return (pageWidth * 0.40).clamp(320.0, 380.0).toDouble();
       case _LiveOverlay.result:
         return _resultWidthFor(pageWidth);
     }
@@ -379,7 +419,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
         if (!didPop && _overlay != null) _closeOverlay();
       },
       child: Scaffold(
-        backgroundColor: PtColors.bg,
+        backgroundColor: _fullscreenActive ? Colors.black : PtColors.bg,
         body: AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[_task, _task.viewer]),
           builder: (context, _) => LayoutBuilder(
@@ -393,8 +433,9 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
 
   Widget _buildStack(BuildContext context, Size size) {
     if (_overlay != null) {
-      // Overlay open: the map fills the page behind the right-docked panel and
-      // stays tappable; the left panel / rail / legend are hidden.
+      // Overlay open: the canvas fills the page behind the floating panel and
+      // stays tappable; the persistent chrome (chip / 控制 / legend / left
+      // panel / rail) is hidden.
       return Stack(
         children: <Widget>[
           Positioned.fill(
@@ -405,14 +446,19 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
           ),
           Positioned.fill(
             child: SafeArea(
+              minimum: EdgeInsets.zero,
               child: Stack(children: <Widget>[_buildOverlay(context, size)]),
             ),
           ),
         ],
       );
     }
+    if (_fullscreenActive) {
+      return _buildFullscreenChrome();
+    }
     final panelWidth = _panelWidthFor(size.width);
     return SafeArea(
+      minimum: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
         child: Row(
@@ -424,6 +470,55 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Fullscreen canvas with only the minimal floating chrome: top-left status
+  /// chip, top-right 控制 button, bottom-left legend (when there is data).
+  Widget _buildFullscreenChrome() {
+    final viewer = _task.viewer;
+    final legend = viewer.legend;
+    return Stack(
+      children: <Widget>[
+        Positioned.fill(
+          child: PointCloudViewer(controller: viewer, onTap: null),
+        ),
+        Positioned.fill(
+          child: SafeArea(
+            minimum: EdgeInsets.zero,
+            child: Stack(
+              children: <Widget>[
+                Positioned(
+                  top: 8,
+                  left: 10,
+                  right: 10,
+                  child: Row(
+                    children: <Widget>[
+                      Flexible(child: _FullscreenStatusChip(task: _task)),
+                      const SizedBox(width: 8),
+                      _FullscreenControlButton(onTap: _openControl),
+                    ],
+                  ),
+                ),
+                if (legend != null)
+                  Positioned(
+                    left: 10,
+                    bottom: 10,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 360),
+                      child: LegendCard(
+                        text: legend.text,
+                        colors: legend.colors,
+                        lowLabel: legend.lowLabel,
+                        highLabel: legend.highLabel,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -441,7 +536,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
         task: task,
         onModeSelected: _selectMode,
         onStart: _start,
-        onEngineTap: _openEngineChooser,
         onImportTest: _importTest,
         onStatusTap: _toggleStatus,
         importing: _importing,
@@ -451,8 +545,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       return LiveHud(
         task: task,
         onStatusTap: _toggleStatus,
-        onEngineTap: _openEngineChooser,
         onStop: _stop,
+        onEnterFullscreen: widget.onEnterFullscreen,
       );
     }
     return LiveTerminalDock(
@@ -462,6 +556,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       onChangeMode: _changeMode,
       onImportTest: _importTest,
       onStatusTap: _toggleStatus,
+      onEnterFullscreen: widget.onEnterFullscreen,
       importing: _importing,
     );
   }
@@ -499,7 +594,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
               bottom: 8,
               child: _ViewerRail(
                 onFit: viewer.resetView,
-                onDisplay: () => _openOverlay(_LiveOverlay.display),
+                onDisplay: _openDisplay,
               ),
             ),
           if (legend != null)
@@ -527,7 +622,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // Overlays — right-docked white panels; non-modal; one at a time.
+  // Overlays — right-docked white panels + the centered result card; non-modal;
+  // one at a time.
   // ---------------------------------------------------------------------------
 
   Widget _buildOverlay(BuildContext context, Size size) {
@@ -536,17 +632,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     final width = _overlayWidthFor(size.width, overlay);
     final maxHeight = math.max(120.0, size.height - 20.0);
 
-    Widget sidePanel(Widget panel) =>
-        Positioned(right: 10, top: 10, bottom: 10, width: width, child: panel);
-
-    Widget card(Widget panel) => Positioned(
-      right: 10,
-      top: 10,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
-        child: panel,
-      ),
-    );
+    Widget sidePanel(Widget panel, double w) =>
+        Positioned(right: 10, top: 10, bottom: 10, width: w, child: panel);
 
     switch (overlay) {
       case _LiveOverlay.display:
@@ -559,16 +646,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             side: true,
             child: ViewerSettingsPanel(controller: task.viewer),
           ),
-        );
-      case _LiveOverlay.engine:
-        return card(
-          OverlayPanel(
-            key: const ValueKey<String>('live-overlay-engine'),
-            title: 'SLAM 引擎',
-            onBack: _closeOverlay,
-            onClose: _closeOverlay,
-            child: EngineChooserPanel(task: task, onChosen: _closeOverlay),
-          ),
+          width,
         );
       case _LiveOverlay.status:
         return sidePanel(
@@ -580,9 +658,52 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             side: true,
             child: TaskStatusPanel(task: task),
           ),
+          width,
+        );
+      case _LiveOverlay.control:
+        final Widget content;
+        if (task.isActive) {
+          content = LiveActiveControlPanel(
+            task: task,
+            onStop: _stop,
+            onStatus: _openStatus,
+            onDisplay: _openDisplay,
+            onFit: _fitViewer,
+            onExitFullscreen: _exitFullscreen,
+          );
+        } else {
+          content = LiveTerminalControlPanel(
+            task: task,
+            onAgain: _againOrRetry,
+            onOpen: _terminalOpenCallback,
+            onChangeMode: _changeMode,
+            onImportTest: _importTest,
+            onStatus: _openStatus,
+            onDisplay: _openDisplay,
+            onFit: _fitViewer,
+            onExitFullscreen: _exitFullscreen,
+            importing: _importing,
+          );
+        }
+        // Floating control card: right-docked, content-sized white card (max
+        // height = page - 20, scrolls inside at 800×360 / 1.3×), so at
+        // 2400×1080 & 1280×720 it hugs its actions without a full-height sheet.
+        return Positioned(
+          right: 10,
+          top: 10,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
+            child: OverlayPanel(
+              key: const ValueKey<String>('live-overlay-control'),
+              title: '控制',
+              onBack: _closeOverlay,
+              onClose: _closeOverlay,
+              child: content,
+            ),
+          ),
         );
       case _LiveOverlay.result:
-        // Compact centered card (dialog-like white card over the map): title
+        // Compact centered card (dialog-like white card over the canvas): title
         // header with back/X, file + elapsed inline, one-line path, horizontal
         // metric strip and a single action row that stays above the fold on
         // 2400×1080 / 1280×720 and fits (or scrolls) on 800×360.
@@ -616,8 +737,155 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 }
 
-/// Compact white floating rail on the black canvas: 适配 (reset camera) and
-/// 显示 (display settings overlay).
+/// Top-left compact floating status chip in fullscreen: status pill + elapsed +
+/// base name (+ replay progress). Keys: live-fs-chip / live-fs-elapsed /
+/// live-fs-base-name / live-fs-replay (+ the shared live-status-pill).
+class _FullscreenStatusChip extends StatelessWidget {
+  const _FullscreenStatusChip({required this.task});
+
+  final MappingTaskController task;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = task.baseName?.trim();
+    final hasBase = base != null && base.isNotEmpty;
+    final replay = task.isReplay;
+    final rs = task.replayStatus;
+    return Container(
+      key: const ValueKey<String>('live-fs-chip'),
+      padding: const EdgeInsets.fromLTRB(6, 5, 10, 5),
+      decoration: BoxDecoration(
+        color: const Color(0xF7FFFFFF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: PtColors.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.30),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Flexible(
+            child: LiveStatusPill(
+              label: task.statusLabel,
+              tone: liveToneFor(task),
+            ),
+          ),
+          const SizedBox(width: 7),
+          const Icon(Icons.schedule_rounded, size: 13, color: PtColors.muted),
+          const SizedBox(width: 4),
+          Text(
+            formatClock(task.elapsed),
+            key: const ValueKey<String>('live-fs-elapsed'),
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: PtColors.textSoft,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          if (hasBase) ...<Widget>[
+            const SizedBox(width: 6),
+            const Text(
+              '·',
+              style: TextStyle(fontSize: 11.5, color: PtColors.faint),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                base,
+                key: const ValueKey<String>('live-fs-base-name'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  height: 1.25,
+                  color: PtColors.muted,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+          if (replay) ...<Widget>[
+            const SizedBox(width: 6),
+            Text(
+              '· 回放 ${rs.sent}/${rs.total} 包',
+              key: const ValueKey<String>('live-fs-replay'),
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: PtColors.accent,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Floating white 「控制」 pill at the top-right of the fullscreen canvas.
+class _FullscreenControlButton extends StatelessWidget {
+  const _FullscreenControlButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '打开控制面板',
+      child: ExcludeSemantics(
+        child: Material(
+          color: const Color(0xF7FFFFFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: PtColors.border),
+          ),
+          elevation: 3,
+          shadowColor: Colors.black.withValues(alpha: 0.45),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey<String>('live-control-button'),
+            onTap: onTap,
+            child: const Padding(
+              padding: EdgeInsets.fromLTRB(10, 8, 11, 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.tune_rounded, size: 16, color: PtColors.accent),
+                  SizedBox(width: 5),
+                  Text(
+                    '控制',
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                      color: PtColors.accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact white floating rail on the black canvas (windowed layout): 适配
+/// (reset camera) and 显示 (display settings overlay).
 class _ViewerRail extends StatelessWidget {
   const _ViewerRail({required this.onFit, required this.onDisplay});
 

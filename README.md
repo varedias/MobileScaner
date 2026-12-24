@@ -1,11 +1,20 @@
 # MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）
 
-> **0.16.0+25** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI**
+> **0.17.0+26** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI · 建图默认全屏 · 悬浮控制**
 > Capture 的采集 / 文件管理 / PCD 查看器 / 注册码 + PointTrail 的 C++ SLAM 算法，融合为一个**无服务器、无登录**的实时建图应用。
 
-一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版验证记录见 **[`docs/evidence/0.16/verification.txt`](docs/evidence/0.16/verification.txt)** 与 [`docs/evidence/0.16/README.md`](docs/evidence/0.16/README.md)（含 Capture 参考截图对照），0.15 记录保留在 `docs/evidence/0.15/`。
+一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.17）验证记录见 **[`docs/evidence/0.17/verification.txt`](docs/evidence/0.17/verification.txt)** 与 [`docs/evidence/0.17/README.md`](docs/evidence/0.17/README.md)；0.16（Capture 风格横屏 + 导入回放）在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
 
 > 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。
+
+### 0.17.0 更新（按用户反馈）
+
+- **建图默认全屏**：任务开始（实时/录包/导入回放）后自动进入全屏 —— 顶部标签栏、左侧面板、指标卡、停止按钮全部隐藏，黑色 `PointCloudViewer` 画布铺满 2400×1080（`AppShell._immersive`，`fullscreen` 模式）；建图完成后结果卡居中浮在整屏点云上，关掉结果卡即回到全屏结果云。
+- **操作藏在悬浮窗**：全屏时只保留三个悬浮元素 —— 左上小状态条（状态 / 用时 / `L_..._H` / 回放进度）、右上 **`控制`** 胶囊、左下紧凑图例。点「控制」才弹出右侧悬浮白卡：指标（注册点数/有效匹配/单帧耗时）、回放进度、橙色 `停止并保存 PCD`、`状态` / `显示` / `适配` / `退出全屏`；结果关闭后同一悬浮窗提供 `再次建图` / `查看地图` / `导入测试` / `切换模式` / `状态` / `显示` / `适配` / `退出全屏`。状态/显示设置仍为右侧白色浮层；点空白画布/X/返回关闭。
+- **退出/进入全屏**：悬浮控制里的 `退出全屏` 恢复顶部标签栏与侧边控制布局（HUD/终端坞带 `全屏` 按钮）；每个新任务开始都会自动回到全屏；空闲时仍显示标签栏 + 开始卡。
+- **PCD 默认放大 3×**：共享查看器新增 `kViewerDefaultUserScale = 3.0`（首次加载、清空、`适配`/`resetView` 均用 3.0×，原为 1.0×）。之前 Capture 的 fit 把 40 m 外离群点也算进包围盒，导致室内密集区只占画面 ~12–15%；现在默认视角把主扫描细节放大显示（实时与后查看一致）。远处稀疏离群点可能落到画面外，可双指缩小查看；`适配` 回到 3.0× 默认。
+- **去掉 SLAM 引擎选择**：删除引擎选择浮层（`engine_sheet.dart` / `EngineChooserPanel`），开始卡、HUD、终端坞不再显示引擎选择/引擎 chip；引擎仍在内部默认 `fastlio2`（`TaskController.selectEngine` 保留但 UI 不暴露）；状态浮窗保留只读的 `引擎` 信息行。开始卡精简为：待机/状态 · 实时建图｜保存录包 · 开始建图 · 导入测试。
+- 版本 `0.17.0+26`；测试 207 项全过；`flutter analyze` 无问题；`dart format` 70 文件 0 改动。
 
 ### 0.16.0 更新（按用户反馈）
 
@@ -111,33 +120,37 @@ adb install -r ..\build\app\outputs\flutter-apk\app-debug.apk
 
 ## 5. 本版验证摘要（2026-12-24，AVD API 36.1 x86_64 SwiftShader，横屏 2400×1080）
 
-> 完整记录：`docs/evidence/0.16/verification.txt`、`docs/evidence/0.16/README.md`；截图 01–13 与 Capture 参考截图对照均在该目录。
+> 0.17 完整记录：`docs/evidence/0.17/verification.txt`、`docs/evidence/0.17/README.md`（截图 01–11）；0.16 记录在 `docs/evidence/0.16/`（Capture 风格 + 导入回放）；0.15 记录在 `docs/evidence/0.15/`。
 
-- **静态/测试（最终 0.16.0+25）**：`flutter analyze` **No issues found**；`dart format` 70 文件 0 改动；`flutter test` **200 passed**（acq 20 / live 21 / files+license 89 / engine 8 / task 18 / viewer 44）。
-- **导入测试回放（最终 APK，2400×1080）**：
-  - 建图页 `导入测试` → 系统 DocumentsUI（模拟器上系统选择器自身为竖屏，选完回横屏）选 `mid360_archive.zz`（本应用保存的 `.zz`，51,666 条记录）→ 自动导入、0.5× 回放；`sent 51,666 / 51,666`；结束**自动停止并保存** `L_20261224_075105_H.pcd`：**284,915 点 / 748 匹配 / 46.7 ms**、用时 00:47、tracked=true、pointReceived 46,856（99.5%）+ IMU 4,560；PCD **4,558,799 B**（`POINTS 284915`，SHA-256 `779f2e…1744382`）；结果卡为居中紧凑白卡（3 指标一行，`再次建图` + `查看地图` 无需滚动，截图 03），状态浮窗显示 `模式 回放测试` / `回放文件`（04）。
-  - 另一次最终构建回放（`mid360_archive (2).zz`）：51,666/51,666，PCD 4,535,983 B / 283,489 点 / 756 匹配 / 72.8 ms，tracked=true。
-  - `mid360_sample.pcap`（Capture 风格 PCAP，源端口 56300/56400）经选择器导入并回放 52,178/52,178 → 自动保存 `L_20261224_074628_H.pcd` 4,602,975 B（47,072/47,608 点=98.9%，IMU 4,570=100%，tracked=true）。
-  - 文件页 `.zz` 卡片 3 点菜单 → `回放测试` 同样跑通（51,666/51,666 → 自动保存 PCD，266,281 点 / 719 匹配 / 127.6 ms，tracked=true）。
-- **UI（Capture 风格横屏，最终 APK 截图 01–13）**：顶部四 Tab、首页左控制卡+右黑画布、实时回放 HUD（进度条/3 指标/绿-橙按钮）、紧凑结果卡、任务状态浮窗、PCD 后查看（Header + `数据概览` + 黑画布 + 浮动适配/显示）、浅色显示设置浮层、文件页（`回放测试` 仅 `.zz/.pcap`）、地图库、设置（注册码/关于两卡、无架构说明）、激活页（浅蓝灰底+蓝钥匙+大输入框）均实测；**注销注册码 → 激活页 → 重新输入 `246-813-579-D58` → 激活并回到应用** 实测通过，库文件保留。
-- **0.15 延续验证**（同一采集/算法链路，见 `docs/evidence/0.15/`）：实时建图 0.5× 设备内回放 289,478 点 / 740 匹配 / 58.5 ms（PCD 4,631,807 B）；保存录包 1.0× `.zz` 67,540,008 B / 51,666 记录，与统计一致；分享调起 Android Sharesheet；无数据失败→重试；`.zz` 失败清理不完整文件。
-- 内存：最终运行约 106–125 MB（`Unknown`），无 OOM/ANR/崩溃；0.14 ditredi 泄漏修复有效。
-- **最终 APK**：`releases/mobilescaner-0.16.0-debug.apk` — **152,043,041 B**，SHA-256 `283A7C024E17ADDE7D4EC83134243D66D26EA2DE9D3DAB5DE0562DF860A32110`，versionCode 25 / 0.16.0，label **MobileScaner**，arm64-v8a + x86_64。`releases/SHA256SUMS.txt` 已更新。
+- **静态/测试（最终 0.17.0+26）**：`flutter analyze` **No issues found**；`dart format` 70 文件 0 改动；`flutter test` **207 passed**（acq 20 / live 27 / files+license 90 / engine 8 / task 18 / viewer 44）。
+- **全屏建图 + 悬浮控制（最终 APK，2400×1080）**：
+  - 建图页 `导入测试` → 系统选择器选 `mid360_archive.zz` → 自动全屏：顶部标签/侧栏/指标/停止全部隐藏，黑色画布铺满 2400×1080，仅左上状态条（`回放建图中 · 00:20 · L_20261224_084905_H · 回放 21202/51666 包`）+ 右上 `控制` + 左下紧凑图例；云比 0.16 放大 3×，室内细节清楚可见。
+  - 点 `控制` → 右侧悬浮控制卡：回放进度 33,978/51,666、177,159 点 / 556 匹配 / 25.1 ms、橙色 `停止并保存 PCD`、`状态/显示/适配/退出全屏`；画布仍可见/可点。结束时 51,666/51,666、自动保存 `L_20261224_084905_H.pcd`：**281,516 点 / 742 匹配 / 45.2 ms**、用时 00:48、tracked=true、invalid=0、inputDropped=1、processed=227、mapPoints 6,445、pointReceived 46,214（98.1%）+ IMU 4,560（99.8%）；PCD **4,504,415 B**（`POINTS 281516`，SHA-256 `4ecf5aeb…5dbcc7`）。
+  - 结果卡居中浮在整屏点云上（`建图完成 / 用时 00:48 / 完整点云 281516 点 / 281,516 · 742 · 45.2 ms / 再次建图 + 查看地图`）；关掉结果卡即全屏结果云（整屏仅状态条 + `控制` + 图例）；点 `控制` 得终端悬浮卡（再次建图/查看地图/导入测试/切换模式/状态/显示/适配/退出全屏）；`退出全屏` 回到顶部标签 + 侧边终端坞（含 `全屏`）；再点 `全屏` 回到全屏；`查看地图` → 地图 Tab（标签可见）。
+  - 文件页 `.zz` 卡片 3 点 → `回放测试` → 自动切到建图 Tab 并全屏回放（`L_20261224_085317_H · 00:08 · 回放 8048/51666 包`）——文件页回放入口与全屏联动实测通过。
+- **PCD 默认放大 3×**：后查看 `L_20261224_084905_H.pcd`（281,516 点；显示预算 2.5 万 → 23,460）默认视角明显大于 0.16（对比 `08b-pcd-viewer-before-0.16-1x.png`）：主扫描区从画面 ~12–15% 放大到约 3 倍，细节清楚；`数据概览`/`适配`/`显示` 不变。`适配`/`resetView` 复位到 `kViewerDefaultUserScale=3.0`；实时查看器共用同一默认。
+- **不再显示 SLAM 引擎选择**：开始卡、HUD、终端坞、全屏悬浮窗均无引擎 chip / 选择按钮 / `SLAM 引擎` 浮层（`engine_sheet.dart` 已删；`live-engine-*` 去除）；默认引擎仍为 `fastlio2`（最终遥测 `engineId=fastlio2`）；状态浮窗只读显示 `引擎 FAST-LIO2（fastlio2）`。
+- **0.16 延续验证**（`docs/evidence/0.16/`）：Capture 浅色风格 + 横屏；导入测试 `.pcap`（52,178/52,178 → 4,602,975 B，47,072/47,608 点，IMU 100%）与 `.zz`；注销 → 激活页 → `246-813-579-D58` 重新激活；文件 `回放测试` 菜单；紧凑结果卡；1.3× 布局测试。
+- **0.15 延续验证**（`docs/evidence/0.15/`）：实时建图 0.5× 设备内回放 289,478 点 / 740 匹配 / 58.5 ms（PCD 4,631,807 B）；保存录包 1.0× `.zz` 67,540,008 B / 51,666 记录，与统计一致；分享、失败重试、`.zz` 失败清理。
+- 内存约 106–125 MB；无 OOM/ANR/崩溃；0.14 ditredi 泄漏修复有效。
+- **最终 APK**：`releases/mobilescaner-0.17.0-debug.apk` — **133,622,628 B**，SHA-256 `4F195661A11EFBD7DF97E1F45B70A465AAA478C5DB9D459C7318958C5E30DAF3`，versionCode 26 / 0.17.0，label **MobileScaner**，arm64-v8a + x86_64。`releases/SHA256SUMS.txt` 已更新。
 
 ### 已知限制（如实）
 
 1. **模拟器 1.0× 实时建图不可用**：完整 10 Hz 数据在 3 GB SwiftShader 模拟器上，Java/SLAM 处理跟不上（0.15 1.0×：接收点包 52.6%，未跟踪失败；0.5×：99.7%，289,478 点跟踪）。导入回放固定 **0.5×** 就是为了在模拟器/测试机上稳定走通全链路；真机 10 Hz 尚未测，必要时把回环 UDP 换成 TCP 流控/零拷贝 ingest。
 2. 未实现前台 Service/锁屏后台保活；采集中保持屏幕常亮；切 Tab 不中断任务，系统杀进程则中断（缓存 `.ptmap` 未做自动恢复 UI）。
-3. 查看器显示设置不持久化；实时预览 1.5 s 快照，最终 PCD 完整。
-4. 未在真实雷达/真机上重测；模拟器联调用真实录包 payload 回放（`tools/replay_pcap_to_udp.c` 设备内回放或应用内导入测试回放）。
-5. **系统文件选择器（DocumentsUI）在模拟器上以竖屏打开**，选完返回应用横屏；这是系统外部界面，不受应用方向锁控制。系统选择器 + 导入 + 回放在设备上已手工跑通（`.pcap`/`.zz`）；分享已在 0.15 手工验证；重命名/删除由 widget 测试覆盖。
-6. 回放测试为 **0.5×**（约 46 s 走完 22.85 s 录包）；不支持 pcapng / 非 Mid-360 端口数据（提示无有效数据）；回放时状态面板 `模式` 显示 `回放测试`。
-7. 服务端/登录/用户系统已移除；注册码逻辑沿用 Capture（`_secretKey` 在源码中，后续可再改）。
-8. `native/` 里旧回放/SDK 代码仍在（未删），新流程只用 external ingest；旧 0.14 独立回放 UI 已移除，由本轮「导入测试」回放取代。
+3. **默认 3.0× 视角**有意聚焦密集扫描区：稀疏远处离群点可能落在画面外，可双指缩小或继续缩放查看；`适配` 回到 3.0× 默认而不是全景 fit。如想更近，改 `kViewerDefaultUserScale` 即可。
+4. 查看器显示设置不持久化；实时预览 1.5 s 快照，最终 PCD 完整。
+5. 未在真实雷达/真机上重测；模拟器联调用真实录包 payload 回放（`tools/replay_pcap_to_udp.c` 设备内回放或应用内导入测试回放）。
+6. **系统文件选择器（DocumentsUI）在模拟器上以竖屏打开**，选完返回应用横屏；这是系统外部界面，不受应用方向锁控制。系统选择器 + 导入 + 回放在设备上已手工跑通（`.pcap`/`.zz`）；分享已在 0.15 手工验证；重命名/删除由 widget 测试覆盖。
+7. 回放测试为 **0.5×**（约 46 s 走完 22.85 s 录包）；不支持 pcapng / 非 Mid-360 端口数据；回放时状态面板 `模式` 显示 `回放测试`。
+8. 引擎选择仅从 UI 移除；`TaskController.selectEngine` / 桥接口仍保留（未暴露），引擎固定在默认 `fastlio2`。
+9. `退出全屏` 状态保存在 AppShell，下一任务开始会自动回到全屏；空闲时始终显示标签栏。
+10. 服务端/登录/用户系统已移除；注册码逻辑沿用 Capture（`_secretKey` 在源码中，后续可再改）；`native/` 里旧回放/SDK 代码仍在（未删），新流程只用 external ingest。
 
 ## 6. Git / 上传状态（重要）
 
 - 本地分支：`feature/live-capture-fusion`；**未推送**。`origin/main` 仍为 0.14.0 初始导入 `0304622`（见 [`docs/REPOSITORY.md`](docs/REPOSITORY.md)）。
 - 按用户要求：**任何推送都必须经用户明确同意**；本轮没有 `git push`、没有 Release、没有 CI/hook 自动上传。本地提交仅用于保存工作进度。
-- 本分支未提交 `build/`、`releases/` 大 APK（`releases/mobilescaner-0.16.0-debug.apk` 在本地磁盘，被 `.gitignore` 忽略）、`docs/evidence/0.1*/*.zz`、`tools/replay_udp.exe`（x86_64 测试二进制）及 `G:\NewCapture` 下其它目录。
-- 本轮（0.16）同样仅本地提交，**没有 push**；提交信息见 `git log`（本地分支 `feature/live-capture-fusion`）。
+- 本分支未提交 `build/`、`releases/` 大 APK（`releases/mobilescaner-0.17.0-debug.apk` 在本地磁盘，被 `.gitignore` 忽略）、`docs/evidence/0.1*/*.zz`、`tools/replay_udp.exe`（x86_64 测试二进制）及 `G:\NewCapture` 下其它目录。
+- 0.16、0.17 均仅本地提交，**没有 push**；提交信息见 `git log`（本地分支 `feature/live-capture-fusion`）。

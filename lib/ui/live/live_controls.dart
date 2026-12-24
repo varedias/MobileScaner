@@ -48,6 +48,7 @@ class LiveTerminalDock extends StatelessWidget {
     required this.onChangeMode,
     required this.onImportTest,
     required this.onStatusTap,
+    this.onEnterFullscreen,
     this.importing = false,
   });
 
@@ -66,6 +67,10 @@ class LiveTerminalDock extends StatelessWidget {
   /// 导入测试 → pick .zz/.pcap and start a replay.
   final VoidCallback onImportTest;
   final VoidCallback onStatusTap;
+
+  /// 全屏 — shown when the host supports fullscreen (AppShell) and the user
+  /// pressed 退出全屏 while the task was running / showing a result.
+  final VoidCallback? onEnterFullscreen;
   final bool importing;
 
   @override
@@ -121,7 +126,17 @@ class LiveTerminalDock extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      if (onEnterFullscreen != null) ...<Widget>[
+                        const SizedBox(width: 5),
+                        LivePillButton(
+                          key: const ValueKey<String>('live-enter-fullscreen'),
+                          label: '全屏',
+                          icon: Icons.fullscreen_rounded,
+                          semanticLabel: '进入全屏',
+                          onTap: onEnterFullscreen,
+                        ),
+                      ],
+                      const SizedBox(width: 4),
                       LivePillButton(
                         key: const ValueKey<String>('live-status-button'),
                         label: '状态',

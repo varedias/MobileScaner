@@ -45,7 +45,7 @@ void main() {
         'cacheDir': '/cache',
         'filesDir': '/files',
         'externalFilesDir': '/ext',
-        'version': '0.16.0',
+        'version': '0.17.0',
         'build': 25,
         'defaultPointPort': 56311,
         'defaultImuPort': 56411,
@@ -57,7 +57,7 @@ void main() {
     expect(data.engineId, 'fasterlio');
     expect(data.cacheDir, '/cache');
     expect(data.externalFilesDir, '/ext');
-    expect(data.version, '0.16.0');
+    expect(data.version, '0.17.0');
     expect(data.build, 25);
     expect(data.defaultPointPort, 56311);
     expect(data.defaultImuPort, 56411);

@@ -167,7 +167,7 @@ void main() {
           reason: 'rotation should change while dragging',
         );
         expect(c.translation, Offset.zero);
-        expect(c.userScale, 1.0);
+        expect(c.userScale, kViewerDefaultUserScale);
         // Camera updates repaint the existing painter directly (no rebuild and
         // definitely no new painter).
         expect(painter.paintCount, greaterThan(paintsBefore));
@@ -213,7 +213,7 @@ void main() {
         );
         await tester.pump();
         expect(c.translation, const Offset(20, 20));
-        expect(c.userScale, 1.5);
+        expect(c.userScale, kViewerDefaultUserScale * 1.5);
         expect(c.isInteracting, isTrue);
         expect(c.rotationX, kViewerInitialRotationX);
         expect(c.rotationY, kViewerInitialRotationY);
@@ -221,7 +221,11 @@ void main() {
         c.onScaleEnd(ScaleEndDetails());
         await tester.pump(const Duration(milliseconds: 300));
         expect(c.isInteracting, isFalse);
-        expect(c.userScale, 1.5, reason: 'zoom is kept after the gesture');
+        expect(
+          c.userScale,
+          kViewerDefaultUserScale * 1.5,
+          reason: 'zoom is kept after the gesture',
+        );
       } finally {
         await _unmount(tester, c);
       }

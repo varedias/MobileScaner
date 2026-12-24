@@ -6,15 +6,15 @@ import '../../theme.dart';
 import 'live_widgets.dart';
 
 /// Idle left control card (Capture-style white card): status + 状态, mode
-/// segmented control (实时建图 / 保存录包), engine chip (live only), green
-/// 开始建图/开始录包, outlined 导入测试. No explanatory prose.
+/// segmented control (实时建图 / 保存录包), green 开始建图/开始录包, outlined
+/// 导入测试. No engine selector (the SLAM engine is internal — always the
+/// default), no explanatory prose.
 class LiveStartCard extends StatelessWidget {
   const LiveStartCard({
     super.key,
     required this.task,
     required this.onModeSelected,
     required this.onStart,
-    required this.onEngineTap,
     required this.onImportTest,
     required this.onStatusTap,
     this.importing = false,
@@ -23,7 +23,6 @@ class LiveStartCard extends StatelessWidget {
   final MappingTaskController task;
   final ValueChanged<CaptureOutputMode> onModeSelected;
   final VoidCallback onStart;
-  final VoidCallback onEngineTap;
   final VoidCallback onImportTest;
   final VoidCallback onStatusTap;
   final bool importing;
@@ -66,34 +65,7 @@ class LiveStartCard extends StatelessWidget {
             enabled: !task.isActive && !importing,
             onSelected: onModeSelected,
           ),
-          const SizedBox(height: 10),
-          if (live)
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    heightFactor: 1.0,
-                    child: EngineChipButton(
-                      name: task.engineName,
-                      matchLabel: task.matchLabel,
-                      enabled: !task.isActive && !importing,
-                      onTap: onEngineTap,
-                    ),
-                  ),
-                ),
-              ],
-            )
-          else
-            const Row(
-              children: <Widget>[
-                LiveModeBadge(
-                  label: '保存录包',
-                  icon: Icons.fiber_manual_record_rounded,
-                ),
-              ],
-            ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           LiveActionButton(
             key: const ValueKey<String>('live-start'),
             label: live ? '开始建图' : '开始录包',

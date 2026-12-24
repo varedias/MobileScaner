@@ -26,6 +26,15 @@ const double kViewerInitialRotationX = -8;
 const double kViewerInitialRotationY = 180;
 const double kViewerInitialRotationZ = 0;
 
+/// Default zoom used by the initial view and by 适配/重置.
+///
+/// Capture's original fit mapped the full (outlier-dominated) bounding box to
+/// the viewport, leaving the dense scan region tiny in the middle (e.g. a
+/// 40 m far point zoomed a ~10 m room down to ~12% of the width). 3× brings
+/// the main scan detail large into view while the outliers simply fall outside
+/// the canvas; the user can still pinch out / 适配-zoom to inspect them.
+const double kViewerDefaultUserScale = 3.0;
+
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
 const Duration kViewerInteractionRestoreDelay = Duration(milliseconds: 180);
@@ -44,6 +53,7 @@ class PointCloudViewerController extends ChangeNotifier {
       rotationX: kViewerInitialRotationX,
       rotationY: kViewerInitialRotationY,
       rotationZ: kViewerInitialRotationZ,
+      userScale: kViewerDefaultUserScale,
       minUserScale: 0.05,
       maxUserScale: 260,
     );
@@ -718,7 +728,7 @@ class PointCloudViewerController extends ChangeNotifier {
       rotationY: kViewerInitialRotationY,
       rotationZ: kViewerInitialRotationZ,
       translation: Offset.zero,
-      userScale: 1.0,
+      userScale: kViewerDefaultUserScale,
     );
   }
 

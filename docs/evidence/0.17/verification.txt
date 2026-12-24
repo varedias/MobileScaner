@@ -1,0 +1,69 @@
+MobileScaner 0.17.0+26 — fullscreen-by-default mapping, floating controls, larger PCD view, no engine selector
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader.
+Reference for the previous round: docs/evidence/0.16/capture-reference/*.png.
+
+== Final APK ==
+releases/mobilescaner-0.17.0-debug.apk
+size 133,622,628 B · SHA-256 4F195661A11EFBD7DF97E1F45B70A465AAA478C5DB9D459C7318958C5E30DAF3
+package com.pointtrail.flutter · versionCode 26 · versionName 0.17.0 · label MobileScaner
+native-code arm64-v8a + x86_64
+Final checks: `dart format` 70 files 0 changed · `flutter analyze` No issues found ·
+`flutter test` **207 tests passed** (acq 20 / live 27 / files+license 90 / engine 8 / task 18 / viewer 44).
+(full log build/test-full-0.17.log; build/fusion-build-0.17a.log; APK rebuilt from the final formatted tree.)
+
+== User feedback this round ==
+1. "建图的时候默认可以全屏，其他操作通过悬浮窗隐藏，尽量看清建图过程和结果"
+2. "PCD 显示应该放大一点，现在的默认距离太大，细节需要放大才能看"
+3. "不用显示 SLAM 引擎的选择选项"
+
+== Changes ==
+### 1) Fullscreen-by-default while mapping / viewing result
+- `AppShell`: `_immersive = true` by default; **top tab bar hidden iff `index==0 && _immersive && task.phase != idle`**; auto fullscreen on every task start (task listener; also replay-from-Files); idle keeps tabs + start card. Fullscreen collapses the outer SafeArea → canvas truly edge-to-edge (test asserts viewer rect 0,0,800×360 at 800×360; device 2400×1080).
+- `LiveMappingPage`: new `fullscreen` / `onEnterFullscreen` / `onExitFullscreen` props. Fullscreen non-idle = full-bleed black `PointCloudViewer` + minimal floating chrome only:
+  * top-left white floating chip `live-fs-chip`: status pill (`回放建图中` etc.), elapsed, `L_..._H`, replay `· 回放 sent/total 包`;
+  * top-right white pill **`控制`** (`live-control-button`);
+  * bottom-left compact legend when data;
+  * **no persistent metrics, no stop button, no rail, no left panel, no engine chip**.
+- **Floating control panel** (`控制`, key `live-overlay-control`, right-docked white rounded card over still-visible canvas; width clamp 320–380, content-sized, scrollable at 800×360; tap canvas / X / back closes; one overlay at a time):
+  * active/starting/stopping: replay block (`回放测试 · file`, progress bar, `sent / total 包`), 3 metrics (注册点数/有效匹配/单帧耗时; archive 点云包/IMU 包/采集大小), elapsed + task name, amber `停止并保存 PCD` / `停止并保存录包` (`live-stop`), actions `状态` · `显示` · `适配` · `退出全屏` (`live-control-status/display/fit`, `live-exit-fullscreen`).
+  * terminal (after closing result): result title/file/note, 3-metric strip, elapsed/task, `再次建图`/`重试`, `查看地图`/`查看文件`, `导入测试`, `切换模式`, plus same 4 actions.
+  * status/display open the existing right-docked panels; closing returns to bare full canvas.
+- Result card stays the compact centered white card over the full canvas (auto-opens on completed/failed); closing it returns to the fullscreen terminal view (screenshot 05). `查看地图`/`查看文件` close the card and switch tabs (tabs visible there); returning to 建图 while `_immersive` still true → fullscreen terminal.
+- Windowed mode (after `退出全屏` or idle): tabs + left card (start card / HUD / terminal dock) + viewer card; HUD & terminal dock now include `全屏` (`live-enter-fullscreen`). New task start auto-fullscreens again.
+- `FileManagerPage.onReplayFile` → set immersive + switch to 建图 + `startReplay`; verified on device (see below).
+
+### 2) Larger default PCD view (shared viewer → live AND post viewer)
+- `lib/viewer/point_cloud_viewer.dart`: new **`kViewerDefaultUserScale = 3.0`**; initial `DiTreDiController.userScale`, `_applyDefaultCamera()` (first load / clear / resetView) and therefore 适配 use 3.0× instead of 1.0×.
+- Root cause: Capture's original fit mapped the full outlier-dominated bounding box to the viewport (e.g. ~40 m far outliers), making the dense ~10–20 m scan region occupy only ~12–15% of the canvas. 3× brings the main scan detail large into view; far outliers fall outside the canvas and remain reachable by pinch-out (minUserScale 0.05) — 适配 always returns to the 3.0× default. Live first-load & post viewer both use it; camera/rotation/pivot behaviour otherwise unchanged.
+- Tests updated: viewer controller/widget tests expect `kViewerDefaultUserScale`; new pcd_viewer_page tests assert load → 3.0×, 适配/resetView → 3.0× (not 1.0). pages-dev suites 90 green.
+
+### 3) SLAM engine selector removed from UI
+- Deleted `lib/ui/live/engine_sheet.dart` (`EngineChooserPanel`); removed engine chip from start card, HUD and terminal dock; removed `_LiveOverlay.engine`; removed `EngineChipButton`/`LiveModeBadge`; no `live-engine-*` / `SLAM 引擎` chooser keys or engine names in start/HUD.
+- Engine stays internal default **fastlio2** (`TaskController.engineId`/`selectEngine` and bridge remain; no UI). Final replay telemetry `engineId=fastlio2`. Status panel keeps a read-only `引擎 FAST-LIO2（fastlio2）` info row (not a selector).
+- Idle start card is now just: 待机 / 状态 · 实时建图｜保存录包 · 开始建图 · 导入测试.
+
+== Emulator validation on the final APK (2400×1080) ==
+- Idle home (01): tabs visible; start card without engine selector; viewer card on the right.
+- Picker replay `.zz` (02–08): 导入测试 → DocumentsUI → `mid360_archive.zz` copied → 0.5× replay, task `L_20261224_084905_H`:
+  * Fullscreen live (02): tabs gone; black canvas full 2400×1080; chip `回放建图中 · 00:20 · L_20261224_084905_H · 回放 21202/51666 包`; `控制` pill; legend `0.93–42.42 m`; cloud ~3× larger, room detail clearly visible.
+  * 控制 panel (03): `回放测试 · mid360_archive (3).zz` progress 33,978/51,666; 注册点数 177,159 · 有效匹配 556 · 单帧耗时 25.1 ms; 00:31 · task; 停止并保存 PCD; 状态 / 显示 / 适配 / 退出全屏.
+  * Replay closed sent=51,666/51,666; auto stop saved `L_20261224_084905_H.pcd` **4,504,415 B** (POINTS 281,516 = 281,516×16+159, SHA-256
+    `4ecf5aeb4bb19bcd04ce7406950537657aaf035da1b985d150e97ac1a05dbcc7`); telemetry pointReceived **46,214** (98.1% of 47,096), imuReceived **4,560** (99.8%), invalid=0, inputDropped=1, processed=227, tracked=true, stalled=false, totalPoints=281,516, mapPoints=6,445, matches=742, 45.2 ms, scanSeconds=22.7, engineId=fastlio2.
+  * Result over fullscreen (04): centered compact card `建图完成 / L_20261224_084905_H.pcd / 用时 00:48 / 完整点云 281516 点 / 281,516 · 742 · 45.2 ms / 再次建图 + 查看地图`; tabs hidden; canvas visible around it.
+  * Dismiss → fullscreen terminal (05): whole cloud fills the screen; chip `建图完成 · 00:48 · L_..._H · 回放 51666/51666 包`; `控制`; legend `0.82–40.75 m`.
+  * Terminal 控制 (06): 建图完成, filename, 完整点云 281516 点, metrics, elapsed, 再次建图 / 查看地图 / 导入测试 / 切换模式 / 状态 / 显示 / 适配 / 退出全屏 — all visible without scroll at 2400×1080.
+  * 退出全屏 (07): tabs return + windowed layout (left terminal dock with 全屏 at [491,249][644,318], 查看地图, etc.); 全屏 re-entered fullscreen; 控制 → 查看地图 switched to 地图 tab with tabs visible.
+- Post PCD viewer (08): opened `L_20261224_084905_H.pcd`; cloud ~3× larger than 0.16 (compare 08b from evidence/0.16): dense scan region now clearly shows room detail; 数据概览 `原始: 281,516 · 显示: 23,460`; 适配 / 显示 remain bottom-right; no layout changes needed.
+- Replay-from-Files wiring (11): 文件 → `mid360_archive (3).zz` 3-dot → 回放测试 → auto switched to 建图, tabs hidden, fullscreen replay running (`L_20261224_085317_H · 00:08 · 回放 8048/51666 包`, cloud growing) — verified (this replay was left to run/finish after the check).
+- Floating controls close/tap: canvas tap/X/back close; status/display open; 适配 resets to 3.0×; 退出全屏 toggles tabs/windowed; 全屏 re-enters.
+- No OOM/ANR/crash; no prose; no engine selection anywhere in idle/HUD/terminal/control; status panel still read-only engine row.
+- Test-only verification (widget tests, 207 pass): fullscreen active at 800×360/1280×720/914×411 direct-tap fit, archive/replay in fullscreen, 1.3× no overflow at 800×360 & 1280×720, AppShell hide/show tabs transitions, viewer default 3.0× and 适配 reset.
+
+== Remaining limits ==
+- Import replay still fixed at 0.5× on the emulator; real-device 10 Hz live mapping still untested (same as 0.15/0.16).
+- Default 3.0× zoom intentionally focuses the dense scan region: sparse far outliers may lie outside the canvas until the user pinches out or zooms out; 适配 returns to the 3.0× default (not a full-bounds fit anymore). If a much more zoomed-in default is wanted, adjust `kViewerDefaultUserScale`.
+- System DocumentsUI picker opens portrait on this emulator (external app); returns to landscape.
+- 退出全屏 state is held in AppShell and resets to fullscreen on the next task start; idle always shows tabs.
+- Engine selection is removed from UI only; backend/controller APIs remain for future use.
+- Real phone / real radar not tested this round.

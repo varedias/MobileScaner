@@ -31,7 +31,7 @@ void main() {
       expect(c.rotationY, kViewerInitialRotationY); // 180
       expect(c.rotationZ, 0);
       expect(c.translation, Offset.zero);
-      expect(c.userScale, 1.0);
+      expect(c.userScale, kViewerDefaultUserScale);
       expect(c.settings, ViewerSettings.defaults);
       expect(c.lastError, isNull);
     });
@@ -75,7 +75,7 @@ void main() {
         expect(c.rotationY, kViewerInitialRotationY);
         expect(c.rotationZ, 0);
         expect(c.translation, Offset.zero);
-        expect(c.userScale, 1.0);
+        expect(c.userScale, kViewerDefaultUserScale);
         expect(c.pivotViewer, vm.Vector3.zero());
 
         // Figures: 3 axes (red X / green Y / blue Z) + amber pivot + point group.
@@ -155,7 +155,7 @@ void main() {
         expect(c.rotationX, kViewerInitialRotationX);
         expect(c.rotationY, kViewerInitialRotationY);
         expect(c.translation, Offset.zero);
-        expect(c.userScale, 1.0);
+        expect(c.userScale, kViewerDefaultUserScale);
 
         // After clear the next load is a first load → camera defaults again.
         c.camera.update(
@@ -169,7 +169,7 @@ void main() {
         expect(c.rotationX, kViewerInitialRotationX);
         expect(c.rotationY, kViewerInitialRotationY);
         expect(c.translation, Offset.zero);
-        expect(c.userScale, 1.0);
+        expect(c.userScale, kViewerDefaultUserScale);
       },
     );
 
@@ -510,7 +510,7 @@ void main() {
         expect(c.rotationY, kViewerInitialRotationY);
         expect(c.rotationZ, 0);
         expect(c.translation, Offset.zero);
-        expect(c.userScale, 1.0);
+        expect(c.userScale, kViewerDefaultUserScale);
         expect(c.pivotViewer, vm.Vector3.zero());
         expect(messages, isEmpty, reason: '适配 is silent on success');
         expect(c.displayPointCount, 12, reason: 'camera reset keeps the cloud');

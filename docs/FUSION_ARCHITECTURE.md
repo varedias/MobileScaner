@@ -245,3 +245,30 @@ tools/
 - 注销 → 激活页（Capture 风格）→ 输入 `246-813-579-D58` → 重新进入；库保留。
 - 系统文件选择器在模拟器上为外部竖屏界面，选完回应用横屏；这是 Android DocumentsUI 自身行为。
 - 仍待真机验证 10 Hz 实时建图与长时运行；其余限制见 README §5 与 evidence/0.16/verification.txt。
+
+---
+
+## 12. 0.17.0：默认全屏建图、悬浮控制、PCD 默认放大 3×、移除引擎选择（2026-12-24）
+
+证据：`docs/evidence/0.17/`。版本 `0.17.0+26`。
+
+### 12.1 全屏建图 + 悬浮控制
+- **AppShell**：`_immersive` 默认 `true`，监听任务 phase；`_index==0 && _immersive && phase != idle` 时隐藏顶部标签栏并取消外层 SafeArea，让黑色 `PointCloudViewer` 真正铺满 2400×1080。任何任务开始（实时/录包/导入回放/文件页回放）自动 `_immersive=true`；`退出全屏` 设为 false → 回到标签栏 + 窗口化布局；空闲时不隐藏标签栏。`查看地图/查看文件` 切换 Tab（那里显示标签栏），返回建图仍按 `_immersive` 决定全屏或窗口化。
+- **LiveMappingPage**：新增 `fullscreen` / `onEnterFullscreen` / `onExitFullscreen`。
+  - 全屏非空闲只保留悬浮 chrome：左上 `live-fs-chip`（状态 pill + 用时 + `L_..._H` + 回放 `· 回放 sent/total 包`）、右上 `控制`（`live-control-button`）、左下紧凑 `LegendCard`。不再常驻指标/停止/适配/显示/引擎/左侧面板。
+  - `_LiveOverlay.control` → 右侧悬浮白卡（`live-overlay-control`，宽 clamp 320–380，内容自适应，800×360 可滚动）：**active** = 回放块 + 3 指标 + 用时/任务名 + `停止并保存 PCD`/`停止并保存录包` + `状态/显示/适配/退出全屏`；**terminal** = 结果文件/点数/3 指标 + `再次建图|重试`、`查看地图|查看文件`、`导入测试`、`切换模式` + 同 4 个动作。`状态`/`显示` 打开既有右侧面板；点空白画布 / X / 返回关闭；结果卡自动打开时关闭控制面板。
+  - 结果卡仍是居中紧凑白卡，浮在整屏画布上；关闭后进入全屏终端视图（仅悬浮 chrome）。
+  - 窗口化（`退出全屏` 或 idle）：标签栏 + 左侧开始卡/HUD/终端坞 + 右侧查看器卡片；HUD/终端坞新增 `全屏`（`live-enter-fullscreen`）。
+  - 删除 `engine_sheet.dart`（`EngineChooserPanel`）与 `_LiveOverlay.engine`；开始卡/HUD/终端坞/悬浮控制均不再显示引擎选择或引擎 chip；`EngineChipButton`/`LiveModeBadge` 移除。`TaskController.selectEngine()` 与桥保留但 UI 不可达，默认 `fastlio2`；状态面板保留只读 `引擎` 行。
+- 相关文件：`lib/app/app_shell.dart`、`lib/ui/live/{live_mapping_page,live_hud,live_controls,live_start_card,live_widgets,live_control_panel(new)}.dart`、`test/live_mapping_page_test.dart`（27 tests，含 AppShell 全屏/标签栏切换用例）。
+
+### 12.2 PCD 默认放大 3×
+- `lib/viewer/point_cloud_viewer.dart`：导出 `kViewerDefaultUserScale = 3.0`；`DiTreDiController` 初始 `userScale`、`_applyDefaultCamera()`（首次加载 / `clear` / `resetView`/适配）使用该值。根因：旧 fit 以离群点包围盒（本例 ~40 m）铺满视口，主扫描区只占 ~12–15%。3× 后主区域细节清晰；离群点可能出画，可双指缩小（min 0.05）；适配回到 3.0×。实时查看器与后查看共用，无需分别改动。
+- 测试：`test/point_cloud_viewer_controller_test.dart`、`test/point_cloud_viewer_widget_test.dart`（lead 改）、`test/files/pcd_viewer_page_test.dart`（pages-dev 改，新增默认 3.0×/适配回 3.0× 用例）；`test/license/settings_page_test.dart` 版本常量更新为 0.17.0/26。
+- 不改变：旋转/平移/双击 pivot/选区/显示预算/图例/数据概览；相机复位语义（角度、translation、pivot）不变，仅默认 userScale 由 1.0 → 3.0。
+
+### 12.3 0.17 实测要点（最终 APK，2400×1080）
+- 全屏回放 `.zz`（51,666/51,666）：281,516 点 / 742 匹配 / 45.2 ms / 用时 00:48 / tracked=true / invalid=0 / inputDropped=1 / processed=227；PCD 4,504,415 B，SHA-256 `4ecf5aeb…5dbcc7`；pointReceived 46,214（98.1%）+ IMU 4,560（99.8%）。
+- 全屏/控制/结果/终端/退出全屏/重新全屏/查看地图/文件页回放自动全屏均实测；PCD 后查看云明显放大（对比 0.16 截图）；开始卡与全屏界面均无引擎选择。
+- 测试 207 全过；analyze/format 干净；APK `releases/mobilescaner-0.17.0-debug.apk`（133,622,628 B，SHA-256 `4F1956…DAF3`）。
+- 限制：回放仍 0.5×；真机 10Hz 未测；默认 3.0× 不显示全部离群点；退出全屏状态保存在 AppShell 并在下一次任务开始时重置为全屏。
