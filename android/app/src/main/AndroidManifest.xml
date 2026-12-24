@@ -10,17 +10,12 @@
 
     <application
         android:name="com.pointtrail.android.PointTrailApplication"
-        android:label="点迹 · PointTrail"
+        android:label="MobileScaner"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:supportsRtl="true"
-        android:hardwareAccelerated="true">
-        <service
-            android:name="com.pointtrail.android.CaptureService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <activity
+        android:hardwareAccelerated="true">`n<activity
             android:name="com.pointtrail.android.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"

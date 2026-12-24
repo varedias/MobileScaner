@@ -1,5 +1,9 @@
 # 点迹 · PointTrail 0.13.0 简化核心版 —— 页面简化、PCAP/ZZ 支持与嵌入说明
 
+> **0.15.0 状态（2026-12-24）**：Capture 采集 + PointTrail SLAM 的实时融合版已在本地分支 `feature/live-capture-fusion` 完成（实时建图→共享 PCD 查看器→`L_<时间戳>_H.pcd`，或保存 `.zz`；四 Tab + 文件管理 + 注册码）。当前架构、实测与限制以 **[`FUSION_ARCHITECTURE.md`](FUSION_ARCHITECTURE.md)** 与 `README.md` 为准；本文是 0.14 及更早的历史记录。**0.15 未推送**（推送须用户同意），`origin/main` 仍为 0.14 初始导入。
+
+
+
 > **0.14.0 更新（2026-12-23 晚）**：用户要求读取 `Capture_github` 并改用其中的 **PCD 查看器**；0.14.0 已把显示层从原生 `CloudView` 换成移植自 Capture 的纯 Flutter `ditredi` PCD 查看器，算法通过静默 PCD 快照实时喂给查看器，并新增适配查看器的显示设置（点大小/距离·高度·单色/背景/坐标轴/显示点数/选区/旋转中心/数据概览）。**当前版本以 [`CAPTURE_VIEWER_FUSION.md`](CAPTURE_VIEWER_FUSION.md) 为准**（选型对比见 [`VIEWER_COMPARISON.md`](VIEWER_COMPARISON.md)）；本文的 0.13 页面简化、PCAP/ZZ、嵌入与原生内核说明仍然有效，但「显示设置 27 键 / 原生地图 / 原生图例」等显示相关描述已被 0.14 取代（原生 `CloudView` 与桥方法仍保留在代码中，UI 不再使用）。
 
 - 日期：2026-12-23

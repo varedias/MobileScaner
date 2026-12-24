@@ -1,8 +1,8 @@
-﻿name: pointtrail_flutter
-description: "点迹 · PointTrail — Mid-360 激光雷达手持建图与回放（Flutter 客户端）"
+name: pointtrail_flutter
+description: "MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）"
 publish_to: 'none'
 
-version: 0.14.0+23
+version: 0.15.0+24
 
 environment:
   sdk: ^3.9.2
@@ -10,8 +10,14 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # 3D point cloud viewer (shared live + post-viewing; ported from Capture)
   ditredi: ^1.0.3
   vector_math: ^2.2.0
+  # Capture modules kept in the fused app
+  crypto: ^3.0.3              # offline registration-code checksum
+  shared_preferences: ^2.2.2  # registration state
+  file_picker: ^8.0.0         # import .zz / .pcd from device storage
+  share_plus: ^10.0.0         # share recordings / maps / PCD files
 
 dev_dependencies:
   flutter_test:

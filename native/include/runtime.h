@@ -12,6 +12,13 @@ public:
                const std::string& trajectory={},const std::string& pcap={},uint32_t destination=0);
     int openArchive(const std::string& map,const std::string& engineId);
     bool startDemo();
+    /**
+     * Start the SLAM pipeline for an external live source (Capture's UDP receiver).
+     * Does NOT initialise the Livox SDK sockets or the radar; raw Livox SDK2 UDP payloads
+     * are pushed in via ingest(0, bytes, size, imu) from the Java loopback receiver.
+     * map/trajectory are optional cache paths (map non-empty enables the 20 ms reorder window).
+     */
+    bool startIngest(const std::string& map,const std::string& trajectory);
     void stop();
     bool selectEngine(const std::string& id);
     void ingest(uint32_t handle,const uint8_t* data,size_t size,bool imu);
@@ -32,7 +39,7 @@ private:
     PcapRecorder recorder_;
     mutable std::mutex inputMutex_,lifecycle_;
     std::thread source_;
-    std::atomic<bool> running_{false},sdk_{false};
+    std::atomic<bool> running_{false},sdk_{false},external_{false};
     std::atomic<uint32_t> expectedHandle_{0};
     uint64_t origin_=0,lastPointNs_=0,lastImuNs_=0;
     bool hasOrigin_=false,demo_=false,deviceReady_=false,reorderEnabled_=false;

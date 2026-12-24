@@ -43,9 +43,16 @@ bool Runtime::start(const std::string& path,uint32_t handle,const std::string& m
     sdk_=true;SetLivoxLidarPointCloudCallBack(onPoint,this);SetLivoxLidarImuDataCallback(onImu,this);SetLivoxLidarInfoChangeCallback(onInfo,this);return true;
 }
 bool Runtime::startDemo(){stop();std::lock_guard<std::mutex> life(lifecycle_);resetInput(0,true);recorder_.start({},0);if(!pipeline_.start())return false;running_=true;source_=std::thread(&Runtime::demo,this);return true;}
+bool Runtime::startIngest(const std::string& map,const std::string& trajectory){
+    stop();std::lock_guard<std::mutex> life(lifecycle_);resetInput(0,false);
+    if(!pipeline_.start(map,trajectory))return false;
+    if(!recorder_.start({},0)){pipeline_.stop();return false;}
+    {std::lock_guard<std::mutex> lock(inputMutex_);reorderEnabled_=!map.empty();message_="实时采集建图中，等待采集数据";}
+    external_=true;running_=true;return true;
+}
 void Runtime::stop(){
     std::lock_guard<std::mutex> life(lifecycle_);
-    running_=false;
+    running_=false;external_=false;
     if(sdk_.exchange(false))LivoxLidarSdkUninit();
     if(source_.joinable())source_.join();
     {std::lock_guard<std::mutex> lock(inputMutex_);
@@ -139,7 +146,7 @@ std::string Runtime::status() const{
     auto stats=pipeline_.stats();auto result=stats.latest;uint64_t points,imus,invalid,crcWarnings;double pa,ia;bool demo;std::string message,command;
     {std::lock_guard<std::mutex> lock(inputMutex_);points=packets_;imus=imuPackets_;invalid=invalid_;crcWarnings=crcWarnings_;pa=lastPointArrival_;ia=lastImuArrival_;demo=demo_;message=message_;command=command_;}
     std::ostringstream out;out.imbue(std::locale::classic());if(!stats.running&&message!="尚未开始")out<<"已停止 · ";
-    bool ps=sdk_&&stats.running&&monotonicSeconds()-pa>3,is=sdk_&&stats.running&&monotonicSeconds()-ia>3;
+    bool ps=(sdk_||external_)&&stats.running&&monotonicSeconds()-pa>3,is=(sdk_||external_)&&stats.running&&monotonicSeconds()-ia>3;
     if(!stats.error.empty())out<<"引擎错误："<<stats.error;
     else if(ps||is)out<<"超过 3 秒未收到"<<(ps?"点云":"")<<(ps&&is?"和":"")<<(is?"IMU":"")<<"，地图未更新；检查连接后重新开始";
     else if(stats.processed)out<<(demo?"演示 · ":"")<<result->status;else out<<message;
@@ -154,7 +161,7 @@ std::string Runtime::telemetryJson() const{
     std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(16);
     {std::lock_guard<std::mutex> lock(inputMutex_);
         crcWarnings=crcWarnings_;
-        stalled=sdk_&&stats.running&&(monotonicSeconds()-lastPointArrival_>3||monotonicSeconds()-lastImuArrival_>3);
+        stalled=(sdk_||external_)&&stats.running&&(monotonicSeconds()-lastPointArrival_>3||monotonicSeconds()-lastImuArrival_>3);
         out<<"{\"pointReceived\":"<<receivedPoints_<<",\"imuReceived\":"<<receivedImu_
            <<",\"pointAccepted\":"<<packets_<<",\"imuAccepted\":"<<imuPackets_
            <<",\"receivedPayloadBytes\":"<<receivedBytes_<<",\"invalid\":"<<invalid_

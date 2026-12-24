@@ -1,0 +1,424 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/acquisition/capture_acquisition.dart';
+import 'package:pointtrail_flutter/core/task_naming.dart';
+import 'package:pointtrail_flutter/engine/engine_models.dart';
+import 'package:pointtrail_flutter/task/mapping_task_controller.dart';
+import 'package:pointtrail_flutter/task/task_phase.dart';
+import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+
+import '../support/fake_capture_acquisition.dart';
+import '../support/fake_mapping_bridge.dart';
+import '../support/fake_pcd_parser.dart';
+
+final DateTime _fixedStart = DateTime(2026, 12, 24, 14, 8, 31);
+
+String _norm(String value) => value.replaceAll('\\', '/');
+
+Future<void> _waitFor(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 3),
+  String? reason,
+}) async {
+  final watch = Stopwatch()..start();
+  while (!condition()) {
+    if (watch.elapsed > timeout) {
+      fail('Timed out waiting for condition: ${reason ?? 'unknown'}');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+void main() {
+  late Directory temp;
+  late Directory cacheDir;
+  late Directory externalDir;
+  late FakeMappingBridge bridge;
+  late FakeCaptureAcquisition acquisition;
+  late FakePcdParser parser;
+  late PointCloudViewerController viewer;
+  late MappingTaskController task;
+
+  void buildTask({DateTime Function()? now}) {
+    task = MappingTaskController(
+      bridge: bridge,
+      acquisition: acquisition,
+      viewer: viewer,
+      now: now ?? () => _fixedStart,
+      snapshotInterval: const Duration(milliseconds: 20),
+      pollInterval: const Duration(milliseconds: 10),
+      tickInterval: const Duration(milliseconds: 20),
+      settleDelay: const Duration(milliseconds: 1),
+      speedWindow: const Duration(milliseconds: 100),
+    );
+    addTearDown(task.dispose);
+  }
+
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('pointtrail_task_test_');
+    cacheDir = Directory('${temp.path}/cache')..createSync(recursive: true);
+    externalDir = Directory('${temp.path}/external')..createSync();
+    bridge = FakeMappingBridge(
+      bootstrapData: defaultMappingBootstrap(
+        cacheDir: cacheDir.path,
+        externalFilesDir: externalDir.path,
+      ),
+    );
+    acquisition = FakeCaptureAcquisition();
+    parser = FakePcdParser();
+    viewer = PointCloudViewerController(parser: parser);
+    addTearDown(viewer.dispose);
+    addTearDown(() async {
+      if (!temp.existsSync()) return;
+      try {
+        temp.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+  });
+
+  test(
+    'bootstrap reads engines/dirs and prepares the ZZ output directory',
+    () async {
+      buildTask();
+      expect(task.bootstrapped, isFalse);
+      await task.bootstrap();
+      expect(task.bootstrapped, isTrue);
+      expect(task.bootstrapError, isNull);
+      expect(task.engines, hasLength(4));
+      expect(task.engineId, 'fastlio2');
+      expect(task.engineName, 'FAST-LIO2');
+      expect(task.matchLabel, '有效匹配');
+      expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
+      expect(Directory(task.outputDirectory!).existsSync(), isTrue);
+      expect(task.version, '0.15.0');
+      expect(task.phase, TaskPhase.idle);
+      expect(task.viewer.hasData, isFalse);
+    },
+  );
+
+  test('bootstrap failure is stored and can be retried', () async {
+    bridge.failBootstrap = true;
+    buildTask();
+    await task.bootstrap();
+    expect(task.bootstrapped, isFalse);
+    expect(task.bootstrapError, '原生引擎初始化失败');
+    expect(task.phase, TaskPhase.idle);
+
+    bridge.failBootstrap = false;
+    await task.bootstrap();
+    expect(task.bootstrapped, isTrue);
+    expect(task.bootstrapError, isNull);
+  });
+
+  test(
+    'live mapping start wires engine + acquisition, polls, snapshots into the shared viewer',
+    () async {
+      buildTask();
+      await task.bootstrap();
+
+      await task.startTask();
+      expect(task.phase, TaskPhase.capturing);
+      expect(task.isActive, isTrue);
+      expect(task.outputPath, isNull, reason: 'not written before stop');
+      expect(task.baseName, 'L_20261224_140831_H');
+      expect(bridge.startCount, 1);
+      expect(bridge.lastEngine, 'fastlio2');
+      expect(
+        _norm(bridge.lastArchivePath!),
+        endsWith('/cache/L_20261224_140831_H.ptmap'),
+      );
+      expect(
+        _norm(bridge.lastTrajectoryPath!),
+        endsWith('/cache/L_20261224_140831_H_trajectory.csv'),
+      );
+      expect(bridge.lastPointPort, 56311);
+      expect(bridge.lastImuPort, 56411);
+      expect(acquisition.configs, hasLength(1));
+      final config = acquisition.configs.single;
+      expect(config.mode, CaptureOutputMode.liveMapping);
+      expect(
+        config.archivePath,
+        isNull,
+        reason: 'live mapping must not write .zz',
+      );
+      expect(config.forwardPointPort, 56311);
+      expect(config.forwardImuPort, 56411);
+      expect(config.pointPort, kRadarPointPort);
+      expect(config.imuPort, kRadarImuPort);
+      expect(task.debugMessages, contains('开始实时建图'));
+
+      // Throttled acquisition stats update speed/stats.
+      acquisition.emitStats(
+        const CaptureStats(
+          pointPackets: 30,
+          pointBytes: 3000,
+          imuPackets: 5,
+          imuBytes: 500,
+        ),
+      );
+      await _waitFor(
+        () => task.stats.totalPackets == 35,
+        reason: 'capture stats',
+      );
+
+      // Telemetry poll.
+      bridge.telemetry = const MappingTelemetry(
+        running: true,
+        tracked: true,
+        totalPoints: 2048,
+        mapPoints: 1800,
+        matches: 77,
+        milliseconds: 12.5,
+        processed: 9,
+      );
+      await _waitFor(
+        () => task.telemetry.totalPoints == 2048,
+        reason: 'telemetry poll',
+      );
+      expect(task.waitingForRadar, isFalse);
+
+      // Snapshot feeder: bridge.snapshotPcd(cache/live_view_snapshot.pcd) -> shared viewer.
+      await _waitFor(() => viewer.hasData, reason: 'live snapshot into viewer');
+      expect(bridge.snapshotPaths, isNotEmpty);
+      expect(
+        _norm(bridge.snapshotPaths.last),
+        endsWith('/cache/live_view_snapshot.pcd'),
+      );
+      expect(parser.paths, contains(bridge.snapshotPaths.last));
+      expect(task.lastSnapshotAt, isNotNull);
+      expect(task.lastSnapshotPoints, viewer.displayPointCount);
+      expect(task.lastSnapshotPoints, greaterThan(0));
+      expect(viewer.settings.displayBudget, 25000);
+
+      // Stop: acquisition stops first, then native stop saves the final PCD and
+      // the same viewer is refreshed from the final file.
+      bridge.stopTelemetry = const MappingTelemetry(
+        running: false,
+        tracked: true,
+        totalPoints: 4096,
+        mapPoints: 4000,
+        matches: 88,
+        milliseconds: 10.0,
+        processed: 12,
+      );
+      final revisionsBefore = task.filesRevision;
+      await task.stopTask();
+      expect(task.phase, TaskPhase.completed);
+      expect(task.error, isNull);
+      expect(acquisition.started, isFalse);
+      expect(acquisition.calls, contains('stop'));
+      expect(bridge.stopCount, 1);
+      final pcd = _norm(task.pcdPath!);
+      expect(pcd, endsWith('/external/ZZ/L_20261224_140831_H.pcd'));
+      expect(_norm(bridge.lastPcdPath!), pcd);
+      expect(_norm(task.outputPath!), pcd);
+      expect(task.outputPath, task.pcdPath);
+      expect(task.telemetry.totalPoints, 4096);
+      expect(task.filesRevision, revisionsBefore + 1);
+      expect(_norm(parser.paths.last), pcd);
+      expect(viewer.hasData, isTrue);
+      expect(task.elapsed, Duration.zero, reason: 'fixed clock start == end');
+      expect(task.debugMessages.last, '建图完成：L_20261224_140831_H.pcd');
+      expect(task.resultNote, contains('4096'));
+    },
+  );
+
+  test(
+    'archive mode writes a .zz through Capture acquisition and never starts SLAM',
+    () async {
+      buildTask();
+      await task.bootstrap();
+
+      expect(task.mode, CaptureOutputMode.liveMapping);
+      expect(task.setMode(CaptureOutputMode.saveArchive), isTrue);
+      await task.startTask();
+      expect(task.phase, TaskPhase.capturing);
+      expect(bridge.startCount, 0, reason: 'no SLAM in archive mode');
+      expect(bridge.stopCount, 0);
+      expect(acquisition.configs.single.mode, CaptureOutputMode.saveArchive);
+      final zzPath = _norm(acquisition.configs.single.archivePath!);
+      expect(zzPath, endsWith('/external/ZZ/L_20261224_140831_H.zz'));
+      expect(task.pcdPath, isNull);
+      expect(task.debugMessages, contains('开始保存录包'));
+
+      await task.stopTask();
+      expect(task.phase, TaskPhase.completed);
+      expect(task.error, isNull);
+      expect(bridge.startCount, 0);
+      expect(bridge.stopCount, 0, reason: 'nothing to stop on the SLAM side');
+      final out = _norm(task.outputPath!);
+      expect(out, endsWith('/external/ZZ/L_20261224_140831_H.zz'));
+      expect(File(out).existsSync(), isTrue);
+      expect(task.stats.pointPackets, 120);
+      expect(task.debugMessages.last, '录包已保存：L_20261224_140831_H.zz');
+      expect(viewer.hasData, isFalse);
+    },
+  );
+
+  test(
+    'live stop without any registered cloud fails with a readable message',
+    () async {
+      buildTask();
+      await task.bootstrap();
+      bridge.stopSaved = false;
+      await task.startTask();
+      await task.stopTask();
+      expect(task.phase, TaskPhase.failed);
+      expect(task.error, contains('未生成 PCD'));
+      expect(task.outputPath, isNull);
+      expect(task.resultNote, isNull);
+      expect(bridge.stopCount, 1);
+    },
+  );
+
+  test('bridge start failure cleans up and reports failed', () async {
+    buildTask();
+    await task.bootstrap();
+    bridge.failStart = '算法启动失败：SDK 初始化失败';
+
+    await task.startTask();
+    expect(task.phase, TaskPhase.failed);
+    expect(task.error, '启动失败：算法启动失败：SDK 初始化失败');
+    expect(task.isActive, isFalse);
+    expect(acquisition.started, isFalse);
+    expect(task.debugMessages.last, contains('启动失败'));
+    // A new task may be started after failure.
+    bridge.failStart = null;
+    await task.startTask();
+    expect(task.phase, TaskPhase.capturing);
+    await task.stopTask();
+  });
+
+  test(
+    'fatal capture error stops the task, saves the partial cloud and reports failure',
+    () async {
+      buildTask();
+      await task.bootstrap();
+
+      await task.startTask();
+      bridge.telemetry = const MappingTelemetry(
+        totalPoints: 512,
+        running: true,
+      );
+      acquisition.emitError('socket_read:56301 broken');
+      await _waitFor(
+        () => task.phase == TaskPhase.failed,
+        reason: 'failure finish',
+      );
+      expect(task.error, contains('采集中断'));
+      expect(task.error, contains('socket_read'));
+      expect(acquisition.started, isFalse);
+      expect(bridge.stopCount, 1);
+      expect(task.outputPath, isNotNull);
+      expect(_norm(task.outputPath!), endsWith('L_20261224_140831_H.pcd'));
+      expect(task.resultNote, contains('失败前已保存'));
+      expect(task.debugMessages.last, contains('任务失败'));
+    },
+  );
+
+  test(
+    'archive failure removes the partial .zz and reports one clean prefix',
+    () async {
+      buildTask();
+      await task.bootstrap();
+      expect(task.setMode(CaptureOutputMode.saveArchive), isTrue);
+      await task.startTask();
+      final zzPath = _norm(task.archivePath!);
+      expect(zzPath, endsWith('L_20261224_140831_H.zz'));
+
+      acquisition.emitError('file_write failed');
+      await _waitFor(
+        () => task.phase == TaskPhase.failed,
+        reason: 'archive failure',
+      );
+      expect(task.error, '采集中断：file_write failed');
+      expect(task.outputPath, isNull);
+      expect(task.resultNote, isNull);
+      expect(
+        File(zzPath).existsSync(),
+        isFalse,
+        reason: 'partial/corrupt archive must not remain in the file library',
+      );
+      expect(task.debugMessages.last, '任务失败：采集中断：file_write failed');
+    },
+  );
+
+  test('engine and mode cannot change while a task is active', () async {
+    buildTask();
+    await task.bootstrap();
+    await task.startTask();
+    expect(await task.selectEngine('fasterlio'), isFalse);
+    expect(task.engineId, 'fastlio2');
+    expect(task.setMode(CaptureOutputMode.saveArchive), isFalse);
+    expect(task.mode, CaptureOutputMode.liveMapping);
+    await task.stopTask();
+
+    expect(await task.selectEngine('fasterlio'), isTrue);
+    expect(task.engineId, 'fasterlio');
+    expect(task.engineName, 'Faster-LIO');
+    expect(task.setMode(CaptureOutputMode.saveArchive), isTrue);
+    expect(task.mode, CaptureOutputMode.saveArchive);
+  });
+
+  test('waitingForRadar reflects no packets + no engine input yet', () async {
+    buildTask();
+    await task.bootstrap();
+    await task.startTask();
+    expect(task.waitingForRadar, isTrue);
+    bridge.telemetry = const MappingTelemetry(
+      pointAccepted: 10,
+      totalPoints: 100,
+    );
+    await _waitFor(() => task.telemetry.pointAccepted == 10);
+    expect(task.waitingForRadar, isFalse);
+    await task.stopTask();
+  });
+
+  test('clearResult returns to idle without clearing the viewer', () async {
+    buildTask();
+    await task.bootstrap();
+    await task.startTask();
+    await _waitFor(() => viewer.hasData);
+    await task.stopTask();
+    expect(task.phase, TaskPhase.completed);
+    task.clearResult();
+    expect(task.phase, TaskPhase.idle);
+    expect(task.outputPath, isNull);
+    expect(task.baseName, isNull);
+    expect(
+      viewer.hasData,
+      isTrue,
+      reason: 'final cloud stays visible until next start',
+    );
+  });
+
+  test('task naming matches L_<capture start timestamp>_H', () {
+    expect(taskBaseName(_fixedStart), 'L_20261224_140831_H');
+    expect(pcdFileName(_fixedStart), 'L_20261224_140831_H.pcd');
+    expect(archiveFileName(_fixedStart), 'L_20261224_140831_H.zz');
+    expect(archiveCacheFileName(_fixedStart), 'L_20261224_140831_H.ptmap');
+    expect(
+      trajectoryCacheFileName(_fixedStart),
+      'L_20261224_140831_H_trajectory.csv',
+    );
+    // Local time is used; a UTC instant formats into the local calendar fields.
+    final utc = DateTime.utc(2026, 1, 2, 3, 4, 5);
+    final local = utc.toLocal();
+    expect(taskBaseName(utc), contains('${local.year}'));
+    expect(taskBaseName(utc), matches(RegExp(r'^L_\d{8}_\d{6}_H$')));
+  });
+
+  test(
+    'dispose is safe during capture (cancels timers and stops resources)',
+    () async {
+      buildTask();
+      await task.bootstrap();
+      await task.startTask();
+      task.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(acquisition.disposed, isTrue);
+      expect(viewer.hasData, isFalse);
+    },
+  );
+}

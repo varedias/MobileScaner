@@ -3,10 +3,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pointtrail_flutter/capture_viewer/pcd_file_parser.dart';
+import 'package:pointtrail_flutter/viewer/pcd_file_parser.dart';
 
 /// Real-file unit tests for the Capture PCD parser ported into
-/// `lib/capture_viewer/pcd_file_parser.dart` (ASCII + binary x y z [+rgb/rgba],
+/// `lib/viewer/pcd_file_parser.dart` (ASCII + binary x y z [+rgb/rgba],
 /// POINTS/WIDTH, maxPoints stride sampling, error handling).
 void main() {
   late Directory tmp;

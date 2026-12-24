@@ -12,6 +12,15 @@ std::string utf(JNIEnv* e,jstring s){if(!s)return {};const char* c=e->GetStringU
 extern "C" {
 JNIEXPORT jboolean JNICALL Java_com_pointtrail_android_NativeBridge_start(JNIEnv* e,jclass,jstring path,jstring ip){auto address=utf(e,ip);in_addr a{};if(inet_pton(AF_INET,address.c_str(),&a)!=1)return false;return runtime.start(utf(e,path),a.s_addr);}
 JNIEXPORT jboolean JNICALL Java_com_pointtrail_android_NativeBridge_demo(JNIEnv*,jclass){return runtime.startDemo();}
+JNIEXPORT jboolean JNICALL Java_com_pointtrail_android_NativeBridge_startIngest(JNIEnv* e,jclass,jstring map,jstring trajectory){
+    return runtime.startIngest(utf(e,map),utf(e,trajectory));
+}
+JNIEXPORT void JNICALL Java_com_pointtrail_android_NativeBridge_ingest(JNIEnv* e,jclass,jint handle,jbyteArray data,jint size,jboolean imu){
+    if(!data||size<=0)return;
+    jbyte* bytes=e->GetByteArrayElements(data,nullptr);if(!bytes)return;
+    runtime.ingest(uint32_t(handle),reinterpret_cast<const uint8_t*>(bytes),size_t(size),imu==JNI_TRUE);
+    e->ReleaseByteArrayElements(data,bytes,JNI_ABORT);
+}
 JNIEXPORT jboolean JNICALL Java_com_pointtrail_android_NativeBridge_startProject(JNIEnv* e,jclass,jstring path,jstring ip,jstring map,jstring trajectory,jstring raw,jstring host){
     in_addr source{},destination{};
     if(inet_pton(AF_INET,utf(e,ip).c_str(),&source)!=1||inet_pton(AF_INET,utf(e,host).c_str(),&destination)!=1)return false;

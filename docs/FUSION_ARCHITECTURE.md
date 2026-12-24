@@ -1,0 +1,204 @@
+# MobileScaner 融合架构（Capture 采集/文件/PCD/注册码 + PointTrail SLAM）
+
+- 版本：**0.15.0+24**（`feature/live-capture-fusion` 分支；本轮**不推送** GitHub，推送须用户明确同意）
+- 日期：2026-12-24
+- 起点：0.14.0 的「实时建图渲染」仍是用 PCD 快照回放历史录包；本轮把 **Capture 的 UDP 采集**、**PointTrail 的 C++ SLAM**、**两者共用的 PCD 查看器**真正串成一条实时链路，并按用户给出的 6 个模块重组整个 Flutter 应用。
+- 原 Capture 应用（`G:\NewCapture\Capture_github\WithoutRealtime\Mid360_Pcap_Capture`）保持只读；0.15 是融合后的新实现，留在 `G:\NewCapture\PointTrail-Flutter`（即 MobileScaner 仓库的工作区）。
+
+## 1. 架构总览
+
+```
+┌────────────────────── ① 数据采集 (lib/acquisition) ──────────────────────┐
+│ Mid-360 ──UDP 56301/56401──► UdpCaptureService (独立 Isolate，Capture 原实现)  │
+│   绑定 2 MB SO_RCVBUF · ingestQueue 上限 · 点云/IMU 起始对齐 · 80 ms 小顶堆重排   │
+│   · 25 ms 排空 · 8 MB 硬落盘/背压 · 每 500 ms 统计                                     │
+│        │ 保存录包 (.zz)                     │ 实时建图（默认）                       │
+│        ▼                                    ▼                                       │
+│   PcapWriter → L_..._H.zz        loopback UDP 56311/56411（原始 Livox payload）     │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                                                      │
+┌────────────────────── ② 算法引擎 (lib/engine + native + Android MappingBridge) ─────┐
+│ Java LiveIngestReceiver（两条回环 socket → NativeBridge.ingest(0, payload, n, imu)） │
+│ → native Runtime::startIngest（external ingest：不启 Livox SDK 网络栈、不抢雷达端口） │
+│ → decodePacket → 20 ms/256 包重排 → ScanAssembler → SlamPipeline → 4 个引擎之一        │
+│ → PreviewFrame（完整已注册点云）+ 轨迹 + telemetry（NativeBridge.telemetry）           │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                                                      │
+┌────────────────────── ③ 任务状态 (lib/task) ─────────────────────────────────────────┐
+│ MappingTaskController（App 级，跨 Tab 存活）                                           │
+│  phase: idle → starting → capturing → stopping → completed | failed                   │
+│  先启引擎(绑回环) → 再启采集；停止时：停采集(落盘/发完) → 250 ms 沉降 → 停引擎并存 PCD  │
+│  400 ms 遥测轮询 · 1.5 s 静默快照 → 查看器 · 1 s 计时 · 失败重试/部分保存/文件版本号    │
+│  命名：L_<采集开始 yyyyMMdd_HHmmss>_H  →  L_..._H.pcd / L_..._H.zz                   │
+│  状态浮窗（可选）：采集速率/包数/丢包 + 引擎遥测 + 查看器点数 + 输出路径                  │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                                                      │ 静默 PCD 快照 / 最终 PCD
+                                                      ▼
+┌────────────────────── ④ PCD 查看器 (lib/viewer，唯一实现) ───────────────────────────┐
+│ PointCloudViewer + PointCloudViewerController + PointCloudScenePainter（ditredi 投影） │
+│ 实时建图页与「地图库 → PCD 查看」用同一个组件/控制器/设置/图例；                       │
+│ 距离/高度/单色 · 点大小 · 背景 · 坐标轴 · 显示点数疏密 2.5/5/10/20 万 · 闭环选区 ·      │
+│ 双击旋转中心 · 单指旋转/双指缩放平移 · 适配 · 数据概览。显示抽样，导出 PCD 完整。         │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                 │                                            │
+      ┌──────────▼───────────┐                   ┌────────────▼─────────────┐
+      │ ⑤ 文件管理 (lib/files) │                   │ ⑥ 注册码 (lib/license)     │
+      │ 文件页：.zz/.pcd 导入、  │                   │ 沿用 Capture 离线算法/密钥/  │
+      │ 分享、重命名、删除、筛选  │                   │ SharedPreferences 键；启动门 + │
+      │ 地图库：PCD 列表/查看     │                   │ 设置页注销。无登录/无服务器。   │
+      └───────────────────────┘                   └────────────────────────────┘
+```
+
+## 2. 目录结构（按模块，读代码从入口往下）
+
+```
+lib/
+  main.dart                 启动：系统栏 → 注册码 → MobileScanerApp
+  app/
+    app.dart                MaterialApp、注册码门控（无登录/无服务器）、装配生产依赖
+    app_shell.dart          四 Tab（建图 / 文件 / 地图 / 设置）+ 底部导航
+  core/
+    task_naming.dart        L_<时间戳>_H 命名、.zz/.pcd/缓存文件名
+    formatters.dart         字节/速率/时长/坐标等纯格式化
+  acquisition/              ① 采集：Capture 的 UDP 接收 + 双出口
+    capture_acquisition.dart  接口/模式/统计/端口常量
+    udp_capture_service.dart  Isolate 接收器（缓冲、对齐、重排、停止刷新、两路 sink）
+    pcap_writer.dart / pcap_record_codec.dart / livox_*timestamp*.dart
+  engine/                   ② 算法适配层（对 Flutter 只有 5 个命令）
+    engine_models.dart      EngineInfo / MappingTelemetry / MappingBootstrap / …
+    mapping_bridge.dart     MethodChannel('pointtrail/mapping') 抽象与实现
+  task/                     ③ 任务状态机
+    task_phase.dart         TaskPhase
+    mapping_task_controller.dart 生命周期、模式、定时器、快照喂入、命名、错误/结果
+  viewer/                   ④ 共用的 PCD 查看器（移植自 Capture，0.14 起持续演进）
+    pcd_file_parser.dart    Capture ASCII/binary PCD 解析
+    point_cloud_viewer.dart PointCloudViewerController + PointCloudViewer + 选区画笔
+    scene_painter.dart      单实例 Canvas 画笔（修复 stock ditredi 泄漏，见 0.14 文档）
+    viewer_settings.dart    设置/调参常量/着色/图例
+  files/                    ⑤ 本地文件域
+    recorded_file.dart      RecordedFile / RecordedFileKind / 文件名辅助
+    file_manager_service.dart 列举/导入/删除/重命名/读 PCD 头
+  license/                  ⑥ 注册码（Capture 原实现）
+    license_service.dart    SHA-256 校验、激活、注销（同 Capture 密钥/键名/算法）
+    license_state.dart      LicenseState + 格式化/脱敏辅助
+  ui/
+    live/                   实时建图页：开始卡、HUD、控制条、任务状态浮窗、结果浮窗、引擎选择
+    files/                  文件管理页（全部/录包/点云、导入、分享、重命名、删除）
+    library/                地图库（PCD 列表）与 PCD 查看页（同一 viewer + 设置面板）
+    license/                注册码激活页 + 设置/关于页
+    viewer_settings_page.dart  查看器显示设置面板（实时 & 查看共用）
+    widgets/                legend_card / overlay_panel / panel_widgets / pt_buttons / brand_mark
+  theme.dart                深色 PointTrail 主题
+android/app/src/main/java/com/pointtrail/android/
+  MappingBridge.java        MethodChannel 实现 + LiveIngestReceiver（回环 UDP → JNI）
+  NativeBridge.java         JNI 声明（+ startIngest / ingest）
+  MainActivity.kt           只注册 MappingBridge，保持屏幕常亮
+  PointTrailApplication.java 精简为空 Application（不启动旧工程/上传/预览仓库）
+native/
+  runtime.{h,cpp}           + startIngest（外部数据源模式，不初始化 Livox SDK、不占雷达端口）
+  jni.cpp                   + startIngest / ingest(byte[] payload)
+  …（其余 SLAM/回放/录制代码保留）
+tools/
+  replay_pcap_to_udp.py     模拟器联调：把 .pcap/.zz 的原始 UDP payload 按原时序回放到 adb forward 的 56301/56401
+```
+
+旧的 0.13/0.14 回放/导入/工程/质量/服务端页面与桥（`lib/state`、`lib/services/point_trail_bridge.dart`、`lib/models`、`lib/ui/trail_home_page.dart` 等）已从工作区删除；0.14 的代码仍在 git 提交 `0304622` 与 `feature` 分支历史中可查。
+
+## 3. 一次任务的完整时序
+
+### 3.1 实时建图（默认）
+
+1. 用户在「建图」页点「开始建图」。`MappingTaskController.startTask()`：
+   - 记录 `startedAt`，生成 `baseName = L_<yyyyMMdd_HHmmss>_H`；清空查看器/旧遥测。
+   - `engine.startMapping(engine, archivePath=cache/<base>.ptmap, trajectoryPath=cache/<base>_trajectory.csv, pointPort=56311, imuPort=56411)`：
+     Android `MappingBridge` 先绑定 `127.0.0.1:56311/56411`，再 `NativeBridge.startIngest(...)` 启动 C++ pipeline（外源模式，不初始化 Livox SDK），返回后才启动采集。
+   - `acquisition.start(CaptureStartConfig(mode: liveMapping, 监听 56301/56401, 转发 56311/56411))`：Isolate 绑定雷达端口成功才返回（失败抛可读错误 → 任务失败并清理）。
+   - `phase = capturing`；启动轮询/快照/计时定时器。
+2. 采集 Isolate：每个雷达 UDP 原始 payload → ingestQueue（有界）→ 起始对齐 → 80 ms 重排窗口 → `RawDatagramSocket.send` 到回环对应端口。**不写 .zz**。
+3. Java `LiveIngestReceiver` 两个高优先级线程把 payload 交由 `NativeBridge.ingest(0, bytes, n, imu)`；native `Runtime::ingest` → `decodePacket`（CRC/格式/类型检查）→ 20 ms/256 包重排 → `ScanAssembler`（0.1 s 帧）→ pipeline 引擎线程 → 注册点云累积 `PreviewFrame`。
+4. 每 400 ms 轮询 `bridge.status()` → `MappingTelemetry`（registered points / matches / ms / processed / queue / drops / stalled / position …）。`CaptureStats` 约每 500 ms 更新；`captureSpeedBytesPerSec` 为 4 s 滑窗。HUD 实时刷新。
+5. 每 1.5 s（`snapshotInterval`）：若已有数据 → `bridge.snapshotPcd(cache/live_view_snapshot.pcd)`（native 对当前已注册云写 PCD，不打断任务）→ **同一个** `task.viewer.loadSnapshot(path)`（`PointCloudViewerController`，默认 2.5 万抽样）。失败静默、下一拍重试；旧画面保留。用户可在「显示」里改疏密（2.5/5/10/20 万）等。
+6. 停止：`stopTask()` → `phase = stopping`：
+   - 先 `acquisition.stop()`：等 Isolate 排空入站队列、强制 flush 重排堆（把最后数据发到回环）、关闭 socket、返回最终统计；
+   - 等待 `settleDelay` 250 ms 让回环接收线程 / native 重排窗口吃掉尾包；
+   - `bridge.stopMapping(pcdPath = <输出目录>/<base>.pcd)`：停回环接收 → `Runtime::stop()`（flush pending、处理队列、关 pipeline/轨迹）→ `NativeBridge.save(pcd)` 写 **最终完整 PCD** → 返回 `{saved, bytes, telemetry}`；
+   - 成功则 `viewer.loadSnapshot(pcdPath)`（最终地图；仍按显示预算抽样，导出 = 该完整 PCD）；记录 `outputPath`、`filesRevision++`、`endedAt`；`phase = completed`；SnackBar「建图完成：L_..._H.pcd」。
+   - 无有效点云：`saved=false` → `phase = failed`，错误「建图结束，但未生成 PCD（可能未收到有效的雷达数据）」；不产生空 PCD。
+   - 采集致命错误/停止异常：`finishActiveTask(failure: …)` 仍尝试保存已注册的部分点云；失败状态 + `resultNote`「失败前已保存：…」。
+7. 新任务：从 `completed/failed` 可直接再按开始；`startTask()` 清空查看器并重新生成时间戳名。仍可在停止后继续用「适配/显示」查看最终云；地图库也已出现该 PCD。
+
+### 3.2 保存录包（`.zz`）
+
+- `mode = saveArchive`（开始卡切换；运行中不可切换）。`startTask()` 不启动 SLAM/回环，只启动采集的 `saveArchive` 模式：`PcapWriter` 生成 raw-IP classic PCAP 记录（Livox 时间戳、原始 src/dst IP/端口）→ 有界重排堆 → 文件 sink（`<输出目录>/L_<启动时间>_H.zz`）。停止时 Isolate 强制排空并 flush/close；控制器检查文件 > 24 B 才标记完成，否则失败。SnackBar「录包已保存：…」。
+- 命名：录包 `L_<yyyyMMdd_HHmmss>_H.zz`；实时建图 `L_<yyyyMMdd_HHmmss>_H.pcd`（同一任务基准名）。时间取 **按下开始时的本地时间**（秒精度）。
+- 输出目录：`<externalFilesDir>/ZZ`（Android：`/storage/emulated/0/Android/data/com.pointtrail.flutter/files/ZZ`；外部不可用时退 filesDir/ZZ）。缓存：`cacheDir/<base>.ptmap`（native 内部增量归档）、`cacheDir/<base>_trajectory.csv`、`cacheDir/live_view_snapshot.pcd`。`.ptmap`/trajectory 是内部缓存，不属于用户库。
+
+### 3.3 采集生命周期
+
+- `MappingTaskController` 位于 App 根（`MobileScanerApp` 持有），切换 Tab/重建实时页不会 dispose 或中断任务；`IndexedStack` 保留实时页状态。定时器、订阅都在控制器内统一创建/销毁。
+- 采集资源全在 `UdpCaptureService` 的独立 Isolate 中：socket、接收缓冲、队列、文件 sink；`stop()` 等 Isolate 确认收尾才返回；`dispose()` 幂等。`MappingTaskController.dispose()` 会取消定时器、停止采集/引擎、关闭流。
+- 应用回到前台会保持/继续；`MainActivity` 加 `FLAG_KEEP_SCREEN_ON` 采集中不息屏。**未实现前台 Service/锁屏后台常驻**（若系统杀进程则任务中断；`cache/<base>.ptmap` 为后续恢复留了入口，但本轮未做自动恢复 UI）。
+
+## 4. 数据可靠性与丢包
+
+- **采集侧**（Capture 原实现保留）：每个雷达端口独立 socket、SO_RCVBUF（配置 2 MB，最低 512 KB）；接收回调只入队，25 ms 定时器批量排空；`ingestQueue` 有 4 MB 压力阈值 / 16 MB 硬上限，压力时批量放大并强制排空；80 ms 重排窗口（小顶堆，点云/IMU 跨端口乱序纠正）；`pendingBytes` 1 MB 写阈值 / 8 MB 硬上限强制落盘（归档）；起始对齐：等待点云与 IMU 两路首包，从较晚者开始，最多等 2 s；原始点云包 56301 / IMU 56401。
+- **转发侧**：采集 Isolate 在重排后把原始 payload 发到本机回环；`CaptureStats.droppedPackets` 只统计真实 sink 失败（send 抛错/短写、归档写失败），对齐前丢弃的 pre-roll 不算丢包；UDP 回环本身可能丢（系统缓冲不足）；`metrics` 面板如实显示。
+- **算法侧**：`Runtime::ingest` 校验 SDK2 包头/长度/点类型/CRC（IMU 兼容策略可观测 `crcWarnings`）；回环接收两条线程（最高优先级）；20 ms/256 包 app 层重排；`pending_`；`ScanAssembler` 0.1 s 帧；pipeline `scans_` 有界 3 帧（满则丢最旧 → `inputDropped`）、`imus_` 有界 2000（满丢最旧）；遥测暴露 `inputDropped`、`invalid`、`outOfOrder`、`reordered`、`queuedScans`、`previewDropped`、`crcWarnings`、`imuGaps`、静默毫秒。**允许少量丢包**：丢包不会让任务崩溃，只在遥测/状态浮窗中体现；严重异常（如 3 s 无数据）只显示等待/停滞提示，由用户决定停止。
+- 仿真/联调：`tools/replay_pcap_to_udp.py` 把录包原始 UDP payload 经 `adb forward` 回放到手机 56301/56401（可调速/限时），验证整条「采集→算法→查看器→PCD」链路。
+
+## 5. PCD 查看器：实时与后续查看是同一个
+
+- 唯一实现：`PointCloudViewer`（`lib/viewer/point_cloud_viewer.dart`）。实时建图页把 `task.viewer` 作为全屏背景；地图库打开 PCD 时 `PcdViewerPage` 新建一个 `PointCloudViewerController`，使用**同一个** `PointCloudViewer`、同一设置面板 `ViewerSettingsPanel`、同一图例 `viewerLegendFor`/`LegendCard`、同一 `PcdFileParser` 与 `PointCloudScenePainter`。
+- 功能（0.14 移植自 Capture 并保留）：单指旋转、双指平移/缩放、双击选旋转中心、闭环自由选区、距离着色 + 色带、高度/单色（本版扩展）、点大小、背景、坐标轴、显示点数疏密、旋转中心归零、恢复默认、数据概览（原始/显示/渲染/选区/旋转中心）、适配。
+- 实时显示 = 约 1.5 s 一次的「当前完整已注册点云」PCD 快照，按当前显示预算均匀抽样；**最终 PCD = 停止时 native 导出的完整云**，不被显示预算截断。实时页与查看页都可调疏密；设置不持久化（重启回默认 1.2 / 距离 / 纯黑 / 轴开 / 2.5 万）。
+- 0.14 的内存修复保留：`PointCloudScenePainter` 单实例（State 持有）+ 复用顶点缓冲，避免 stock `DiTreDi` 在实时宿主下泄漏（详见 `CAPTURE_VIEWER_FUSION.md` §6）。
+
+## 6. 任务状态与 UI（实时渲染优先）
+
+- 主界面（建图 Tab）始终以查看器画布为主：空闲时显示简洁开始卡（模式选择 + 开始按钮 + 引擎），采集中只叠加顶部状态/指标、底部停止条、可选图例与右侧两键（适配/显示）；任务状态信息**默认收起**，由顶部「状态」按钮打开非模态浮窗（`OverlayPanel`，可滚动、点地图关闭、系统返回关闭）。
+- 浮窗包含：阶段/状态/耗时/任务名/输出路径；采集（点云包、IMU 包、字节、速率、droppedPackets）；算法（注册点数、地图点、有效匹配、单帧耗时、processed、queued、inputDropped、invalid/outOfOrder、tracked/stalled、点云/IMU 静默 ms）；查看（显示预算/显示点数、最近快照时间与点数）。没有数据时显示「等待雷达数据…」。
+- 阶段（`TaskPhase`）：`idle / starting / capturing / stopping / completed / failed`；`statusLabel` 在实时建图/录包时分别显示「实时建图中 / 录包中」，完成显示「建图完成 / 录包已保存」。运行中禁用模式/引擎切换、禁用重复开始；停止中显示「正在收尾并保存…」。
+- 结果：完成后显示可关闭的结果卡（文件名、点数、匹配、耗时、查看地图/查看文件/再次建图）；失败显示错误及（若有）部分保存提示。SnackBar 用于开始/完成/失败/校验错误。
+- 视觉：深色 PointTrail 主题（`PtColors`、Instrument Sans）；手机竖屏为主，兼容横屏/窄屏/1.3× 字号。
+
+## 7. 文件管理 & 注册码（从 Capture 保留）
+
+- **文件管理**：`FileManagerService` 直接操作输出目录（`ZZ`）；文件页列出 `.zz/.pcap`（录包）与 `.pcd`（点云）并支持 全部/录包/点云 筛选、`file_picker` 导入（复制进库、冲突自动加序号）、`share_plus` 分享、重命名（保留扩展名、非法字符/冲突校验）、删除确认；点 PCD 直接打开查看器。地图库（地图 Tab）只列 PCD，显示点数（读 PCD 头 `POINTS`）、大小/时间，支持打开/分享/重命名/删除；任务完成写入后通过 `filesRevision` 自动刷新。
+- **注册码**：`lib/license/license_service.dart` 完整保留 Capture 的离线实现：12 位 key（9 位数据 + SHA-256(data+`YourSecretKey2026`) 前 3 位大写校验码）、`XXX-XXX-XXX-XXX` 展示、SharedPreferences 键 `license_key/activated_at/expires_at`、永久授权；激活页（粘贴/清除/输入格式化/校验/错误提示）作为启动门；设置页显示激活状态/脱敏 key/激活时间，可确认后注销（回到激活门）。**没有用户登录、token、服务器地址、上传、轮询下载**。
+- 移除的 Capture 模块：登录/注册/用户设置中的服务器地址、AuthService/AuthController、Dio/流式上传、RealtimePcapController/Service、Web 上传测试页、云端处理后端调用。`pubspec` 不再包含 `dio`、`flutter_secure_storage`、`url_launcher`、`provider`。`Mid360_BackEnd` 与旧 Capture 源码仍在 `Capture_github` 只读处，不在本 app 依赖中。
+
+## 8. 原生改动（本轮）
+
+- `native/include/runtime.h`：`startIngest(map, trajectory)`、`external_` 原子标志。
+- `native/src/runtime.cpp`：`startIngest()` 启动 `SlamPipeline` + 空录制器，**不**调用 `LivoxLidarSdkInit`；`ingest(0, payload, n, imu)` 走原有 `decodePacket`/20 ms 重排/accept 路径；`stop()` 清 `external_` 并等待 pipeline 收尾；`status()/telemetryJson()` 的 stalled 判断把外源模式算作在线。`start/startProject`（旧 SDK/Livox 实时路径）保留未删。
+- `native/src/jni.cpp`：`NativeBridge.startIngest` / `NativeBridge.ingest(handle, byte[] payload, len, imu)`。
+- `android/.../MappingBridge.java`：新通道 `pointtrail/mapping`（bootstrap/selectEngine/startMapping/stopMapping/status/snapshotPcd），单线程串行；`LiveIngestReceiver` 两回环 socket 线程；`stopMapping` 先停接收再 `NativeBridge.stop()` 再 `save(pcd)` 并返回最终 telemetry。
+- `MainActivity.kt`/`PointTrailApplication.java` 精简；旧 `PointTrailBridge`/`CloudView`/工程/质量/预览/上传 Java 类已删除。`NativeBridge` 保留旧 JNI 声明（start/startProject 等未用），本版不调用。
+- 版本：`pubspec.yaml` 0.15.0+24；Gradle versionName 0.15.0 / versionCode 24。
+
+## 9. 与 0.14 的对比
+
+| 能力 | 0.14.0 | 0.15.0（本轮） |
+|---|---|---|
+| 算法输入 | 录包回放（PcapReplay → 本机 UDP → SDK） | **Capture UDP 实时采集 → 回环 ingest → SLAM**（默认）；另保留 `.zz` 保存 |
+| 页面 | 单页回放核心 | 四 Tab：建图 / 文件 / 地图 / 设置（注册码门） |
+| 数据输出 | PCD（回放结果） | `L_<启动时间>_H.pcd`（建图）/ `L_<启动时间>_H.zz`（录包） |
+| PCD 查看器 | 实时快照 + 设置 | 同一查看器用于实时与地图库后查看 |
+| 文件/注册码 | 无 | 文件管理（导入/分享/重命名/删除/筛选）+ Capture 注册码 |
+| 服务器/登录 | 无 | 无（Capture 相关部分未迁入） |
+| 任务状态 | 回放 HUD | 六态任务状态机 + 可选浮窗 + 结果卡/重试/部分保存 |
+
+## 10. 验证结果（2026-12-24，AVD API 36.1 x86_64 SwiftShader）
+
+完整记录与截图索引：`docs/evidence/0.15/verification.txt`、`docs/evidence/0.15/README.md`。
+
+- **静态/测试**：`flutter analyze` → No issues found；`dart format` 69 files, 0 changed；`flutter test` → **191 tests, All tests passed**（acquisition 20、live 21、files+license 87、engine 6、task 13、viewer 44）。
+- **最终 APK**：`releases/mobilescaner-0.15.0-debug.apk` — 152,025,605 B，SHA-256 `4B1AE07031BA150E4C7E026182728528E5EECFC0BF296EAF0EF40F9465F39FE4`，versionCode 24 / 0.15.0，label MobileScaner，arm64-v8a + x86_64。
+- **实时建图（最终代码，0.5× 设备内回放 22.85 s 真实录包）**：采集/接收 47,480/47,608 点包（99.7%）、IMU 4,570/4,570（100%）；native `invalid=0, outOfOrder=0, inputDropped=0, processed=228, tracked=true, totalPoints=289,478, matches=740, milliseconds=58.5`；最终 PCD 4,631,807 B（`POINTS 289478`，SHA-256 `7D665EED…7D084A`）；HUD 实时显示 287,729 点 / 722 / 46.2 ms；查看器实时云、图例 0.82–42.46 m、适配/显示设置/状态浮窗/结果卡全部实测；`Unknown` 内存约 125 MB，无 OOM/ANR。另一次 0.5×（host QEMU 回放）得到 267,176 点 / 768 / 159.6 ms、PCD 4,274,975 B（截图 03–10）。
+- **保存录包（1.0× 设备内回放）**：47,096 点包（98.9%）+ 4,570 IMU；`.zz` **67,540,008 B / 51,666 条记录**，文件大小与统计逐字节吻合（24 + Σ(16+28+payload)），尾部 0 字节；SHA-256 `c85e2142…DA06A11`。修复过程：① IOSink 周期 flush 并发 add → `StreamSink is bound to a stream`（移除周期 flush / 后续改 `_ArchiveSink`）→ ② 仅最终 flush 的 IOSink 仍有 ~14 MB 尾部截断 → 改为 `RandomAccessFile` + 1 MB 缓冲 + 单泵异步写；现在 `stop()` 返回时文件完整。
+- **设备内回放工具**：`tools/replay_pcap_to_udp.c`（NDK x86_64 编译；`adb shell /data/local/tmp/replay_udp /data/local/tmp/cap_short.pcap 0.5`）。主机 `tools/replay_pcap_to_udp.py` 经 QEMU UDP 重定向，1× 大量丢包，仅早期联调用。
+- **真机/全速限制（重要）**：模拟器上 **1.0× 实时建图不可用**——Java 接收仅 25,039/47,608 点包（52.6%），FAST-LIO2 184 扫描未跟踪、0 点、失败；0.5× 时接收 99.7% 并正常跟踪。原因：SwiftShader/3 GB 模拟器上 SLAM 46–196 ms/scan + 同机 JNI/UDP 接收竞争；**不代表真机能力**。真机 10 Hz 待测；如真机也紧张，下一步把回环 UDP 换 TCP 流控 / 直连零拷贝 ingest（或原生 SDK 路径复核）。
+- **其余实测**：注册码门（真实输入 `246-813-579-D58` → 已激活持久化，设置页显示脱敏 key/永久有效）；地图库与 PCD 后查看（267,176 点、4.08 MB、BINARY，同一个 `PointCloudViewer` + 设置面板 + 密度 5 万切换）；文件管理列表/筛选；`share_plus` 调起 Android Sharesheet（`Sharing 1 file L_..._H.pcd`）；无雷达失败 → 重试；`.zz` 失败清理不完整文件（task 测试 + 修复后实测 1.0× 成功）。
+- **未手工验证**：真机/真实雷达；前台 Service/锁屏后台；file_picker 真实系统选择器导入（widget 测试注入 picker 覆盖导入逻辑）；重命名/删除在设备上的实际点击（widget 测试覆盖）；双击选旋转中心与双指手势在最终页上的手工操作（0.14/组件测试覆盖，逻辑未改）；横屏真机（1.3× widget 测试覆盖 800×360）。
+- 其余限制同 §1–§9：查看器设置不持久化、任务中断不自动恢复 `.ptmap`、无轨迹叠加、实时查看 1.5 s 快照、旧回放 UI 已移除、Capture 的 IP 自动配置未迁入（雷达需按 Capture 方式推流到手机 56301/56401）。
+- **Git**：`feature/live-capture-fusion` 本地分支，仅本地提交；**没有推送**（用户明确要求推送须经其同意）；`origin/main` 仍是 0.14.0 初始导入 `0304622`。

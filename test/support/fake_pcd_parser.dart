@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:ditredi/ditredi.dart';
-import 'package:pointtrail_flutter/capture_viewer/pcd_file_parser.dart';
+import 'package:pointtrail_flutter/viewer/pcd_file_parser.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 /// One recorded [FakePcdParser.parse] call.

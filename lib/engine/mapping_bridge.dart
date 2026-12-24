@@ -1,0 +1,138 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+
+import 'engine_models.dart';
+
+/// Error thrown when the native mapping bridge rejects a command.
+class MappingBridgeException implements Exception {
+  const MappingBridgeException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Thin abstraction over the `pointtrail/mapping` platform channel.
+///
+/// One implementation for Android ([MethodChannelMappingBridge]) and in-memory
+/// fakes for unit/widget tests. All methods are commands; task lifecycle,
+/// timers, naming and retries belong to the controller, not the bridge.
+abstract class MappingBridge {
+  /// Engines, directories, version and saved engine selection.
+  Future<MappingBootstrap> bootstrap();
+
+  /// Persist the engine used for the next mapping task (idle only).
+  Future<String> selectEngine(String id);
+
+  /// Start the native SLAM pipeline in "external ingest" mode.
+  ///
+  /// [archivePath]/[trajectoryPath] are internal cache paths (the archive keeps
+  /// the native incremental map format, not the final PCD). Raw radar packets
+  /// are expected on loopback [pointPort]/[imuPort] from the acquisition layer.
+  Future<void> startMapping({
+    required String engine,
+    required String archivePath,
+    required String trajectoryPath,
+    int pointPort = 56311,
+    int imuPort = 56411,
+  });
+
+  /// Stop the pipeline, optionally write the final map to [pcdPath], and
+  /// return the last telemetry snapshot.
+  Future<MappingStopResult> stopMapping({String? pcdPath});
+
+  /// Current active flag, selected engine and telemetry (polls while mapping).
+  Future<MappingStatus> status();
+
+  /// Silent live-viewer snapshot: writes the current registered cloud to [path].
+  Future<MappingSnapshot> snapshotPcd(String path);
+}
+
+/// Platform-channel implementation (Android: `MappingBridge.java`).
+class MethodChannelMappingBridge implements MappingBridge {
+  MethodChannelMappingBridge({MethodChannel? channel})
+    : _channel = channel ?? const MethodChannel('pointtrail/mapping');
+
+  final MethodChannel _channel;
+
+  Future<Map<String, Object?>> _call(String method, [Object? arguments]) async {
+    try {
+      final raw = await _channel.invokeMethod<String>(method, arguments);
+      if (raw == null || raw.isEmpty) {
+        throw const MappingBridgeException('原生引擎没有返回结果');
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        throw const MappingBridgeException('原生引擎返回了无法识别的数据');
+      }
+      final map = decoded.cast<String, Object?>();
+      if (map['ok'] != true) {
+        final message = (map['error'] ?? '').toString().trim();
+        throw MappingBridgeException(message.isEmpty ? '原生引擎执行失败' : message);
+      }
+      return map;
+    } on MappingBridgeException {
+      rethrow;
+    } on PlatformException catch (error) {
+      final message = error.message?.trim();
+      throw MappingBridgeException(
+        message != null && message.isNotEmpty ? message : '原生引擎通信失败',
+      );
+    } on MissingPluginException {
+      throw const MappingBridgeException('当前平台未接入实时建图原生引擎');
+    } on FormatException {
+      throw const MappingBridgeException('原生引擎返回了无法解析的数据');
+    }
+  }
+
+  @override
+  Future<MappingBootstrap> bootstrap() async {
+    final map = await _call('bootstrap');
+    return MappingBootstrap.fromJson(map);
+  }
+
+  @override
+  Future<String> selectEngine(String id) async {
+    final map = await _call('selectEngine', <String, Object?>{'id': id});
+    return (map['engineId'] ?? id).toString();
+  }
+
+  @override
+  Future<void> startMapping({
+    required String engine,
+    required String archivePath,
+    required String trajectoryPath,
+    int pointPort = 56311,
+    int imuPort = 56411,
+  }) async {
+    await _call('startMapping', <String, Object?>{
+      'engine': engine,
+      'archivePath': archivePath,
+      'trajectoryPath': trajectoryPath,
+      'pointPort': pointPort,
+      'imuPort': imuPort,
+    });
+  }
+
+  @override
+  Future<MappingStopResult> stopMapping({String? pcdPath}) async {
+    final map = await _call('stopMapping', <String, Object?>{
+      if (pcdPath != null && pcdPath.trim().isNotEmpty) 'pcdPath': pcdPath,
+    });
+    return MappingStopResult.fromJson(map);
+  }
+
+  @override
+  Future<MappingStatus> status() async {
+    final map = await _call('status');
+    return MappingStatus.fromJson(map);
+  }
+
+  @override
+  Future<MappingSnapshot> snapshotPcd(String path) async {
+    final map = await _call('snapshotPcd', <String, Object?>{'path': path});
+    return MappingSnapshot.fromJson(map);
+  }
+}

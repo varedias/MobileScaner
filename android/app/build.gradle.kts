@@ -30,8 +30,8 @@ android {
         applicationId = "com.pointtrail.flutter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.14.0"
+        versionCode = 24
+        versionName = "0.15.0"
 
         // Only the two ABIs the native SLAM stack is built and tested for.
         ndk {

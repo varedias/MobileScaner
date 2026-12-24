@@ -1,18 +1,18 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../capture_viewer/capture_pcd_viewer.dart';
-import '../capture_viewer/viewer_settings.dart';
+import '../viewer/point_cloud_viewer.dart';
+import '../viewer/viewer_settings.dart';
 import '../theme.dart';
-import '../util/formatters.dart';
+import '../core/formatters.dart';
 import 'widgets/panel_widgets.dart';
 import 'widgets/pt_buttons.dart';
 
 /// Display-settings overlay content for the embedded Capture PCD viewer.
 ///
 /// Replaces the old native `VisualSettings` page (which edited the removed
-/// GLES CloudView). Everything here drives [CapturePcdViewerController]:
+/// GLES CloudView). Everything here drives [PointCloudViewerController]:
 /// point size 1.0–5.0 (default 1.2), colouring (distance = Capture default /
 /// height / flat), background (pure black = Capture default / deep blue),
 /// axes switch, display budget (2.5万 / 5万 / 10万 / 20万; default 2.5万), polygon selection
@@ -25,7 +25,7 @@ import 'widgets/pt_buttons.dart';
 class ViewerSettingsPanel extends StatefulWidget {
   const ViewerSettingsPanel({super.key, required this.controller});
 
-  final CapturePcdViewerController controller;
+  final PointCloudViewerController controller;
 
   @override
   State<ViewerSettingsPanel> createState() => _ViewerSettingsPanelState();
@@ -36,7 +36,7 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
   /// display set is only rebuilt once per gesture).
   double? _dragWidth;
 
-  CapturePcdViewerController get _c => widget.controller;
+  PointCloudViewerController get _c => widget.controller;
 
   @override
   Widget build(BuildContext context) {

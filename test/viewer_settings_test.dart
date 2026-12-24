@@ -1,6 +1,6 @@
-﻿import 'package:flutter/painting.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pointtrail_flutter/capture_viewer/viewer_settings.dart';
+import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 
 void main() {
   group('ViewerSettings defaults & copyWith', () {

@@ -1,0 +1,116 @@
+MobileScaner 0.15.0+24 — fusion round verification record
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64, API 36.1, 1080×2400, SwiftShader (Impeller GLES)
+Input: real Mid-360 recording (TestData 14-08-29 = 22.85 s, 47,608 point packets + 4,570 IMU packets,
+       raw payload 65,973,240 B) replayed inside the emulator by tools/replay_pcap_to_udp.c
+       (built from tools/replay_pcap_to_udp.c with NDK x86_64 clang; pushes raw SDK2 payloads to
+       127.0.0.1:56301/56401 at 1.0× or 0.5×; no host QEMU hop).
+
+== Final APK ==
+releases/mobilescaner-0.15.0-debug.apk
+size 152,025,605 B · SHA-256 4B1AE07031BA150E4C7E026182728528E5EECFC0BF296EAF0EF40F9465F39FE4
+aapt2: package com.pointtrail.flutter · versionCode 24 · versionName 0.15.0 · label MobileScaner
+native-code: arm64-v8a, x86_64 · minSdk 26 · targetSdk 35
+Final source: `dart format` clean; `flutter analyze` No issues found; `flutter test` 191 passed.
+(Final APK = build after formatting; runtime validation used build f, whose only later diff was
+ dart format whitespace + test-only edits. Final APK was installed and launched to the live page.)
+
+== Static / tests (final working tree) ==
+flutter --no-version-check analyze           → No issues found! (5.4 s)
+dart format --output=none --set-exit-if-changed lib test tools → 69 files, 0 changed
+flutter --no-version-check test             → 191 tests, All tests passed! (~28 s)  [log build/test-full-0.15.log]
+  test/acquisition (20): timestamp/resolver/codec; archive exact records/timestamps/payloads;
+    big archive 9,003 records / ~7.7 MB across multiple stats ticks & 1 MB RAF pumps; live forward
+    raw payload/ports/80 ms holdback/stop flush; alignment fallback; failures; lifecycle/dispose.
+  test/live_mapping_page_test (21): idle/mode/start/stop/result/retry, snapshot→shared viewer, density,
+    status panel, engine chooser, archive mode, AppShell-nested SnackBar, 1.3× responsive.
+  test/files (42) + test/license (31) + test/files (widgets) ... total 87 pages tests: file manager,
+    PCD library, PCD viewer (same viewer + settings panel), activation page, settings page, services.
+  test/engine/mapping_bridge_test (6): channel args/replies/error decoding, telemetry parsing.
+  test/task/mapping_task_controller_test (13): bootstrap, live wiring, polling, snapshots, stop/save,
+    archive flow, failures, partial save, archive cleanup, engine/mode locks, naming, dispose.
+  viewer suites (44): PCD parser, settings/colour/legend, controller, painter single-instance/memory.
+  test support: in-memory fakes for bridge/acquisition/PCD parser (no native in unit tests).
+
+== Live mapping (default mode) — final build f, in-device replay at 0.5× ==
+Task: L_20261224_070556_H · engine fastlio2 · elapsed 01:12 · viewer live snapshots ~1.5 s
+Final native telemetry (MappingBridge.final telemetry log):
+  pointReceived=47480, imuReceived=4570, pointAccepted=47480, imuAccepted=4570,
+  invalid=0, outOfOrder=0, reordered=0, pointDuplicatePackets=0, crcWarnings=0, imuGaps=0,
+  inputDropped=0, queuedScans=0, previewDropped=0, processed=228, scanSeconds=22.800,
+  totalPoints=289478, mapPoints=6499, matches=740, milliseconds=58.52,
+  tracked=true, stalled=false, running=false, error="",
+  position=[-1.752, 2.988, -0.250], status="已停止 · FAST-LIO 跟踪中 · 动态起步，建议静止初始化…"
+Reception: 47,480 / 47,608 point packets = 99.73% ; IMU 4,570 / 4,570 = 100% (sent by in-device replay)
+Live HUD before stop (screenshot 04b): 注册点数 287,729 · 有效匹配 722 · 单帧耗时 46.2 ms ·
+  L_20261224_070556_H · 点云包 47,313 · IMU 包 4,552 · 62.5 MB · 实时建图 01:12 · 距离着色 0.82–42.46 m
+Output PCD: ZZ/L_20261224_070556_H.pcd
+  4,631,807 B = 289,478 × 16 + 159 header; FIELDS x y z intensity · DATA binary · POINTS 289478
+  SHA-256 7D665EED51BCD9DD60D3D899EAC2874D9E5308A2C9DF766798B67CA5FA7D084A
+  (saved by NativeBridge.save at stop; preview/viewer used 25k sampled display set; PCD full)
+Result panel: 建图完成 · 完整点云 267176 点 (earlier build e run) / final run 289478 in telemetry;
+  PCD loaded into the same viewer; task listed in 地图库 with POINTS 267176 (earlier) / 289478 (final).
+Memory (final live run): dumpsys Unknown ~125 MB (after replay); earlier stages ~106–113 MB stable;
+  no OOM / ANR / lowmemorykiller during the fusion runs (the 0.14 stock-ditredi leak remains fixed).
+Earlier build e run (same code path before final formatting): 267,176 pts / 768 matches / 159.6 ms,
+  PCD 4,274,975 B, SHA 4C2BA90B…B675B, 43,065 point / 4,570 IMU accepted (0.5× via host QEMU redir).
+  This run produced screenshots 03/04/05 and the 06–10 UI evidence.
+
+== Live mapping at 1.0× on the emulator (limitation evidence) ==
+In-device 1.0× replay: received 25,039 point packets (52.6%) at Java ingest, IMU 4,570 (100%);
+  FAST-LIO2 processed 184 scans, tracked=false, 0 map points; task ended "未生成 PCD" → failed.
+  With host QEMU redir 1.0×: acquisition got only 27k/47k before forwarding and failed similarly.
+  At 0.5× (≈1,040 point packets/s instead of ≈2,080) the final run received 99.7% point packets and
+  tracked cleanly (above). Conclusion: 1.0× is not sustainable on this SwiftShader/3 GB emulator
+  (engine 46–196 ms/scan + JNI/UDP receive on the same emulated CPUs; rmem_max 256 KB loopback);
+  it is NOT evidence of a real-device limit. Real phone at 10 Hz remains to be validated.
+  Real-device TCP/zero-copy ingest is the recommended next hardening step; see FUSION_ARCHITECTURE §10.
+
+== Save archive (.zz) — final build f, in-device replay at 1.0× ==
+Task: L_20261224_070414_H (no SLAM started; no MappingBridge.start/stop calls)
+Result: 点云包 47,096 · IMU 包 4,570 · 采集大小 62.2 MB (47,096/47,608 point = 98.9%; IMU 100%)
+File: ZZ/L_20261224_070414_H.zz · 67,540,008 B
+  records 51,666 = 47,096 point + 4,570 IMU; raw payload 65,266,680 B;
+  size check: 24 + 51,666 × (16 record hdr + 28 IP/UDP + payload) = 65,266,680 + 2,273,304 + 24 = 67,540,008 ✓
+  trailing bytes 0 · PCAP magic 0xa1b2c3d4 · linktype 101 (raw IP) ·
+  SHA-256 c85e21424a5bbcd957d3987fc9fe7c4bb7c00e7f1cf882f6f9617b4fbda06a11
+  (on-device sha256sum of the final .zz; the 67.5 MB archive is not kept in the repo — the
+  4.63 MB final PCD is in docs/evidence/0.15/)
+Regression history (kept for transparency):
+  - first 0.14-style IOSink + periodic flush: `StreamSink is bound to a stream` after 189 packets → fixed
+    by removing periodic flush (lead hotfix).
+  - IOSink with only final flush: task reported 47,381/4,552/62.6 MB but file was 52,431,192 B /
+    40,077 records (last ~5 s truncated) → replaced by `_ArchiveSink` (RandomAccessFile, 1 MB buffers,
+    single async pump, awaited close); verified 67,540,008 B / 51,666 records == stats ✓
+    (screenshot diagnostics-archive-truncated-before-sink-fix.png; .zz not kept in repo).
+File manager after runs: lists PCD + zz (final: 3 files: PCD 4.63 MB, PCD 4.27 MB, zz 67.54 MB in the
+  emulator library; repo evidence keeps only the final PCD 4.63 MB + earlier PCD 4.27 MB).
+
+== UI flows exercised on the emulator ==
+01 license activation: invalid/format logic covered by 31 tests; on device typed generated key
+   246-813-579-D58 → active; license persisted; settings shows 已激活 / 2468…9D58 / 永久有效.
+02 start card: 实时建图 / 保存录包 switch, engine chip FAST-LIO2·有效匹配, L_<…>_H naming note.
+03–05 live HUD + live viewer cloud/legend/axes; 14–15 optional 任务状态 panel (scroll; diagnostics:
+   processed/queue/drops/invalid/tracked/silence/viewer/snapshot/output dir); 16 failure card.
+06 地图库: card with POINTS 267176/289478, size, time; 07 post PCD viewer: 267,176 点 · 4.08 MB · BINARY,
+   same viewer + legend + 适配/显示; 08 display settings overlay includes 显示点数 2.5/5/10/20 万
+   (density) + all key controls; 05 result buttons 再次建图 / 查看地图.
+09 文件管理: filters 全部/录包/点云, import, card actions; 10 设置: license + about + storage + 注销.
+12 保存录包 recording HUD (点云包/IMU包/采集大小) + 停止并保存录包; 13 result 录包已保存.
+Share: from PCD viewer → Android Sharesheet shows "Sharing 1 file L_20261224_064008_H.pcd" ✓
+   (share_plus works; import via file_picker only covered by widget tests with injected picker).
+Regressions: previous PCD 267,176-point map opened after tab navigation; viewer settings density 5万
+   change + reload worked; task survives tab switches (controller app-level).
+
+== Files changed at a glance ==
+New modules: lib/{acquisition,engine,task,viewer,files,license,app,core}/**, lib/ui/{live,files,library,license}/**
+Removed: old 0.14 replay/import UI & bridge/controller/models/tests; legacy Android bridge/view classes.
+Android: MappingBridge(+LiveIngestReceiver), NativeBridge (+startIngest/ingest), MainActivity minimal,
+          PointTrailApplication minimal, build.gradle version 24/0.15.0.
+Native: runtime.{h,cpp} startIngest/external flag/stalled; jni.cpp startIngest/ingest.
+Pubspec: + crypto, shared_preferences, file_picker, share_plus; ditredi/vector_math kept; dio/
+          flutter_secure_storage/url_launcher/provider NOT present. version 0.15.0+24.
+Tools: tools/replay_pcap_to_udp.py (host→adb UDP path; QEMU redir loses packets), tools/replay_pcap_to_udp.c
+          (in-device, used for all final validation), build/replay_udp.exe (x86_64, not committed).
+Docs: README.md (rewritten 0.15), docs/FUSION_ARCHITECTURE.md, docs/REPOSITORY.md, docs/evidence/0.15/.
+Git: branch feature/live-capture-fusion; local commit only — **NOT pushed** (user consent required).

@@ -1,3 +1,5 @@
+> **0.15.0 状态（2026-12-24）**：Capture 采集 + PointTrail SLAM 的实时融合版已在本地分支 `feature/live-capture-fusion` 完成（实时建图→共享 PCD 查看器→`L_<时间戳>_H.pcd`，或保存 `.zz`；四 Tab + 文件管理 + 注册码）。当前架构、实测与限制以 **[`FUSION_ARCHITECTURE.md`](FUSION_ARCHITECTURE.md)** 与 `README.md` 为准；本文是 0.14 及更早的历史记录。**0.15 未推送**（推送须用户同意），`origin/main` 仍为 0.14 初始导入。
+
 # 0.14.0 · Capture PCD 查看器融合（算法 → 显示）
 
 > 本版回应用户第 3 轮要求：读取 `G:\NewCapture\Capture_github`，比较「Capture 的 PCD 查看器」与 PointTrail 当前原生 `CloudView`，**改用 Capture 的 PCD 查看器**，并先把 SLAM 算法与这块显示融合起来；**暂不**把全部功能搬进 Capture。

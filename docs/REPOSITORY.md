@@ -1,7 +1,8 @@
 # GitHub 仓库连接与上传范围（PointTrail-Flutter）
 
 - 仓库：<https://github.com/varedias/MobileScaner>（public）
-- 分支：`main`（`origin/main`，本项目的初始导入提交）
+- 已推送：`main` → `origin/main`（初始导入 `0304622`，0.14.0 核心）。**0.15.0 融合版在本地分支 `feature/live-capture-fusion`，尚未推送；推送必须等用户明确同意。**
+- 备注：0.15 的 README/架构/验证见 `FUSION_ARCHITECTURE.md`、`evidence/0.15/`
 - 本地项目目录：`G:\NewCapture\PointTrail-Flutter`（该目录本身是一个独立 Git 仓库；工作区 `G:\NewCapture` 下另有 `Capture_github/`、`TestData/`、`PointTrail-0.11.1-Full-.../` 等，**不在本仓库内**）
 - 本仓库根目录内容 = `PointTrail-Flutter` 0.14.0+23 的**核心源码**（不是再套一层 `PointTrail-Flutter/` 子目录）：克隆后可直接 `flutter pub get` / `flutter test` / 构建 Android。
 

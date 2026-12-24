@@ -8,6 +8,10 @@ final class NativeBridge {
     static native byte[] discoveryRequest(int sequence);
     static native boolean isMid360Discovery(byte[] response,int length,int sequence);
     static native boolean demo();
+    /** External live source: start SLAM without opening Livox SDK sockets (feed via ingest). */
+    static native boolean startIngest(String map,String trajectory);
+    /** Push one raw Livox SDK2 UDP payload (points or IMU) into the external live pipeline. */
+    static native void ingest(int handle,byte[] data,int size,boolean imu);
     static native void stop();
     static native String status();
     static native String telemetry();

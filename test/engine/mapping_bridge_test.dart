@@ -1,0 +1,216 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/engine/engine_models.dart';
+import 'package:pointtrail_flutter/engine/mapping_bridge.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('pointtrail/mapping');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  final calls = <MethodCall>[];
+  void reply(Object Function(MethodCall call) handler) {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return jsonEncode(handler(call));
+    });
+  }
+
+  setUp(calls.clear);
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test('bootstrap decodes engines, directories and engine selection', () async {
+    reply((call) {
+      expect(call.method, 'bootstrap');
+      return <String, dynamic>{
+        'ok': true,
+        'engines': [
+          {
+            'id': 'fastlio2',
+            'name': 'FAST-LIO2',
+            'description': '紧耦合',
+            'matchLabel': '有效匹配',
+          },
+          {
+            'id': 'fasterlio',
+            'name': 'Faster-LIO',
+            'description': '体素',
+            'matchLabel': '有效匹配',
+          },
+        ],
+        'engineId': 'fasterlio',
+        'cacheDir': '/cache',
+        'filesDir': '/files',
+        'externalFilesDir': '/ext',
+        'version': '0.15.0',
+        'build': 24,
+        'defaultPointPort': 56311,
+        'defaultImuPort': 56411,
+      };
+    });
+    final bridge = MethodChannelMappingBridge(channel: channel);
+    final data = await bridge.bootstrap();
+    expect(data.engines.map((e) => e.id), ['fastlio2', 'fasterlio']);
+    expect(data.engineId, 'fasterlio');
+    expect(data.cacheDir, '/cache');
+    expect(data.externalFilesDir, '/ext');
+    expect(data.version, '0.15.0');
+    expect(data.build, 24);
+    expect(data.defaultPointPort, 56311);
+    expect(data.defaultImuPort, 56411);
+  });
+
+  test('startMapping sends engine, cache paths and loopback ports', () async {
+    reply((call) => {'ok': true, 'started': true});
+    final bridge = MethodChannelMappingBridge(channel: channel);
+    await bridge.startMapping(
+      engine: 'fastlio2',
+      archivePath: '/cache/L_1_H.ptmap',
+      trajectoryPath: '/cache/L_1_H_trajectory.csv',
+      pointPort: 56311,
+      imuPort: 56411,
+    );
+    expect(calls.single.method, 'startMapping');
+    expect(calls.single.arguments, <String, dynamic>{
+      'engine': 'fastlio2',
+      'archivePath': '/cache/L_1_H.ptmap',
+      'trajectoryPath': '/cache/L_1_H_trajectory.csv',
+      'pointPort': 56311,
+      'imuPort': 56411,
+    });
+  });
+
+  test(
+    'selectEngine / status / snapshotPcd / stopMapping decode replies',
+    () async {
+      reply((call) {
+        switch (call.method) {
+          case 'selectEngine':
+            return {'ok': true, 'engineId': 'fasterlio'};
+          case 'status':
+            return {
+              'ok': true,
+              'active': true,
+              'engineId': 'fastlio2',
+              'telemetry': {
+                'running': true,
+                'tracked': true,
+                'totalPoints': 12345,
+                'matches': 9,
+                'milliseconds': 12.5,
+                'processed': 3,
+                'inputDropped': 1,
+                'queuedScans': 0,
+                'invalid': 2,
+                'pointAccepted': 456,
+                'imuAccepted': 20,
+                'position': [1.0, 2.0, 3.0],
+              },
+            };
+          case 'snapshotPcd':
+            return {
+              'ok': true,
+              'saved': true,
+              'path': '/cache/live_view_snapshot.pcd',
+              'bytes': 4096,
+            };
+          case 'stopMapping':
+            return {
+              'ok': true,
+              'active': false,
+              'saved': true,
+              'pcdPath': '/ext/ZZ/L_1_H.pcd',
+              'bytes': 9000,
+              'telemetry': {'running': false, 'totalPoints': 12345},
+            };
+          default:
+            return {'ok': false, 'error': 'unexpected ${call.method}'};
+        }
+      });
+      final bridge = MethodChannelMappingBridge(channel: channel);
+      expect(await bridge.selectEngine('fasterlio'), 'fasterlio');
+      final status = await bridge.status();
+      expect(status.active, isTrue);
+      expect(status.telemetry.totalPoints, 12345);
+      expect(status.telemetry.tracked, isTrue);
+      expect(status.telemetry.matches, 9);
+      expect(status.telemetry.milliseconds, 12.5);
+      expect(status.telemetry.inputDropped, 1);
+      expect(status.telemetry.invalid, 2);
+      expect(status.telemetry.pointAccepted, 456);
+      expect(status.telemetry.position, [1.0, 2.0, 3.0]);
+
+      final snapshot = await bridge.snapshotPcd(
+        '/cache/live_view_snapshot.pcd',
+      );
+      expect(snapshot.path, '/cache/live_view_snapshot.pcd');
+      expect(snapshot.bytes, 4096);
+      expect(calls.last.arguments, {'path': '/cache/live_view_snapshot.pcd'});
+
+      final stopped = await bridge.stopMapping(pcdPath: '/ext/ZZ/L_1_H.pcd');
+      expect(stopped.saved, isTrue);
+      expect(stopped.pcdPath, '/ext/ZZ/L_1_H.pcd');
+      expect(stopped.bytes, 9000);
+      expect(stopped.telemetry.totalPoints, 12345);
+      expect(stopped.telemetry.running, isFalse);
+      expect(calls.last.arguments, {'pcdPath': '/ext/ZZ/L_1_H.pcd'});
+    },
+  );
+
+  test('ok:false becomes a readable MappingBridgeException', () async {
+    reply(
+      (call) => {
+        'ok': false,
+        'error': '无法绑定算法入站端口 56311：Address already in use',
+      },
+    );
+    final bridge = MethodChannelMappingBridge(channel: channel);
+    await expectLater(
+      bridge.startMapping(
+        engine: 'fastlio2',
+        archivePath: '/a',
+        trajectoryPath: '/b',
+      ),
+      throwsA(
+        isA<MappingBridgeException>().having(
+          (e) => e.message,
+          'message',
+          contains('无法绑定算法入站端口 56311'),
+        ),
+      ),
+    );
+  });
+
+  test('PlatformException becomes a MappingBridgeException', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(code: 'mapping', message: '原生通道异常');
+    });
+    final bridge = MethodChannelMappingBridge(channel: channel);
+    await expectLater(
+      bridge.status(),
+      throwsA(
+        isA<MappingBridgeException>().having(
+          (e) => e.message,
+          'message',
+          '原生通道异常',
+        ),
+      ),
+    );
+  });
+
+  test('MappingTelemetry defaults and tolerance for missing fields', () {
+    final telemetry = MappingTelemetry.fromJson(<String, dynamic>{
+      'running': true,
+      'totalPoints': '42',
+    });
+    expect(telemetry.running, isTrue);
+    expect(telemetry.totalPoints, 42);
+    expect(telemetry.tracked, isFalse);
+    expect(telemetry.matches, 0);
+    expect(telemetry.position, isEmpty);
+    expect(MappingTelemetry.fromJson(null).totalPoints, 0);
+  });
+}

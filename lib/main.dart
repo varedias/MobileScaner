@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'app.dart';
+import 'app/app.dart';
+import 'license/license_service.dart';
 
-/// Entry point for the PointTrail Flutter client.
+/// Entry point of the fused MobileScaner app.
 ///
-/// All state lives in `PointTrailApp` → `TrailController`; this function only
-/// sets up edge-to-edge system bars and launches the app.
+/// Startup is server-free: the only pre-run check is the offline registration
+/// code ported from Capture. Engines and directories are read asynchronously by
+/// `MappingTaskController.bootstrap()` inside the app.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -15,10 +17,14 @@ Future<void> main() async {
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
       statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Color(0xFF060B12),
+      systemNavigationBarColor: Color(0xFF0A151F),
       systemNavigationBarIconBrightness: Brightness.light,
       systemNavigationBarDividerColor: Colors.transparent,
     ),
   );
-  runApp(const PointTrailApp());
+  final licenseService = LicenseService();
+  final license = await licenseService.getLicenseState();
+  runApp(
+    MobileScanerApp(licenseService: licenseService, initialLicense: license),
+  );
 }
