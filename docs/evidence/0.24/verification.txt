@@ -1,0 +1,115 @@
+MobileScaner 0.24.0+33 — orthographic default + optional perspective, 超密 default density, view modes 室内 1m / 标准 5m / 室外 10m, local render cull, controls-only 控制 panel, standalone 退出全屏
+Date: 2026-12-24/25 (Asia/Shanghai) · Branch: feature/live-capture-fusion · GitHub push authorised.
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader. Physical vivo V2301A was connected but asleep/locked — NOT tested.
+
+== GitHub ==
+- 0.21.0 (1d45a70), 0.22.0 (01501ad), 0.23.0 (1b74162) are on origin/main and origin/feature/live-capture-fusion.
+- 0.24.0 is committed and pushed the same way after this verification (main fast-forward; feature branch same commit).
+
+== Final APK ==
+releases/mobilescaner-0.24.0-debug.apk
+size 134,323,522 B · SHA-256 66471521F70A6E432D88277A1A0F6A86718824B5B906B96863F687CE915FB6B9
+package com.pointtrail.flutter · versionCode 33 · versionName 0.24.0 · label MobileScaner
+native-code arm64-v8a + x86_64 · no zip hole (largest offset gap checked: none >100 kB).
+Final checks: dart format --output=none --set-exit-if-changed lib test → 72 files, 0 changed · flutter analyze → No issues found ·
+flutter test → **260 tests passed** (acq 20 / live 38 / files+license 111 / engine 10 / task 23 / viewer+root 58).
+Build: build/fusion-build-0.24c.log (after removing build/app/intermediates + outputs; first packaging attempt had a stale 18 MB zip hole → clean rebuild has none);
+full test log: build/test-0.24-final.log. APK installed & exercised on the emulator; no lib source changed after the build.
+
+== User request (0.24) ==
+"首先对于透视的问题…现在的PCD是透视的，可以看到很多的面，彼此之间比较透视的…边界不明确，可能和显示的密度有关，所以可以默认密度开最高并且尽可能地确保边界比较明确；
+ 其次视角最好可以有多种模式：室内复杂狭小场景调整到1m左右范围，室外模式大约10m左右；
+ 控制界面不需要显示任何的数据，只需要提供可能会用到的控制按钮；退出全屏不要放在控制里面而是单独的一个按钮。将结果推送到 github。"
+Delivered: orthographic default + optional perspective switch; default density = highest existing preset 超密 0.08 m; view modes 室内 1m / 标准 5m (default) / 室外 10m; local-neighbourhood rendering (far overlapping surfaces hidden) + orthographic + ultra density for clearer boundaries; 控制 panel now only controls (zero data); standalone 退出全屏 pill; pushed to GitHub.
+
+== A. Projection (orthographic default + optional 透视) ==
+lib/viewer/point_cloud_viewer.dart / scene_painter.dart / viewer_settings_page.dart:
+- Controller: `bool _perspective = false` (default orthographic); getter `perspective`; `setPerspective(bool)` notifies scene repaint only.
+- `_buildProjectionMatrix` uses `_perspective` (previously the DiTreDiConfig default perspective=true); `viewerConfig` created with `perspective:false`.
+- `PointCloudScenePainter` gained optional `perspectiveBuilder` (state passes `() => controller.perspective`); paint reads it each frame and sets matrix entry (3,2,-0.001) only for perspective. The single cached painter is NOT recreated on toggle.
+- `_viewerConfig` no longer decides projection; picking / double-tap / polygon selection use `_buildProjectionMatrix` → same projection as painting.
+- `restoreDefaults()` → orthographic + 超密 + distance + black + axes/trajectory on + selection off; camera/pivot/follow range kept.
+- UI (pages-dev): `透视投影` row at end of 点云显示 (both live full `ViewerSettingsPanel` and post display-only): key `viewer-toggle-perspective` (whole row InkWell), `viewer-perspective-value` `正交`/`透视`, `viewer-perspective-caption` `关：正交（边界更清晰）` / `开：透视（近大远小）`, decorative switch IgnorePointer; Semantics toggled. Default OFF = 正交. 地图工具 unchanged.
+- Tests: controller projection test — orthographic screen mapping is affine (midpoint = average; no perspective divide), switching to perspective breaks affinity & near/far differ >0.5 px, back to orthographic works, pick after projecting an actual point picks it, restoreDefaults resets to orthographic. UI tests: default off/正交, tap row toggles once, decorative switch toggles once, persistence across density/colour/background, restore resets, both layouts & 1.3× compact; pages test same at page level. No side-by-side perspective screenshot (visual difference verified numerically/tests); default UI is orthographic.
+
+== B. Default density = highest (超密 0.08 m) + lighter colour lists ==
+lib/viewer/viewer_settings.dart: `kViewerDefaultDensity = ViewerDensity.ultra` (was standard); `ViewerSettings.defaults`/`ViewerSettings()` default ultra; `restoreDefaults()` → ultra. Existing 4 tiers unchanged: 稀疏 0.40 / 标准 0.25 / 密集 0.15 / 超密 0.08. Applies to live and post viewer (both use ViewerSettings.defaults).
+- Performance: `_rebuildColorLists()` now builds ONLY the active colour-mode list (distance/height/flat) and clears the other two; `setColorMode()` rebuilds the newly selected mode. Previously all three lists (3× Point3D) were rebuilt on every 10 Hz preview append; at ultra (3× the old standard count) that was ~3× more object churn than needed. All colour-mode behaviour/tests still pass.
+- Tests updated: viewer_settings 12 (default ultra, labels, restore), controller density tests (default ultra = 3267 for 30k largeCloud; then standard 369 / sparse 156 / dense 952 / back ultra 3267; live preview grid ultra 10003 → standard 2307 → sparse 903 → ultra 10003; new point at 0.10 distinct at 0.08 → 26004; coarsening merges), task default density ultra, live tests (default ultra, status `超密 0.08m`, density cycles), pages tests (default ultra, density cycle, restore).
+
+== C. View modes 室内 1m / 标准 5m / 室外 10m ==
+lib/viewer/point_cloud_viewer.dart: `enum ViewerFollowRange { indoor('室内', 1.0), standard('标准', 5.0), outdoor('室外', 10.0) }` with label, meters, `chipLabel` (`室内 1m` / `标准 5m` / `室外 10m`), `sceneHalfExtent = meters * kViewerDefaultUserScale` (3 / 15 / 30 m). `kViewerFollowMinRenderRadiusMeters = 3.5`.
+- Controller: `_followRange` default standard; getters `followRange`, `followRangeMeters`; `setFollowRange(range)`: if following → default camera + latest pose pivot + rebuild bounds + repaint; otherwise stored for next ON. `setFollowEnabled(true)` uses the stored range. Derived: ring radius = followRangeMeters (correctly centred on the pivot — fixed a 0.23 ring-offset bug where ring coords lacked center), axis length = 0.8 × range while following, scene bounds half-extent = range.sceneHalfExtent, visible radius/scale follows range.
+- MappingTaskController: `_followRange` default `ViewerFollowRange.standard`; getter; `setFollowRange` → viewer + notify; **persisted across new tasks** (not reset in startTask); startTask re-applies `viewer.setFollowRange(_followRange)` and follow ON reset true; `_readTrajectory` already feeds latest pose.
+- UI: `FollowRangeRow` — label `视野模式` + 3 chips `室内 1m` / `标准 5m` / `室外 10m`; keys `live-follow-range-indoor`, `live-follow-range-standard`, `live-follow-range-outdoor`, row `live-follow-range-row`; selected accent; whole chip tappable; only while `followPose` ON; liveMapping only. `FollowPoseRow` trailing value = selected range label when ON, `全局` when OFF. Shown in fullscreen 控制 (active & terminal), windowed HUD, windowed terminal dock. Default 标准 5m (preserves the approved 0.23 default); 室内/室外 new.
+- Scale note: “1m / 5m / 10m” is the ring radius & nominal near-field range. At 2400×1080 the visible window is ~2 × range half-height and ~4.4 × range half-width (1m → ~4m tall × 9m wide; 5m → ~20m × 44m; 10m → ~40m × 89m at default 3.0×). This matches the 0.23 5m scale the user approved; 1m is 1/5 of it and 10m is 2× it. Pinch zoom changes the scale further; 适配 returns to the mode's default.
+- Tests: controller range test (standard 5 m bounds ±15, ring radius 5, axis 4 m; indoor 1 m bounds ±3, ring radius 1, axis 0.8, rendered 6; outdoor 10 m bounds ±30, ring radius 10, axis 8, rendered 12; global fallback; range stored while follow off; re-on applies; range change while active keeps pose); task test (indoor/outdoor bounds & active reset; new task: follow ON resets true, range outdoor persists; switch back standard); live 38 tests (default standard; chips → indoor 1.0/±3/pivot latest; outdoor 10/±30; selected chips; OFF hides row & ON restores outdoor; terminal; 再次建图 resets follow ON, range persists outdoor, bounds ±30; windowed HUD/dock; archive absent); pages tests unaffected by range.
+
+== D. Boundary clarity: local-neighbourhood render cull ==
+- While followActive, `_renderPointsForPaint()` filters `_activePoints` to points with viewer-space distance ≤ `max(followRangeMeters, 3.5 m)` from the pivot (= current pose); result cached by active-list identity + pivot + range. `buildFigures` paints this subset; `renderedPointCount` / `renderedPoints` now reflect the painted subset; `displayPointCount` / `sourcePointCount` stay full; `_currentRenderPoints`/selection/interaction unchanged before the cull.
+- Trajectory overlay: while following only segments with at least one endpoint within `1.15 × range` of the pose are drawn (far history lines no longer cross the tight local view); newest-pose marker always drawn; global shows full path.
+- Reference ring now correctly centred: `(center.x + cos·r, center.y, center.z + sin·r)` then translated by -pivot (fixes 0.23 bug where ring was around world origin, visible as mis-centering for non-origin poses; controller tests now assert ring radius around pivot).
+- Indoor 1 m special context: initial implementation culled strictly at 1 m. Final-pose screenshot showed only ~5 ultra points (1 m window is ~2 m half-height / 4.4 m half-width, so the ring was a tiny central fraction) — unusable. Changed to minimum 3.5 m context sphere: 室内 1 m keeps the 1 m ring & 1 m scale, but renders the surrounding 3.5 m neighbourhood (final screenshot 04 & active 06/07 now show a rich local cloud filling the window). 标准 5 m sphere=5 m; 室外 10 m sphere=10 m (both already looked full in validation).
+- Effect: far/overlapping surfaces (the “many faces seeing through each other” problem) are hidden in local modes; with orthographic + ultra the local cloud reads clearly. Global (follow OFF) renders every point again (10).
+- Limits of cull: it is render-only; display & source counts full; selection counts may include selected points outside the painted subset (not changed in 0.24); indoor ring radius is 1 m while rendered context is 3.5 m (points 1–3.5 m appear beyond the ring, by design to avoid an empty view); local path cut at 1.15 × range; rotating/tilting the camera can reveal the edge of the local sphere at extreme angles (not a data cut); post viewer (follow off) unchanged/renders all.
+- Tests: controller follow tests updated (standard rendered 8/12, indoor rendered 6/12 within 3.5 m, outdoor 12/12; display/source 12; empty outside sphere; global 12; ring radius 1/5/10 around pivot; axis 0.8/4/8; showAxes off hides ring/axes); ring/trajectory count tests still pass (path culling keeps both test segments; full path retained).
+
+== E. 控制 panel = controls only, zero data ==
+lib/ui/live/live_control_panel.dart rewritten; live_mapping_page wiring:
+- Active 控制 (starting/capturing/stopping; live/archive/replay): replay speed chips (replay capturing only), 跟随位姿 + 视野模式 (live only), 停止并保存 PCD/录包 (`live-stop`, disabled + progress label while starting/stopping), actions 状态 / 显示 / 适配. REMOVED: replay block (filename/progress bar/packet counts), metrics card (注册点数 / 有效匹配 / 单帧耗时), 用时/任务 session line.
+- Terminal 控制: 跟随位姿 + 视野模式 (live only), 再次建图/再次录包/重试 (`live-again` → `live-dock-again`), 查看地图/查看文件 (`live-view-map` → `live-dock-open`), 切换模式 (`live-switch-mode` → `live-dock-change-mode`), actions 状态 / 显示 / 适配. REMOVED: 建图完成 title, filename, 完整点云 N note, metrics, 用时/任务, error/note text.
+- No `live-metric-*`, `live-fs-*`, `live-replay-speed` keys/data inside the panel; aliases preserved; title `控制` + X stay; `退出全屏` removed from panel. Data remains in 状态 overlay, collapsed/expanded 数据 rail, result card, windowed HUD/dock (unchanged data; HUD/dock only gained FollowControls). Panel is shorter: active/terminal fit 800×360, 914×411, 1280×720; 800×360 @1.3× scrolls as before.
+- Tests (ui-dev): active/terminal panel data keys/texts absent (`注册点数`, `有效匹配`, `单帧耗时`, `用时`, `任务`, `建图完成`, `回放测试`, filename, etc.); controls still present & directly tappable at 914×411 / 1280×720; data readable via rail/状态/result/dock; archive/live/replay variants; 1.3×; test fixture settle loop for follow/trajectory telemetry (deterministic, max 15 pumps).
+- Emulator 03: control panel shows only 跟随位姿/视野模式/再次建图/查看地图/切换模式/状态/显示/适配 (no data); UI dump confirms; result card (02) & 状态/数据 remain data surfaces.
+
+== F. Standalone 退出全屏 ==
+lib/ui/live/live_mapping_page.dart:
+- `_ExitFullscreenButton`: white pill, `fullscreen_exit` icon + `退出全屏`, key `live-exit-fullscreen` (single instance), top 8 left 10, height 32; next to 控制 in fullscreen chrome; **always visible in fullscreen**: control panel open (panel moved down to top 46, so pill sits above the panel, no overlap), 状态 open, 显示 open, result card open, archive fullscreen. Never inside `live-overlay-control` / result/display panels (tests assert descendant findNothing).
+- Tap while control/result open: closes overlay then calls onExitFullscreen (same as before); exits to windowed mode. Absent in windowed (existing enter-fullscreen controls unchanged) and idle.
+- Tests: present with control closed/open, status/display open, result shown (archive fullscreen too); exactly one; tap calls exit callback; absent windowed & idle; no overlap at 914×411 / 1280×720 / 800×360@1.3×. Emulator: 01/03/04/05/10 show standalone 退出全屏 top-left; 02 shows it with the result card open; control panel card starts below it.
+
+== Tests (260) ==
+- viewer/controller & task (lead): 45 in the two follow/density/projection files + rest → viewer+root 58, task 23, engine 10, acq 20.
+- live 38 (ui-dev; +2 v0.24 tests, adapted controls-only/standalone exit/density ultra/range/fit; includes fullscreen live/replay/archive/terminal/windowed/1.3×/AppShell).
+- files+license 111 (pages-dev: pcd_viewer 23 (+1 projection page test), files 17, library 8, service 25, license 18+13+7, settings 7); viewer_settings 12 (+3 widget tests); license settings version 0.24.0 Build 33.
+- `dart format --output=none --set-exit-if-changed lib test`: 72 files 0 changed; `flutter analyze`: No issues found; `flutter test`: 260 passed (build/test-0.24-final.log).
+
+== Emulator walkthrough / runs (final build, 0.75× default) ==
+Final build installed over previous (fresh app process); 文件 → 录包 → first recording → 回放测试 → 0.75×.
+RUN 3 — default 标准 5m, orthographic, 超密, local sphere 5 m (screenshots 01–05, 08–10; PCD included):
+  pointReceived 45,287/47,096 = 96.2% · imuReceived 4,551 · inputDropped 1 · processed 227 · totalPoints **275,838** ·
+  mapPoints 6,456 · matches **722** · 155.9 ms · **tracked=true** · PCD 4,413,567 B (4.21 MB) / POINTS 275,838 /
+  SHA-256 DBE779F05045F0CA4065B5528C2E03B221720DB5253D904299546DCD4110B255 · 用时 00:33 · L_20261224_161825_H.pcd.
+  01 at ~9 s (active default): cloud fills local neighbourhood inside ring; 控制 + 退出全屏 top-left; 数据 pill.
+  02 result: 275,838 / 722 / 155.9 ms / 00:33; orthographic local cloud; standalone 退出全屏 visible with result open.
+  close X → 控制: 03 controls-only (跟随位姿 标准 5m / 视野模式 chips / 再次建图 / 查看地图 / 切换模式 / 状态 / 显示 / 适配), no data; exit pill above panel.
+  tap 室内 1m → 04: ring 1 m; window zoomed in; 3.5 m context sphere dense cloud (after min-context fix); orthographic.
+  tap 室外 10m → 05: ring 10 m; wider local cloud + distant orange cluster; orthographic; ultra.
+  close panel → 显示 → 08 top; scroll → 09: 透视投影 OFF/正交, caption 关：正交（边界更清晰）, 点云密度 超密 0.08m selected.
+  close display → 控制 → tap 跟随位姿 (506,365) → 10: 全局; chips hidden; ring gone; whole cloud + far orange cluster at old global 3×, orthographic, ultra.
+RUN 4 — indoor 1 m active via 再次建图 (screenshots 06/07; PCD hash only):
+  selected 室内 1m in terminal then 再次建图: followPose reset ON, range indoor persisted (tested); replay started 16:19:31.9.
+  pointReceived 45,826/47,096 = 97.3% · imu 4,560 · dropped 1 · processed 227 · totalPoints **280,217** ·
+  mapPoints 6,440 · matches **743** · 49.6 ms · **tracked=true** · PCD 4,483,631 B / POINTS 280,217 /
+  SHA-256 DD11FBEDFC5E863A12871D06AAACB40107D2EBEB62BE42A5B2E1140AFDFDED83 · L_20261224_161930_H.pcd.
+  06 (~11 s) & 07 (~16 s): indoor 1 m active — dense local ultra cloud fills the window, 1 m ring & pivot centred, gold local path; view follows pose.
+ITERATION NOTES (earlier build before the 3.5 m minimum context sphere; not in evidence folder):
+  - first default 5 m run: tracked=true, 45,154/47,096=95.9%, 278,528 pts / 752 / 52.8 ms, PCD 4,456,607 B.
+  - first indoor 1 m run (strict 1 m sphere cull): tracked=true, 46,487/47,096=98.7%, 283,862 pts / 722 / 129.7 ms, PCD 4,541,951 B,
+    but screenshots showed only ~5 dots at final pose / a few dots mid-run → identified that the 1 m window is actually ~2 m half-height
+    and added the 3.5 m context sphere; final build re-tested (runs 3 & 4 above). Earlier two runs confirm default tracking is repeatable.
+  - An intermediate packaging attempt (delete only intermediates/apk/debug + app-debug.apk, incremental package) produced a stale 18 MB zip
+    hole; removed build/app/intermediates + build/app/outputs and rebuilt (fusion-build-0.24c.log) → 134,323,522 B, no gaps.
+- Physical vivo device: connected but screen asleep/locked (PIN), wake/dismiss attempts left NotificationShade; NOT installed/tested. Only AVD executed.
+
+== Limits / notes ==
+- Only Android emulator; real phone not tested. Emulator timing sensitive; default 0.75×; 1× not retested; host idle during final runs; one screenshot mid-run for run 3, two for run 4.
+- “1m / 5m / 10m” = ring radius / nominal range; visible window larger (≈2× range half-height, ≈4.4× range half-width at 3.0×). 1m mode keeps a 3.5 m rendered context sphere (ring is 1 m reference, points 1–3.5 m appear around it); standard 5m/outdoor 10m render sphere = range. If a literal 1 m visible extent is wanted, reduce sceneHalfExtent (one constant) — not done to preserve the approved 0.23 5m framing & keep indoor useful.
+- “默认密度最高” = existing highest preset 超密 0.08 m; no raw/all-points (un-voxelised) tier added. 0.08 m at 1m zoom is still a dot cloud (dense local context; darkest blue points blend at the edges; point size remains adjustable in 显示).
+- “透视” interpreted as perspective projection + overlapping far/near surfaces: fixed by default orthographic, ultra density and local render cull. Depth-occlusion (solid surface hiding) is not implemented; far layers are excluded by the local cull in follow modes, but within the local sphere points are still a translucent point cloud. Global mode renders all points (can still look layered/see-through); optional perspective switch restores the old projection for those who want it.
+- 控制 panel only controls; windowed HUD/dock still contain data readouts (not named 控制); result card/状态/数据 rail unchanged. User may later want windowed HUD/dock stripped too.
+- Standalone 退出全屏 is visible in archive fullscreen as well (otherwise archive users would be trapped); hidden windowed/idle. Control panel top moved to 46 so exit pill never overlaps.
+- Render cull is render-only: display & source counts stay full; selectedCount may include selected points outside the painted subset; interaction downsample still applies; trajectory lines cut at 1.15× range while following; ring/axes tied to 坐标轴; turning axes off hides ring/axes but cull stays.
+- Orthographic default & 透视 switch verified by controller math (affine midpoint / depth difference), picking consistency and UI tests; no side-by-side perspective screenshot. No golden tests / FPS trace.
+- 再次建图 worked in run 4 (same-process second replay tracked); not claimed as a general fix of the old 0.20 limitation. Follow range persisted indoor across that 再次建图 in the emulator (matches tests).
+- 0.21–0.23 behaviour retained: right data rail collapsed by default, post viewer display/tools split (显示 gets 透视投影; 工具 unchanged), voxel density retains all source points, optional trajectory, file select-all, Capture icon, active-replay-only speed, pose-follow with ring & follow/ON reset.

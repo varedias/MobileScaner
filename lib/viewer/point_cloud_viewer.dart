@@ -36,21 +36,54 @@ const double kViewerInitialRotationZ = 0;
 /// the canvas; the user can still pinch out / 适配-zoom to inspect them.
 const double kViewerDefaultUserScale = 3.0;
 
-/// Live pose-follow view: at the default 3.0× zoom the visible **short-side
-/// near-field radius** is about 5 m around the current pose (≈10 m tall local
-/// window; wider horizontally on a landscape canvas). Effectively this zooms
-/// the live view in from the old 3× global overview (≈13 m radius) to ≈5 m so
-/// operators can judge the modelling quality around themselves.
+/// Follow-view range presets (0.24). At the default 3.0× zoom the visible
+/// short-side radius equals [meters] (scene half-extent = meters × 3.0 at
+/// 3.0×; the actual window is wider), the cyan reference ring has radius
+/// [meters], and — new in 0.24 — only a local sphere around the current pose
+/// is rendered while following (radius = max(meters, 3.5 m); far overlapping
+/// surfaces are hidden; the full cloud stays in the display set and returns
+/// when follow is switched OFF / 全局).
+enum ViewerFollowRange {
+  indoor('室内', 1.0),
+  standard('标准', 5.0),
+  outdoor('室外', 10.0);
+
+  const ViewerFollowRange(this.label, this.meters);
+
+  /// Chinese mode name (`室内` / `标准` / `室外`).
+  final String label;
+
+  /// Visible short-side near-field radius in metres at the default zoom, and
+  /// the radius of the local rendered sphere + reference ring.
+  final double meters;
+
+  /// Compact chip label, e.g. `室内 1m`.
+  String get chipLabel => '$label ${meters.toStringAsFixed(0)}m';
+
+  /// Fixed symmetric scene half-extent while following: 15 / 5 / 30 m, giving
+  /// visible short-side radii of 5 / 5 / 10 m at 3.0× for 1 / 5 / 10 m.
+  double get sceneHalfExtent => meters * kViewerDefaultUserScale;
+}
+
+/// Standard (5 m) follow range — kept for the 0.23 default/ring references.
 const double kViewerFollowRangeMeters = 5.0;
 
-/// Fixed symmetric scene half-extent used while following the live pose:
-/// visible short-side radius = halfExtent / userScale → 15 / 3.0 = 5 m.
+/// Standard (5 m) follow scene half-extent (15 m at 3.0×).
 const double kViewerFollowSceneHalfExtent =
     kViewerFollowRangeMeters * kViewerDefaultUserScale;
 
-/// Number of segments of the 5 m reference ring drawn around the current pose
-/// while following (cyan, semi-transparent; shown when axes are enabled).
+/// Number of segments of the follow reference ring drawn around the current
+/// pose while following (cyan, semi-transparent; shown when axes are enabled).
 const int kViewerFollowRingSegments = 40;
+
+/// Smallest local render neighbourhood while following. The visible window at
+/// 3.0× is ~2 × range tall (and wider horizontally), so culling literally at the
+/// 室内 1 m ring radius left the indoor view almost empty (only the handful of
+/// points within 1 m of the pose). Keep at least a 3.5 m local context sphere:
+/// indoor still zooms to the 1 m ring/window but shows the nearby surfaces
+/// around it; standard 5 m / outdoor 10 m are unaffected (their sphere is the
+/// range itself).
+const double kViewerFollowMinRenderRadiusMeters = 3.5;
 
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
@@ -84,6 +117,7 @@ class PointCloudViewerController extends ChangeNotifier {
     defaultPointWidth: _settings.pointWidth,
     supportZIndex: false,
     defaultColorPoints: Colors.white,
+    perspective: false,
   );
   final StreamController<String> _messages =
       StreamController<String>.broadcast();
@@ -147,6 +181,25 @@ class PointCloudViewerController extends ChangeNotifier {
   /// TaskController enables it for real-time capture / replay.
   bool _followEnabled = false;
   vm.Vector3? _followSource;
+
+  /// Follow range preset (室内 1m / 标准 5m / 室外 10m). Default standard 5 m
+  /// (the 0.23 default); the host UI offers the other two modes.
+  ViewerFollowRange _followRange = ViewerFollowRange.standard;
+
+  /// Projection: **false = orthographic (default, 0.24)** — parallel surfaces
+  /// no longer converge / overlap as with perspective, so boundaries read
+  /// more clearly while modelling. True = optional perspective projection
+  /// (switch in 显示设置 / `setPerspective`).
+  bool _perspective = false;
+
+  /// Cache for the local rendered subset while following (see
+  /// [_renderPointsForPaint]); keyed by active list identity, pivot & range.
+  List<Point3D>? _followPaintPoints;
+  List<Point3D>? _followPaintSource;
+  double _followPaintPivotX = double.nan;
+  double _followPaintPivotY = double.nan;
+  double _followPaintPivotZ = double.nan;
+  double _followPaintRange = double.nan;
 
   /// ALL source points in PCD/world coordinates available for density sampling:
   /// every parsed point of a loaded PCD, or the cumulative registered points of
@@ -249,20 +302,32 @@ class PointCloudViewerController extends ChangeNotifier {
   vm.Vector3? get followPoseSource =>
       _followSource == null ? null : vm.Vector3.copy(_followSource!);
 
-  /// Visible short-side near-field radius (metres) at the default zoom.
-  double get followRangeMeters => kViewerFollowRangeMeters;
+  /// Current follow range preset (室内 1m / 标准 5m / 室外 10m).
+  ViewerFollowRange get followRange => _followRange;
+
+  /// Selected follow range in metres (ring radius; 1 / 5 / 10). The rendered
+  /// local sphere uses `max(followRangeMeters, 3.5 m)` (indoor keeps context).
+  double get followRangeMeters => _followRange.meters;
+
+  /// Projection mode: false = orthographic (default), true = perspective.
+  bool get perspective => _perspective;
 
   /// Points sampled into the display set: one representative per occupied
   /// voxel at the selected [ViewerSettings.density]. Not a fixed point budget —
   /// it grows with the scanned area (old occupied voxels stay represented).
   int get displayPointCount => _displayPoints.length;
 
-  /// Points in the current render list: the display set, the selection subset
-  /// when a polygon filter is active, downsampled while interacting.
-  int get renderedPointCount => _activePoints.length;
+  /// Points actually painted in the current render pass: the display set, the
+  /// selection subset when a polygon filter is active, downsampled while
+  /// interacting, and — while following — culled to the local sphere of
+  /// radius [followRangeMeters] around the current pose (the ring boundary).
+  int get renderedPointCount => _renderPointsForPaint().length;
 
-  /// Unmodifiable current render list (useful for tests / embedding).
-  List<Point3D> get renderedPoints => List<Point3D>.unmodifiable(_activePoints);
+  /// Unmodifiable current render list (useful for tests / embedding). While
+  /// following this is the local rendered subset; use [renderedPoints] only
+  /// for painting diagnostics — [displayPointCount] / source counts stay full.
+  List<Point3D> get renderedPoints =>
+      List<Point3D>.unmodifiable(_renderPointsForPaint());
 
   int get selectedCount => _selectedIndices?.length ?? 0;
   bool get hasSelection => _selectedIndices != null;
@@ -595,9 +660,36 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
+  /// Switches the follow range mode (室内 1m / 标准 5m / 室外 10m). When a
+  /// pose is being followed, the camera returns to Capture's default view and
+  /// the pivot stays on the current pose: visible short-side radius and the
+  /// local rendered sphere/ring become exactly the chosen range (1 / 5 / 10 m
+  /// at 3.0×). When follow is OFF the choice is stored for the next ON.
+  void setFollowRange(ViewerFollowRange range) {
+    if (_disposed || range == _followRange) return;
+    _followRange = range;
+    if (_followActive) {
+      _applyDefaultCamera();
+      _pivotCenter = _toViewerAxes(_followSource!);
+      _rebuildSceneBounds();
+      _refreshActive();
+      _safeNotify(scene: true);
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Settings
   // ---------------------------------------------------------------------------
+
+  /// Toggles **[透视投影]**: false (default) = orthographic projection, where
+  /// parallel edges stay parallel and near/far surfaces do not converge —
+  /// clearer boundaries while modelling. true = Capture's old perspective
+  /// projection. Selection/pivot picking use the same projection.
+  void setPerspective(bool enabled) {
+    if (_disposed || enabled == _perspective) return;
+    _perspective = enabled;
+    _safeNotify(scene: true);
+  }
 
   /// Point size 1.0–5.0 (snapped to 0.1). Rebuilds the point widths in place so
   /// camera, pivot and selection are preserved.
@@ -619,6 +711,8 @@ class PointCloudViewerController extends ChangeNotifier {
   void setColorMode(ViewerColorMode mode) {
     if (mode == _settings.colorMode) return;
     _settings = _settings.copyWith(colorMode: mode);
+    // v0.24: only the active colour list is kept built; rebuild for the new mode.
+    _rebuildColorLists();
     _refreshActive();
     _safeNotify(scene: true);
   }
@@ -664,11 +758,12 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   /// Capture defaults: point width 1.2, distance colouring, pure black
-  /// background, axes on, trajectory visible, standard voxel density,
-  /// selection off. Rebuilds the display from the retained source cloud;
-  /// camera/pivot stay as they are.
+  /// background, axes on, trajectory visible, highest (超密 0.08 m) voxel
+  /// density, **orthographic** projection, selection off. Rebuilds the display
+  /// from the retained source cloud; camera/pivot/follow range stay as they are.
   Future<void> restoreDefaults() async {
     _settings = ViewerSettings.defaults;
+    _perspective = false;
     _clearSelectionState();
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
@@ -921,36 +1016,48 @@ class PointCloudViewerController extends ChangeNotifier {
         : (maxDistance - minDistance);
     final zSpan = (zMax - zMin).abs() < 1e-9 ? 1.0 : (zMax - zMin);
 
-    final distancePoints = List<Point3D>.generate(count, (i) {
-      final source = _displayPoints[i];
-      final ratio = ((distances[i] - minDistance) / dSpan).clamp(0.0, 1.0);
-      return Point3D(
-        vm.Vector3.copy(source.position),
-        width: width,
-        color: viewerDistanceColor(ratio),
-      );
-    }, growable: false);
-    final heightPoints = List<Point3D>.generate(count, (i) {
-      final source = _displayPoints[i];
-      final ratio = ((source.position.y - zMin) / zSpan).clamp(0.0, 1.0);
-      return Point3D(
-        vm.Vector3.copy(source.position),
-        width: width,
-        color: viewerHeightColor(ratio),
-      );
-    }, growable: false);
-    final flatPoints = List<Point3D>.generate(count, (i) {
-      final source = _displayPoints[i];
-      return Point3D(
-        vm.Vector3.copy(source.position),
-        width: width,
-        color: const Color(kViewerFlatColorArgb),
-      );
-    }, growable: false);
-
-    _distancePoints = distancePoints;
-    _heightPoints = heightPoints;
-    _flatPoints = flatPoints;
+    // v0.24: build only the colour list for the ACTIVE colour mode. With the
+    // default 超密 density the display set is ~3× the old 标准 size; building
+    // all three colour variants on every 10 Hz preview append tripled the
+    // per-chunk object churn for lists that were not even painted. Switching
+    // colour mode rebuilds the (single) needed list in setColorMode.
+    switch (_settings.colorMode) {
+      case ViewerColorMode.distance:
+        _distancePoints = List<Point3D>.generate(count, (i) {
+          final source = _displayPoints[i];
+          final ratio = ((distances[i] - minDistance) / dSpan).clamp(0.0, 1.0);
+          return Point3D(
+            vm.Vector3.copy(source.position),
+            width: width,
+            color: viewerDistanceColor(ratio),
+          );
+        }, growable: false);
+        _heightPoints = <Point3D>[];
+        _flatPoints = <Point3D>[];
+      case ViewerColorMode.height:
+        _heightPoints = List<Point3D>.generate(count, (i) {
+          final source = _displayPoints[i];
+          final ratio = ((source.position.y - zMin) / zSpan).clamp(0.0, 1.0);
+          return Point3D(
+            vm.Vector3.copy(source.position),
+            width: width,
+            color: viewerHeightColor(ratio),
+          );
+        }, growable: false);
+        _distancePoints = <Point3D>[];
+        _flatPoints = <Point3D>[];
+      case ViewerColorMode.flat:
+        _flatPoints = List<Point3D>.generate(count, (i) {
+          final source = _displayPoints[i];
+          return Point3D(
+            vm.Vector3.copy(source.position),
+            width: width,
+            color: const Color(kViewerFlatColorArgb),
+          );
+        }, growable: false);
+        _distancePoints = <Point3D>[];
+        _heightPoints = <Point3D>[];
+    }
     _minDistance = minDistance;
     _maxDistance = maxDistance;
     _zMin = zMin;
@@ -1021,11 +1128,12 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _rebuildSceneBounds() {
-    // Pose-follow mode (0.23): a fixed local window around the current pose,
+    // Pose-follow mode: a fixed local window around the current pose,
     // independent of how large the accumulated map has grown. At 3.0× zoom the
-    // short-side visible radius is 15 / 3.0 = 5 m (the 5 m reference ring).
+    // short-side visible radius = range (1 / 5 / 10 m); the local rendered
+    // sphere and the reference ring use the same radius.
     if (_followActive) {
-      const extent = kViewerFollowSceneHalfExtent;
+      final extent = _followRange.sceneHalfExtent;
       _sceneBounds = vm.Aabb3.minMax(
         vm.Vector3(-extent, -extent, -extent),
         vm.Vector3(extent, extent, extent),
@@ -1061,6 +1169,11 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   double _axisLength() {
+    // While following, keep the axes proportional to the local range: 0.8 ×
+    // range metres → always ~432 px on the 2400×1080 canvas (ring radius =
+    // range → 540 px), so the 1 m indoor view does not get a giant axis that
+    // shoots far outside the local sphere.
+    if (_followActive) return followRangeMeters * 0.8;
     final spanX = _sceneBounds.max.x - _sceneBounds.min.x;
     final spanY = _sceneBounds.max.y - _sceneBounds.min.y;
     final spanZ = _sceneBounds.max.z - _sceneBounds.min.z;
@@ -1075,27 +1188,74 @@ class PointCloudViewerController extends ChangeNotifier {
   /// Builds the ditredi figures: the active points first, then (when
   /// `showAxes`) Capture's RGB axes + amber pivot marker on top, all translated
   /// by `-pivot`.
+  /// Active points to actually paint. While following, only points inside the
+  /// local sphere around the current pose are rendered — radius
+  /// `max(followRangeMeters, kViewerFollowMinRenderRadiusMeters)` — so far /
+  /// overlapping surfaces no longer show through the near ones (clearer
+  /// boundaries) and close-up rendering stays light. Standard 5 m / outdoor
+  /// 10 m use their range as the sphere; indoor 1 m keeps a 3.5 m context
+  /// sphere because the 1 m window shows ~2 m half-height (culling at exactly
+  /// 1 m left the view almost empty). The full display/source sets are
+  /// untouched; follow OFF (全局) renders every active point. Cached until the
+  /// active list, pivot or selected range changes.
+  List<Point3D> _renderPointsForPaint() {
+    if (!_followActive || _activePoints.isEmpty) return _activePoints;
+    final range = followRangeMeters;
+    final pivot = _pivotCenter;
+    if (!identical(_followPaintSource, _activePoints) ||
+        _followPaintPivotX != pivot.x ||
+        _followPaintPivotY != pivot.y ||
+        _followPaintPivotZ != pivot.z ||
+        _followPaintRange != range) {
+      final cullRadius = math.max(range, kViewerFollowMinRenderRadiusMeters);
+      final r2 = cullRadius * cullRadius * 1.0001;
+      final culled = <Point3D>[];
+      for (final point in _activePoints) {
+        final pos = point.position;
+        final dx = pos.x - pivot.x;
+        final dy = pos.y - pivot.y;
+        final dz = pos.z - pivot.z;
+        if (dx * dx + dy * dy + dz * dz <= r2) culled.add(point);
+      }
+      _followPaintSource = _activePoints;
+      _followPaintPoints = culled;
+      _followPaintPivotX = pivot.x;
+      _followPaintPivotY = pivot.y;
+      _followPaintPivotZ = pivot.z;
+      _followPaintRange = range;
+    }
+    return _followPaintPoints!;
+  }
+
   List<Model3D> buildFigures() {
     if (_displayPoints.isEmpty) return <Model3D>[];
 
-    final renderPoints = _activePoints;
+    final renderPoints = _renderPointsForPaint();
     final center = _pivotCenter;
     final figures = <Model3D>[Group3D(renderPoints)];
     if (_followActive && _settings.showAxes) {
-      // 5 m reference ring around the current pose (viewer horizontal plane:
-      // x / z; y = pose height). Gives the operator a scale cue for "nearby
-      // ~5 m" quality while the local window follows the path. Drawn under the
-      // trajectory/axes and tied to the 坐标轴 switch.
+      // Reference ring around the current pose (viewer horizontal plane: x / z;
+      // y = pose height). Its radius is the current follow range (室内 1 m /
+      // 标准 5 m / 室外 10 m) — the boundary of the local rendered sphere.
+      // Drawn under the trajectory/axes and tied to the 坐标轴 switch.
       const ringColor = Color(0x6600E5FF);
-      const radius = kViewerFollowRangeMeters;
+      final radius = followRangeMeters;
       const segments = kViewerFollowRingSegments;
       for (var i = 0; i < segments; i++) {
         final a0 = i * 2 * math.pi / segments;
         final a1 = (i + 1) * 2 * math.pi / segments;
         figures.add(
           Line3D(
-            vm.Vector3(math.cos(a0) * radius, 0, math.sin(a0) * radius),
-            vm.Vector3(math.cos(a1) * radius, 0, math.sin(a1) * radius),
+            vm.Vector3(
+              center.x + math.cos(a0) * radius,
+              center.y,
+              center.z + math.sin(a0) * radius,
+            ),
+            vm.Vector3(
+              center.x + math.cos(a1) * radius,
+              center.y,
+              center.z + math.sin(a1) * radius,
+            ),
             color: ringColor,
             width: 1.4,
           ),
@@ -1106,8 +1266,18 @@ class PointCloudViewerController extends ChangeNotifier {
       // Trajectory overlay (the original PointTrail algorithm showed a path).
       // Warm gold polyline + a brighter marker at the newest pose; drawn under
       // the axes/pivot so it does not hide orientation cues.
+      // While following, only local path segments (within ~1.15 × range of the
+      // current pose) are drawn: the far history would otherwise cross the
+      // tight indoor window as long distracting lines. Global shows the full
+      // trajectory; the newest-pose marker is always drawn.
       const pathColor = Color(0xFFFFB300);
+      final localPathCutoff = _followActive ? followRangeMeters * 1.15 : null;
       for (var i = 1; i < _trajectory.length; i++) {
+        if (localPathCutoff != null) {
+          final da = (_trajectory[i - 1] - center).length;
+          final db = (_trajectory[i] - center).length;
+          if (da > localPathCutoff && db > localPathCutoff) continue;
+        }
         figures.add(
           Line3D(
             vm.Vector3.copy(_trajectory[i - 1]),
@@ -1312,7 +1482,7 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
 
     final matrix = vm.Matrix4.identity();
-    if (_viewerConfig.perspective) {
+    if (_perspective) {
       matrix.setEntry(3, 2, -0.001);
     }
 
@@ -1485,6 +1655,7 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
       config: controller.viewerConfig,
       figuresBuilder: controller.buildFigures,
       boundsBuilder: () => controller.sceneBounds,
+      perspectiveBuilder: () => controller.perspective,
       repaint: Listenable.merge(<Listenable>[
         controller.sceneRepaint,
         controller.camera,

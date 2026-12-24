@@ -493,3 +493,58 @@ tools/
 - 测试 **251 全过**：acq 20 / live 36（+3：跟随+轨迹、无轨迹 live、窗口化/归档无行/布局） / files+license 110 / engine 10 / task 22（+1 跟随生命周期） / viewer+root 53（+2：跟随 5m 数学/pivot/相机保留/全局切换/环/预览重置/轨迹保留）。`dart format` 72 文件 0 变更；`flutter analyze` clean。
 - APK：`releases/mobilescaner-0.23.0-debug.apk` 134,308,942 B，SHA-256 `D5FEC0EE1D7C22E120C4E264F16B9FC995B47427CE558581C00E79EDFFE11F1D`（无 zip 空洞；`SHA256SUMS.txt` 追加；已安装验证）。
 - 限制：仅 Android 模拟器；真机未测；AVD 回放中对中途交互敏感（一次失败见上）；跟随仅用位置（不自动朝向旋转）；5m 为默认 3× 下短边可见半径，双指缩放可改；全局=旧 3× 概览非 fit-all；最终结果/终端保持最后位姿局部跟随（终端可切全局），后查看仍默认全局 3×；跟随中双击/归零 pivot 会被下一位姿重设；`再次建图` 同进程二次回放限制仍在（仅 mock/UI 测试）；无逐帧率测量/golden；0.21/0.22 的右侧数据折叠、显示/工具双浮窗、密度/轨迹/全选/图标/回放中变速行为保持。
+
+---
+
+## 19. 0.24.0：正交投影默认（可选透视）· 超密默认 · 视野模式 室内1m/标准5m/室外10m · 局部邻域渲染边界 · 控制面板只留按钮 · 独立退出全屏（2026-12-24/25）
+
+证据：`docs/evidence/0.24/`。版本 `0.24.0+33`（APK 134,323,522 B，SHA-256 `66471521…15FB6B9`；`flutter test` 260 全过；`flutter analyze` clean）。GitHub：0.21/0.22/0.23 已推送；0.24 提交后同样推送 `origin/main` 与 `feature/live-capture-fusion`。用户反馈：PCD“透视”/边界不明确（怀疑密度）→ 默认密度最高、边界更明确；视角多种模式（室内~1m、室外~10m）；控制界面不显示任何数据、只留控制按钮；退出全屏单独按钮。
+
+### 19.1 投影：正交默认 + 可选透视
+
+- `point_cloud_viewer.dart`：`bool _perspective=false`；`perspective` getter；`setPerspective(bool)` 仅 `_safeNotify(scene:true)`。`_buildProjectionMatrix` 用 `_perspective`（旧版读 `_viewerConfig.perspective`，DiTreDiConfig 默认 true → 透视）；`_viewerConfig` 显式 `perspective:false`。双击拾取/选区投影复用同一矩阵。
+- `scene_painter.dart`：`PointCloudScenePainter` 可选 `perspectiveBuilder`（State 传 `() => controller.perspective`），paint 时 `if (_usePerspective()) _matrix.setEntry(3,2,-0.001)`；单例 painter 不重建。
+- UI（`viewer_settings_page.dart`，pages-dev）：`点云显示` 末尾 `透视投影` 行：`viewer-toggle-perspective`（整行 InkWell）、`viewer-perspective-value`（`正交`/`透视`）、`viewer-perspective-caption`（`关：正交（边界更清晰）`/`开：透视（近大远小）`）、装饰 Switch（IgnorePointer）+ Semantics toggled；完整实时面板与回看显示面板都有，工具浮窗无。`restoreDefaults` → `_perspective=false` + 超密 + 距离/纯黑/轴/轨迹开 + 选区关；相机/pivot/follow range 不动。
+- 测试：控制器投影（正交仿射：中点=两端平均；透视破坏仿射且近远点屏幕差 >0.5px；切回；投影拾取；恢复默认回正交）；viewer_settings +3 widget（默认关/正交、整行点一次、装饰 Switch 只切一次、跨密度/着色/背景保持、恢复默认、1.3×、两种布局）；pcd_viewer 页级 +1。无并排透视截图（数值/UI 测试+09 截图）。
+
+### 19.2 默认密度最高（超密 0.08m）+ 着色列表按需构建
+
+- `viewer_settings.dart`：`kViewerDefaultDensity = ViewerDensity.ultra`（0.24 起）；`ViewerSettings.defaults` 用该默认；四档不变。实时与回看共用默认 → 都超密。
+- `_rebuildColorLists()`：只生成当前 `colorMode` 的那一份（distance/height/flat），其余清空；`setColorMode` 先重建新模式的列表再刷新。原先每次预览 append 重建三份（超密点数约 0.25m 标准的 3× → 对象分配/GC 压力 3×）；切色/图例/密度/恢复默认测试全通过。
+- 测试更新：viewer_settings（默认 ultra、chipLabel、恢复）、controller 密度（30k largeCloud：默认 3267；标准 369/稀疏 156/密集 952/回超密 3267；预览网格 超密 10003→标准 2307→稀疏 903→超密 10003；新点 0.10 在 0.08 为新体素 26004，降到标准并入旧体素 26003，回超密 26004）、task 默认 ultra、live 默认 ultra/status `超密 0.08m`/密度循环、pages 默认 ultra/密度循环/恢复默认。
+
+### 19.3 视野模式 室内 1m / 标准 5m / 室外 10m
+
+- `enum ViewerFollowRange { indoor('室内',1.0), standard('标准',5.0), outdoor('室外',10.0) }`（label/meters/chipLabel/sceneHalfExtent = meters×3.0 → 3/15/30m）；`kViewerFollowMinRenderRadiusMeters=3.5`。默认 `standard`（保留 0.23 默认）；`_followRange`、`followRange`、`followRangeMeters`、`setFollowRange`（active 时：默认相机 + 最新位姿 pivot + 重建 bounds；非 active 存选择）；`setFollowEnabled(true)` 用当前 range。参考环半径 = range 且**围绕 pivot**（修正 0.23 未加 center 的 bug：`center.x + cos·r, center.y, center.z + sin·r`）；跟随时轴长 = 0.8×range（1m→0.8m；5m→4m；10m→8m；屏幕约 432px 恒定）。
+- `MappingTaskController`：`_followRange` 默认 `ViewerFollowRange.standard`；`followRange`/`setFollowRange`；**新任务不重置范围**（持久），startTask 重新 `viewer.setFollowRange(_followRange)`；跟随 ON 仍每任务重置 true。`_readTrajectory` 仍喂最新位姿。
+- UI（ui-dev）：`FollowRangeRow`（`视野模式` + chips `室内 1m`/`标准 5m`/`室外 10m`；keys `live-follow-range-indoor/standard/outdoor`、row `live-follow-range-row`；整 chip 可点、selected accent、Semantics）；`FollowControls` = FollowPoseRow + 仅 followPose ON 时显示 FollowRangeRow；FollowPoseRow 右侧显示范围标签（OFF `全局`）。位置：全屏控制 active & terminal、窗口化 HUD、终端 dock；仅 liveMapping；archive/idle 无。
+- 尺度：range 是参考环半径/名义近场；3.0× 默认下屏幕短边可视半高≈2×range、半宽≈4.4×range（1m→约4m高×9m宽；5m→20×44m；10m→40×89m）——5m 与 0.23 已认可的取景一致，1m 为其 1/5、10m 为其 2×；双指缩放可再改，适配/切模式回默认。
+- 测试：controller（标准 ±15/环5/轴4/绘制8；室内 ±3/环1/轴0.8/绘制6；室外 ±30/环10/轴8/绘制12；环半径按 pivot 验证；关轴隐藏环/轴但裁剪仍在；全局绘制12；范围在 OFF 时保存，ON 恢复；active 切范围保位姿）；task（范围改变 bounds、再次建图 follow ON 重置而范围 outdoor 保留）；live 38（chips 默认/切换/选中/隐藏恢复/终端/再次建图保留/窗口化；1.3×/914×411 等）。
+
+### 19.4 边界清晰：局部邻域渲染裁剪
+
+- `_renderPointsForPaint()`：followActive 时过滤 `_activePoints` 到距 pivot ≤ `max(range, 3.5m)`（`_renderPointsForPaint` 缓存 key = active 列表 identity + pivot xyz + range；range 字段缓存）。标准 5m 球=5m；室外 10m 球=10m；**室内 1m 球=3.5m**。原因：3.0× 下屏幕短边半高≈2×range，1m 窗口实际约 4m 高；严格 1m 球裁剪时终态仅 ~5 个超密点、采集中也近空（首版截图）→ 加最小 3.5m 局部上下文，1m 环/缩放不变，终态与采集中点云铺满近景（04/06/07）。把“局部模式”的远处/背后多层表面裁掉，减少“透过近层看到很多面”的叠加；正交+超密+环使边界更清晰。
+- `buildFigures` 用裁剪后的 `renderPoints`；`renderedPointCount`/`renderedPoints` 反映实际绘制子集；`displayPointCount`/源点仍全量。轨迹跟随时只画至少一端在 1.15×range 内的线段（最新位姿标记仍画）；全局画完整轨迹。全局（follow OFF）绘制全部 active 点、无环、pivot 原点、整图 bounds。
+- 交互/选区/密度机制不变：`_currentRenderPoints`/interaction downsample/selection 在裁剪之前；选区绕 pivot 使用 range 的局部 bounds；selectedCount 可能包含绘制球外已选点（未改语义）。后查看 follow 未启用 → 不裁剪、全量。
+- 测试：controller 跟随测试（标准 8/12、室内 6/12 且在 3.5m 内、室外 12/12；display/source 仍 12；全局 12；showAxes 关闭隐藏环/轴但裁剪仍 6；环/轴半径；trajectory 仍保留）；既有 ring 图数/预览测试通过。
+
+### 19.5 控制面板只留按钮（零数据）
+
+- `live_control_panel.dart` 重写：Active（starting/capturing/stopping）保留 回放速度 chips（仅回放采集中）、FollowControls（live）、`live-stop`（禁用+按钮文字进度）、ControlActions（状态/显示/适配）；移除了回放块（文件名/进度条/包数）、指标卡（注册点数/有效匹配/单帧耗时）、用时/任务行。Terminal 保留 FollowControls（live）、再次建图/再次录包/重试（`live-again`→`live-dock-again`）、查看地图/查看文件（`live-view-map`→`live-dock-open`）、切换模式（`live-switch-mode`→`live-dock-change-mode`）、状态/显示/适配；移除 建图完成/文件名/完整点云数/指标/用时/备注/错误。别名 keys 保留；面板无 `live-metric-*`/`live-fs-*`/`live-replay-speed` 数据。
+- 数据仍在 状态 浮层、右 `数据` 胶囊/栏、结果卡、窗口化 HUD/dock（窗口化只加 FollowControls）。面板更短：active 800×360 / 914×411 / 1280×720 与 terminal 直接可点，1.3× 800×360 可滚。
+- 测试（live 38）：控制面板内数据 keys/文案全无；控制按钮可点；914×411/1280×720/1.3×；archive/live/replay；数据可由 rail/状态/result/dock 读取；跟随+轨迹 fixture 的遥测定时改用有界 settle 循环。
+
+### 19.6 独立退出全屏按钮
+
+- `live_mapping_page.dart`：`_ExitFullscreenButton`（白胶囊 fullscreen_exit + `退出全屏`，key `live-exit-fullscreen` 唯一实例，top 8 left 10 高 32）；全屏 chrome 中位于 `控制` 旁；全屏所有浮层分支均显示（控制打开时控制卡 `top:46` 在其下；状态/显示/结果右停靠；录包全屏也保留；结果打开仍可退出）；不在任何面板内部；窗口化无（既有进入全屏不变）；idle 无。旧控制面板里的退出按钮移除；回调仍在（控制/结果打开时先关浮层再退出）。
+- 测试：控制关闭/打开、状态/显示/结果打开、录包全屏均在且仅一个；面板内 findNothing；点击回调；窗口化/idle 无；914×411/1280×720/800×360@1.3× 无重叠。模拟器 01/02/03/04/05/10 可见。
+
+### 19.7 实测、APK、限制
+
+- 最终构建（0.75×，宿主机空闲）：
+  * run3 默认 标准5m/正交/超密/5m 球：45,287/47,096=96.2% · IMU 4,551 · dropped 1 · processed 227 · **275,838 点** · mapPoints 6,456 · **722 匹配** · 155.9ms · **tracked=true** · PCD 4,413,567 B（POINTS 275,838，SHA `DBE779F05045F0CA4065B5528C2E03B221720DB5253D904299546DCD4110B255`）· 用时 00:33（01–05、08–10；01 采集 9s；02 结果；03 控制；04 室内1m；05 室外10m；08/09 显示；10 全局）。
+  * run4 再次建图（终端选 室内1m）：45,826/47,096=97.3% · IMU 4,560 · dropped 1 · processed 227 · **280,217 点** · 6,440 · **743 匹配** · 49.6ms · **tracked=true** · PCD 4,483,631 B（POINTS 280,217，SHA `DD11FBEDFC5E863A12871D06AAACB40107D2EBEB62BE42A5B2E1140AFDFDED83`）· 06/07 采集中 室内1m 局部云铺满、视窗随位姿移动。
+  * 迭代：初版 1m 严格 1m 球 → 终态约 5 点，改 3.5m 最小上下文并重测 04/06/07；初始构建两次运行 tracked（95.9% 278,528/752/52.8ms；98.7% 283,862/722/129.7ms）；最终 APK 首次增量打包有 18MB zip 空洞 → 清 build/app/intermediates+outputs 重新打包（`fusion-build-0.24c.log`）134,323,522 B 无空洞。
+- 测试 **260**：acq 20 / live 38 / files+license 111 / engine 10 / task 23 / viewer+root 58；`dart format --output=none` 72 文件 0；`flutter analyze` clean。
+- APK：`releases/mobilescaner-0.24.0-debug.apk` 134,323,522 B，SHA-256 `66471521F70A6E432D88277A1A0F6A86718824B5B906B96863F687CE915FB6B9`（`SHA256SUMS.txt` 追加；已安装验证）。
+- 限制：仅 Android 模拟器；vivo 真机连接但锁屏未测；0.75× 默认、1× 未重测。“1m/5m/10m”为环半径/名义范围（实际窗口≈2×半高/4.4×半宽）；室内 1m 渲染 3.5m 上下文（1m 环是参考，1–3.5m 点仍显示），字面 1m 可视需调 sceneHalfExtent；最高密度=现有超密 0.08m（无原始全量档），1m 近景仍是点云点阵；正交/超密/局部裁剪解决投影与远层叠加，球内仍半透明点云，全局仍可见层叠；窗口化 HUD/dock 仍有数据；录包全屏也有独立退出；跟随轨迹 1.15×range 截断；关坐标轴隐藏环/轴但裁剪仍在；选中数可能含球外点；`再次建图` 本次可用（未宣称修复旧限制）；无 golden/FPS/并排透视截图；0.21–0.23 其他行为保留。

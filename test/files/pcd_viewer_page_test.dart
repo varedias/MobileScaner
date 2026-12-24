@@ -10,6 +10,7 @@ import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/ui/map_tools_panel.dart';
 import 'package:pointtrail_flutter/ui/viewer_settings_page.dart';
 import 'package:pointtrail_flutter/ui/widgets/overlay_panel.dart';
+import 'package:pointtrail_flutter/ui/widgets/panel_widgets.dart';
 import 'package:pointtrail_flutter/ui/widgets/pt_buttons.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
@@ -565,7 +566,7 @@ void main() {
   });
 
   testWidgets(
-    '显示设置面板（只含显示控制）：右侧停靠；点云显示 / 密度 / 恢复默认；不含选区 / 旋转中心 / 数据概览；点空白画布 / 面板返回 / 关闭 / 系统返回 / 顶栏返回都会关闭面板',
+    '显示设置面板（只含显示控制）：右侧停靠；点云显示（含透视投影开关）/ 密度（默认超密）/ 恢复默认；不含选区 / 旋转中心 / 数据概览；点空白画布 / 面板返回 / 关闭 / 系统返回 / 顶栏返回都会关闭面板',
     (tester) async {
       final file = _writePcd(sandbox, 'demo.pcd', points: 8);
       _setSurface(tester);
@@ -618,6 +619,15 @@ void main() {
         find.byKey(const ValueKey<String>('viewer-toggle-trajectory')),
         findsOneWidget,
       );
+      // v0.24：点云显示区新增「透视投影」开关（默认关 = 正交，边界更清晰）。
+      expect(
+        find.byKey(const ValueKey<String>('viewer-toggle-perspective')),
+        findsOneWidget,
+      );
+      expect(find.text('透视投影'), findsOneWidget);
+      expect(find.text('正交'), findsOneWidget);
+      expect(find.text('关：正交（边界更清晰）'), findsOneWidget);
+      expect(find.text('透视'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('viewer-reset-defaults')),
         findsOneWidget,
@@ -634,6 +644,16 @@ void main() {
           findsOneWidget,
         );
       }
+      // v0.24：默认选中最高档「超密 0.08m」。
+      expect(
+        tester
+            .widget<PtChoiceChip>(
+              find.byKey(const ValueKey<String>('viewer-density-ultra')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(find.text('超密 0.08m'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('viewer-budget-25000')),
         findsNothing,
@@ -1168,6 +1188,12 @@ void main() {
       await tester.pump();
       expect(find.text('恢复默认'), findsOneWidget);
       expect(find.text('点云密度'), findsOneWidget);
+      // v0.24：1.3× 下显示浮窗滚到底仍包含「透视投影」行（默认正交 / 关）。
+      expect(
+        find.byKey(const ValueKey<String>('viewer-toggle-perspective')),
+        findsOneWidget,
+      );
+      expect(find.text('透视投影'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('viewer-selection-toggle')),
         findsNothing,
@@ -1896,7 +1922,10 @@ void main() {
       expect(controller.trajectoryViewer, isEmpty);
       expect(controller.loads, 1);
       expect(controller.settings.colorMode, ViewerColorMode.distance);
-      expect(controller.settings.density, ViewerDensity.standard);
+      // v0.24：默认密度为最高档「超密 0.08m」；无轨迹数据时轨迹不可见。
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(kViewerDefaultDensity, ViewerDensity.ultra);
+      expect(controller.perspective, isFalse, reason: '默认正交投影');
       expect(controller.settings.showTrajectory, isTrue);
       expect(controller.trajectoryVisible, isFalse, reason: '无轨迹数据时不可见');
       final figures = _trajectoryFigures(controller);
@@ -2057,7 +2086,7 @@ void main() {
   });
 
   testWidgets(
-    '点云密度（体素间距，非点数上限）：标准→稀疏→超密→密集→标准，显示点数随密度变化、源点全保留、不重新解析；相机 / 旋转中心 / 轨迹保留；无旧显示点数 / budget 控件',
+    '点云密度（体素间距，非点数上限）：默认超密→稀疏→标准→密集→超密，显示点数随密度变化、源点全保留、不重新解析；相机 / 旋转中心 / 轨迹保留；无旧显示点数 / budget 控件',
     (tester) async {
       // 40 个间距 0.02 m 的密集点：体素越细 → 显示点数越多，但源点始终 40 个。
       final file = _writeLinePcd(sandbox, 'density.pcd', count: 40, step: 0.02);
@@ -2080,8 +2109,10 @@ void main() {
       expect(trajLoaded, isTrue);
       expect(controller.loads, 1);
 
-      // 默认：标准密度（0.25m）；全量源点 40；显示点 = 体素抽样数（>0 且 < 40）。
-      expect(controller.settings.density, ViewerDensity.standard);
+      // 默认：超密（0.08m，最高档，v0.24）；四档不变；全量源点 40；
+      // 显示点 = 体素抽样数（>0 且 < 40）。
+      expect(kViewerDefaultDensity, ViewerDensity.ultra);
+      expect(controller.settings.density, ViewerDensity.ultra);
       expect(ViewerDensity.values, <ViewerDensity>[
         ViewerDensity.sparse,
         ViewerDensity.standard,
@@ -2093,9 +2124,9 @@ void main() {
       expect(ViewerDensity.dense.voxelMeters, 0.15);
       expect(ViewerDensity.ultra.voxelMeters, 0.08);
       expect(controller.sourcePointCount, 40);
-      final dStandard = controller.displayPointCount;
-      expect(dStandard, greaterThanOrEqualTo(2));
-      expect(dStandard, lessThan(40), reason: '标准密度应把密集点按 0.25m 体素合并');
+      final dUltra = controller.displayPointCount;
+      expect(dUltra, greaterThanOrEqualTo(5));
+      expect(dUltra, lessThan(40), reason: '超密密度应把 0.02m 密集点按 0.08m 体素合并');
       expect(controller.hasData, isTrue);
       expect(controller.trajectoryVisible, isTrue);
 
@@ -2138,7 +2169,7 @@ void main() {
         tester
             .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
             .data,
-        '原始: 40 · 显示: $dStandard',
+        '原始: 40 · 显示: $dUltra',
       );
       expect(
         tester
@@ -2157,7 +2188,8 @@ void main() {
         '4 点',
       );
 
-      // 打开显示面板：4 个密度 chip 存在；旧的 budget chip 全部不存在。
+      // 打开显示面板：4 个密度 chip 存在；默认选中最高档「超密 0.08m」；
+      // 旧的 budget chip 全部不存在。
       await _openOverlay(tester);
       for (final density in const <String>[
         'sparse',
@@ -2188,6 +2220,29 @@ void main() {
         find.byKey(const ValueKey<String>('viewer-toggle-trajectory')),
         findsOneWidget,
       );
+      // v0.24：默认选中「超密 0.08m」（最高档）；标准未选中；四档文案不变。
+      expect(
+        tester
+            .widget<PtChoiceChip>(
+              find.byKey(const ValueKey<String>('viewer-density-ultra')),
+            )
+            .selected,
+        isTrue,
+        reason: '默认应选中最高密度超密',
+      );
+      for (final others in const <String>['sparse', 'standard', 'dense']) {
+        expect(
+          tester
+              .widget<PtChoiceChip>(
+                find.byKey(ValueKey<String>('viewer-density-$others')),
+              )
+              .selected,
+          isFalse,
+          reason: '默认只选中 ultra，$others 应为未选中',
+        );
+      }
+      expect(find.text('超密 0.08m'), findsOneWidget);
+      expect(find.text('标准 0.25m'), findsOneWidget);
 
       void expectCameraAndPivotKept() {
         expect(controller.rotationX, 30);
@@ -2199,12 +2254,28 @@ void main() {
         expect(controller.pivotSource.z, closeTo(pivotBefore.z, 1e-9));
       }
 
-      // 稀疏（0.40m）：比标准更少；源点仍 40；不重新加载；轨迹 / 相机 / pivot 保留。
+      // 稀疏（0.40m）：比默认超密更少；源点仍 40；不重新加载；轨迹 / 相机 / pivot 保留。
       await _tapPanelKey(tester, 'viewer-density-sparse');
       expect(controller.settings.density, ViewerDensity.sparse);
       final dSparse = controller.displayPointCount;
       expect(dSparse, greaterThanOrEqualTo(1));
-      expect(dSparse, lessThan(dStandard));
+      expect(dSparse, lessThan(dUltra));
+      expect(
+        tester
+            .widget<PtChoiceChip>(
+              find.byKey(const ValueKey<String>('viewer-density-sparse')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<PtChoiceChip>(
+              find.byKey(const ValueKey<String>('viewer-density-ultra')),
+            )
+            .selected,
+        isFalse,
+      );
       expect(controller.sourcePointCount, 40, reason: '粗密度只合并显示体素，不丢源点');
       expect(controller.loads, 1, reason: '密度切换不应重新解析 PCD');
       expect(controller.hasTrajectory, isTrue);
@@ -2234,17 +2305,25 @@ void main() {
         '4 点',
       );
 
-      // 超密（0.08m）：最多，但不超过源点 40；依然不解析、保留状态。
-      await _tapPanelKey(tester, 'viewer-density-ultra');
-      expect(controller.settings.density, ViewerDensity.ultra);
-      final dUltra = controller.displayPointCount;
-      expect(dUltra, greaterThan(dStandard));
-      expect(dUltra, lessThanOrEqualTo(40));
+      // 标准（0.25m）：比超密少（切到更粗档显示点减少，不再默认）；源点仍 40；
+      // 依然不解析、保留状态；标准点数应多于稀疏。
+      await _tapPanelKey(tester, 'viewer-density-standard');
+      expect(controller.settings.density, ViewerDensity.standard);
+      final dStandard = controller.displayPointCount;
+      expect(dStandard, greaterThan(dSparse));
+      expect(dStandard, lessThan(dUltra));
       expect(controller.sourcePointCount, 40);
       expect(controller.loads, 1);
       expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
       expect(_trajectoryFigures(controller).pathLines, 3);
       expectCameraAndPivotKept();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 40 · 显示: $dStandard',
+      );
 
       // 密集（0.15m）：介于标准与超密之间。
       await _tapPanelKey(tester, 'viewer-density-dense');
@@ -2258,10 +2337,13 @@ void main() {
       expect(_trajectoryFigures(controller).pathLines, 3);
       expectCameraAndPivotKept();
 
-      // 回标准：显示点数恢复为 dStandard（同一份全量源点重新体素抽样）。
-      await _tapPanelKey(tester, 'viewer-density-standard');
-      expect(controller.settings.density, ViewerDensity.standard);
-      expect(controller.displayPointCount, dStandard);
+      // 回超密（默认最高档）：显示点数恢复为 dUltra（同一份全量源点重新体素
+      // 抽样，最大但不超过源点 40）；概览同步；轨迹 / 相机 / pivot 保留。
+      await _tapPanelKey(tester, 'viewer-density-ultra');
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(controller.displayPointCount, dUltra);
+      expect(dUltra, greaterThan(dDense));
+      expect(dUltra, lessThanOrEqualTo(40));
       expect(controller.sourcePointCount, 40);
       expect(controller.loads, 1);
       expect(controller.hasTrajectory, isTrue);
@@ -2271,7 +2353,7 @@ void main() {
         tester
             .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
             .data,
-        '原始: 40 · 显示: $dStandard',
+        '原始: 40 · 显示: $dUltra',
       );
 
       // 关闭面板：概览事实（渲染 = 当前渲染点数）、着色、轨迹仍正确；无图例。
@@ -3234,7 +3316,7 @@ void main() {
   );
 
   testWidgets(
-    '显示 · 恢复默认：重置点大小 / 着色 / 背景 / 坐标轴 / 轨迹 / 密度并退出选区、清除筛选；不重载 PCD；相机 / 旋转中心保留；之后仍可开工具',
+    '显示 · 恢复默认：重置点大小 / 着色 / 背景 / 坐标轴 / 轨迹 / 密度（回超密）/ 投影（回正交）并退出选区、清除筛选；不重载 PCD；相机 / 旋转中心保留；之后仍可开工具',
     (tester) async {
       final file = _writePcd(sandbox, 'reset.pcd', points: 8);
       _writeTrajectorySidecar(sandbox, 'reset.pcd');
@@ -3272,6 +3354,7 @@ void main() {
       controller.setShowAxes(false);
       controller.setShowTrajectory(false);
       controller.setDisplayDensity(ViewerDensity.sparse);
+      controller.setPerspective(true);
       await tester.pump();
       expect(controller.settings.pointWidth, 3.0);
       expect(controller.settings.colorMode, ViewerColorMode.height);
@@ -3279,6 +3362,7 @@ void main() {
       expect(controller.settings.showAxes, isFalse);
       expect(controller.settings.showTrajectory, isFalse);
       expect(controller.settings.density, ViewerDensity.sparse);
+      expect(controller.perspective, isTrue);
       final pivotBefore = controller.pivotSource.clone();
       expect(pivotBefore.length, greaterThan(0.05));
 
@@ -3301,6 +3385,13 @@ void main() {
         find.byKey(const ValueKey<String>('viewer-reset-defaults')),
         findsOneWidget,
       );
+      // 显示浮窗含「透视投影」开关（v0.24）：此前已打开 → 行显示「透视」、Switch 开。
+      final perspectiveSwitch = find.descendant(
+        of: find.byKey(const ValueKey<String>('viewer-toggle-perspective')),
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(perspectiveSwitch).value, isTrue);
+      expect(find.text('透视'), findsOneWidget);
       // 显示浮窗只含显示控制：地图操作不在。
       expect(
         find.byKey(const ValueKey<String>('viewer-selection-toggle')),
@@ -3313,13 +3404,28 @@ void main() {
       await _tapPanelKey(tester, 'viewer-reset-defaults');
       expect(tester.takeException(), isNull);
 
-      // 所有显示设置回默认（含密度 standard / 轨迹显示 / 坐标轴 / 背景 / 着色 / 点大小）。
+      // 所有显示设置回默认（含密度 ultra / 轨迹显示 / 坐标轴 / 背景 / 着色 / 点大小）；
+      // 投影回正交（开关关）。
       expect(controller.settings.pointWidth, kViewerDefaultPointWidth);
       expect(controller.settings.colorMode, ViewerColorMode.distance);
       expect(controller.settings.background, ViewerBackground.black);
       expect(controller.settings.showAxes, isTrue);
       expect(controller.settings.showTrajectory, isTrue);
-      expect(controller.settings.density, ViewerDensity.standard);
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(controller.settings.density, kViewerDefaultDensity);
+      expect(controller.perspective, isFalse, reason: '恢复默认重置为正交投影');
+      expect(tester.widget<Switch>(perspectiveSwitch).value, isFalse);
+      expect(find.text('正交'), findsOneWidget);
+      expect(find.text('关：正交（边界更清晰）'), findsOneWidget);
+      expect(
+        tester
+            .widget<PtChoiceChip>(
+              find.byKey(const ValueKey<String>('viewer-density-ultra')),
+            )
+            .selected,
+        isTrue,
+        reason: '恢复默认后默认密度芯片为超密',
+      );
       // 选区 / 选区模式被清除；全量恢复；轨迹数据仍在并重新可见。
       expect(controller.hasSelection, isFalse);
       expect(controller.selectionModeEnabled, isFalse);
@@ -3377,7 +3483,168 @@ void main() {
   );
 
   testWidgets(
-    '四工具布局：914×411 与 1280×720 + 1.3× 字体下 适配 · 工具 · 显示 · 全屏 均在右下、不溢出；工具 / 显示浮窗右侧停靠',
+    '透视投影（显示浮窗）：默认正交 / 关；整行与装饰 Switch 均单击只切一次；透视下切密度 / 着色 / 背景保持；相机 / 旋转中心 / 轨迹保留；不重载；恢复默认回正交 + 超密',
+    (tester) async {
+      final file = _writePcd(sandbox, 'persp.pcd', points: 8);
+      _writeTrajectorySidecar(sandbox, 'persp.pcd');
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'persp.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      expect(await _waitFor(tester, () => controller.hasTrajectory), isTrue);
+      expect(controller.loads, 1);
+
+      // 默认：正交投影（perspective = false）+ 超密密度；四档不变。
+      expect(controller.perspective, isFalse);
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(kViewerDefaultDensity, ViewerDensity.ultra);
+      expect(ViewerDensity.values.length, 4);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+
+      // 相机 + 非原点 pivot：投影 / 密度 / 着色切换都应保留。
+      controller.camera.update(
+        rotationX: 28,
+        rotationY: 110,
+        translation: const Offset(5, -3),
+        userScale: 4.5,
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      final localPivot = _nearestNonOriginScreen(controller);
+      expect(localPivot, isNotNull);
+      controller.pickPivotAt(localPivot!);
+      await tester.pump();
+      expect(controller.pivotViewer.length, greaterThan(0));
+      final pivotBefore = controller.pivotSource.clone();
+      await _flushSnackBars(tester);
+
+      void expectCameraPivotTrajectoryKept() {
+        expect(controller.rotationX, 28);
+        expect(controller.rotationY, 110);
+        expect(controller.translation, const Offset(5, -3));
+        expect(controller.userScale, 4.5);
+        expect(controller.pivotSource.x, closeTo(pivotBefore.x, 1e-9));
+        expect(controller.pivotSource.y, closeTo(pivotBefore.y, 1e-9));
+        expect(controller.pivotSource.z, closeTo(pivotBefore.z, 1e-9));
+        expect(controller.hasTrajectory, isTrue);
+        expect(controller.trajectoryVisible, isTrue);
+        expect(_trajectoryFigures(controller).pathLines, 3);
+        expect(controller.loads, 1, reason: '投影 / 密度 / 着色切换不重载 PCD');
+      }
+
+      // 打开「显示」→ 透视投影行默认关 = 正交。
+      await _openOverlay(tester);
+      final rowFinder = find.byKey(
+        const ValueKey<String>('viewer-toggle-perspective'),
+      );
+      expect(rowFinder, findsOneWidget);
+      expect(find.text('透视投影'), findsOneWidget);
+      final switchFinder = find.descendant(
+        of: rowFinder,
+        matching: find.byType(Switch),
+      );
+      expect(switchFinder, findsOneWidget);
+      expect(tester.widget<Switch>(switchFinder).value, isFalse);
+      expect(find.text('正交'), findsOneWidget);
+      expect(find.text('关：正交（边界更清晰）'), findsOneWidget);
+      expect(find.text('透视'), findsNothing);
+      // 装饰性 Switch 被 IgnorePointer 包住（点击穿透到整行，只切一次）。
+      expect(
+        find.descendant(of: rowFinder, matching: find.byType(IgnorePointer)),
+        findsWidgets,
+      );
+      // 打开显示浮窗不影响投影 / 相机 / pivot / 轨迹。
+      expect(controller.perspective, isFalse);
+      expectCameraPivotTrajectoryKept();
+
+      // 点整行 → 透视开；显示设置类字段不变（仍超密 / 距离着色 / 1.2px）。
+      await tester.ensureVisible(rowFinder);
+      await tester.pump();
+      await tester.tap(find.text('透视投影'));
+      await tester.pump();
+      expect(controller.perspective, isTrue);
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+      expect(find.text('透视'), findsOneWidget);
+      expect(find.text('正交'), findsNothing);
+      expect(find.text('开：透视（近大远小）'), findsOneWidget);
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(controller.settings.colorMode, ViewerColorMode.distance);
+      expect(controller.settings.pointWidth, 1.2);
+      expect(controller.settings.showAxes, isTrue);
+      expect(controller.settings.showTrajectory, isTrue);
+      expectCameraPivotTrajectoryKept();
+
+      // 点装饰性 Switch 本身 → 只切一次 → 回正交（不会双切换）。
+      await tester.tap(switchFinder);
+      await tester.pump();
+      expect(controller.perspective, isFalse);
+      expect(tester.widget<Switch>(switchFinder).value, isFalse);
+      expect(find.text('正交'), findsOneWidget);
+      expect(find.text('关：正交（边界更清晰）'), findsOneWidget);
+      expect(find.text('透视'), findsNothing);
+
+      // 再开透视 → 切稀疏密度 / 高度着色 / 深蓝背景 → 投影保持；
+      // 相机 / pivot / 轨迹仍保留、不重载。
+      await tester.tap(find.text('透视投影'));
+      await tester.pump();
+      expect(controller.perspective, isTrue);
+      await _tapPanelKey(tester, 'viewer-density-sparse');
+      expect(controller.settings.density, ViewerDensity.sparse);
+      expect(controller.perspective, isTrue, reason: '切密度后透视状态保持');
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+      expect(find.text('透视'), findsOneWidget);
+      expectCameraPivotTrajectoryKept();
+      await _tapPanelKey(tester, 'viewer-color-height');
+      expect(controller.settings.colorMode, ViewerColorMode.height);
+      expect(controller.perspective, isTrue, reason: '切着色后透视状态保持');
+      expect(tester.widget<Switch>(switchFinder).value, isTrue);
+      expectCameraPivotTrajectoryKept();
+      await _tapPanelKey(tester, 'viewer-bg-deepBlue');
+      expect(controller.settings.background, ViewerBackground.deepBlue);
+      expect(controller.perspective, isTrue, reason: '切背景后透视状态保持');
+      expectCameraPivotTrajectoryKept();
+
+      // 恢复默认：投影回正交（关）、密度回超密、着色距离着色；相机 / pivot 保留。
+      await _tapPanelKey(tester, 'viewer-reset-defaults');
+      expect(controller.perspective, isFalse, reason: '恢复默认重置为正交投影');
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(controller.settings.colorMode, ViewerColorMode.distance);
+      expect(controller.settings.background, ViewerBackground.black);
+      expect(tester.widget<Switch>(switchFinder).value, isFalse);
+      expect(find.text('正交'), findsOneWidget);
+      expect(find.text('关：正交（边界更清晰）'), findsOneWidget);
+      expect(
+        tester
+            .widget<PtChoiceChip>(
+              find.byKey(const ValueKey<String>('viewer-density-ultra')),
+            )
+            .selected,
+        isTrue,
+      );
+      expectCameraPivotTrajectoryKept();
+      await _flushSnackBars(tester);
+
+      // 关闭浮窗：工具恢复；投影 / 相机 / pivot / 轨迹保留。
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+      expect(find.byKey(_mapToolsKey), findsOneWidget);
+      expect(controller.perspective, isFalse);
+      expectCameraPivotTrajectoryKept();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '四工具布局：914×411 与 1280×720 + 1.3× 字体下 适配 · 工具 · 显示 · 全屏 均在右下、不溢出；工具 / 显示浮窗右侧停靠；显示浮窗滚到底（恢复默认）含透视投影行不溢出且可切透视',
     (tester) async {
       final file = _writePcd(sandbox, 'layout.pcd', points: 6);
       addTearDown(tester.view.resetPhysicalSize);
@@ -3442,12 +3709,52 @@ void main() {
         await _waitOverlayClosed(tester);
         expect(find.byKey(_mapToolsKey), findsOneWidget);
 
-        // 显示浮窗：同样右侧停靠、不超出屏幕。
+        // 显示浮窗：同样右侧停靠、不超出屏幕；多了一行「透视投影」后
+        // 仍可滚到底部（恢复默认），不溢出；滚回透视行可切换。
         await _openOverlay(tester);
         final displayRect = tester.getRect(find.byKey(_overlayKey));
         expect(displayRect.left, greaterThanOrEqualTo(w * 0.45));
         expect(displayRect.right, lessThanOrEqualTo(w));
         expect(displayRect.bottom, lessThanOrEqualTo(h));
+        expect(
+          find.byKey(const ValueKey<String>('viewer-toggle-perspective')),
+          findsOneWidget,
+        );
+        expect(find.text('透视投影'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        final displayScrollable = find.descendant(
+          of: find.byKey(const ValueKey<String>('viewer-settings-scroll')),
+          matching: find.byType(Scrollable),
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey<String>('viewer-reset-defaults')),
+          140,
+          scrollable: displayScrollable.first,
+          maxScrolls: 40,
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: '显示浮窗滚到底 @$w×$h 不应溢出');
+        expect(
+          find.byKey(const ValueKey<String>('viewer-reset-defaults')),
+          findsOneWidget,
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey<String>('viewer-toggle-perspective')),
+          -140,
+          scrollable: displayScrollable.first,
+          maxScrolls: 40,
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('透视投影'));
+        await tester.pump();
+        final perspectiveSwitch = find.descendant(
+          of: find.byKey(const ValueKey<String>('viewer-toggle-perspective')),
+          matching: find.byType(Switch),
+        );
+        expect(tester.widget<Switch>(perspectiveSwitch).value, isTrue);
+        expect(find.text('透视'), findsOneWidget);
+        expect(find.text('开：透视（近大远小）'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.tapAt(Offset(40, h * 0.55));
         await _waitOverlayClosed(tester);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:ditredi/ditredi.dart';
@@ -349,10 +350,12 @@ void main() {
 
         await c.loadSnapshot('/fake/big.pcd');
         expect(c.sourcePointCount, 30000);
-        // largeCloud spans x 0.1–10.1 m, z -1–1 m, y=0 → 369 occupied 0.25 m
-        // voxels (not 15,000 stride-sampled points as under the old budget).
-        expect(c.displayPointCount, 369);
-        expect(c.renderedPointCount, 369);
+        // v0.24: default density is the highest preset 超密 0.08 m.
+        // largeCloud spans x 0.1–10.1 m, z -1–1 m, y=0 → 3,267 occupied
+        // 0.08 m voxels (no stride sampling; every source point retained).
+        expect(c.settings.density, ViewerDensity.ultra);
+        expect(c.displayPointCount, 3267);
+        expect(c.renderedPointCount, 3267);
         expect(parser.calls, hasLength(1));
 
         c.camera.update(
@@ -362,13 +365,13 @@ void main() {
           userScale: 1.4,
         );
 
-        // Denser: more of the same 30,000 source points are shown; the PCD is
-        // NOT re-parsed and the camera/pivot stay put.
-        c.setDisplayDensity(ViewerDensity.ultra);
+        // Coarser 标准 0.25 m: fewer representatives of the same 30,000 source
+        // points; the PCD is NOT re-parsed and the camera/pivot stay put.
+        c.setDisplayDensity(ViewerDensity.standard);
         await _flush();
-        expect(c.settings.density, ViewerDensity.ultra);
-        expect(c.displayPointCount, 3267);
-        expect(c.renderedPointCount, 3267);
+        expect(c.settings.density, ViewerDensity.standard);
+        expect(c.displayPointCount, 369);
+        expect(c.renderedPointCount, 369);
         expect(c.sourcePointCount, 30000);
         expect(
           parser.calls,
@@ -380,7 +383,7 @@ void main() {
         expect(c.translation, const Offset(4, 4));
         expect(c.userScale, 1.4);
 
-        // Coarser: fewer representatives, still whole-area coverage.
+        // Coarser still: fewer representatives, still whole-area coverage.
         c.setDisplayDensity(ViewerDensity.sparse);
         await _flush();
         expect(c.displayPointCount, 156);
@@ -392,6 +395,12 @@ void main() {
         await _flush();
         expect(c.displayPointCount, 952);
         expect(c.rotationX, 15);
+
+        // Back to the (new) default highest density: all 3,267 voxels again.
+        c.setDisplayDensity(ViewerDensity.ultra);
+        await _flush();
+        expect(c.displayPointCount, 3267);
+        expect(c.renderedPointCount, 3267);
       },
     );
 
@@ -404,26 +413,33 @@ void main() {
         final c = PointCloudViewerController(parser: parser);
         addTearDown(c.dispose);
 
-        expect(c.settings.density, ViewerDensity.standard);
-        c.setDisplayDensity(ViewerDensity.ultra);
+        // v0.24: the default is already the highest preset 超密 0.08 m.
         expect(c.settings.density, ViewerDensity.ultra);
+        expect(kViewerDefaultDensity, ViewerDensity.ultra);
+        c.setDisplayDensity(ViewerDensity.standard);
+        expect(c.settings.density, ViewerDensity.standard);
         expect(parser.calls, isEmpty);
 
         await c.loadSnapshot('/fake/big.pcd');
         expect(parser.calls, hasLength(1));
         expect(c.sourcePointCount, 30000);
-        expect(c.displayPointCount, 3267);
+        expect(c.displayPointCount, 369);
 
         c.setDisplayDensity(ViewerDensity.sparse);
         await _flush();
         expect(c.displayPointCount, 156);
         expect(parser.calls, hasLength(1));
         expect(c.sourcePointCount, 30000);
+
+        c.setDisplayDensity(ViewerDensity.ultra);
+        await _flush();
+        expect(c.displayPointCount, 3267);
+        expect(c.sourcePointCount, 30000);
       },
     );
 
     test(
-      'restoreDefaults: Capture defaults (standard density, trajectory on), selection off, widths restored, camera kept, no reload + message',
+      'restoreDefaults: Capture defaults (highest density, orthographic, trajectory on), selection off, widths restored, camera kept, no reload + message',
       () async {
         final parser = FakePcdParser(
           points: FakePcdParser.largeCloud(count: 30000),
@@ -440,7 +456,8 @@ void main() {
         c.setBackground(ViewerBackground.deepBlue);
         c.setShowAxes(false);
         c.setShowTrajectory(false);
-        c.setDisplayDensity(ViewerDensity.ultra);
+        c.setDisplayDensity(ViewerDensity.standard);
+        c.setPerspective(true);
         c.camera.update(
           rotationX: 40,
           rotationY: 120,
@@ -459,7 +476,12 @@ void main() {
         expect(c.settings.background, ViewerBackground.black);
         expect(c.settings.showAxes, isTrue);
         expect(c.settings.showTrajectory, isTrue);
-        expect(c.settings.density, ViewerDensity.standard);
+        expect(c.settings.density, ViewerDensity.ultra);
+        expect(
+          c.perspective,
+          isFalse,
+          reason: 'restore defaults also returns to orthographic projection',
+        );
         expect(c.selectionModeEnabled, isFalse);
         expect(c.hasSelection, isFalse);
         expect(c.renderedPoints.every((p) => p.width == 1.2), isTrue);
@@ -478,7 +500,7 @@ void main() {
           reason:
               'restoring default density re-samples retained points; no PCD reload',
         );
-        expect(c.displayPointCount, 369);
+        expect(c.displayPointCount, 3267);
         expect(c.sourcePointCount, 30000);
         expect(c.rotationX, 40);
         expect(c.rotationY, 120);
@@ -642,10 +664,10 @@ void main() {
         expect(c.translation, const Offset(12, -8));
 
         // v0.21: NO point-count cap and NO halving of old geometry. Append
-        // 26,000 points in a wide new region (50 cm grid → all distinct at the
-        // default 0.25 m voxels): every new voxel is represented and the old
-        // three points remain visible — the display grows beyond the old
-        // 12,000 cap instead of thinning the earlier model.
+        // 26,000 points in a wide new region (50 cm grid → all distinct even at
+        // the v0.24 default 超密 0.08 m voxels): every new voxel is represented
+        // and the old three points remain visible — the display grows beyond
+        // the old 12,000 cap instead of thinning the earlier model.
         final burst = <List<double>>[
           for (var i = 0; i < 26000; i++)
             <double>[(i % 500) * 0.5, 10.0, (i ~/ 500) * 0.5],
@@ -679,9 +701,8 @@ void main() {
           reason: 'old (3,6,9) point kept',
         );
 
-        // A new point inside an already-occupied voxel is ignored for display;
-        // the older representative is kept (no replace/evict) while the raw
-        // point is still retained for future density changes.
+        // A new point in a new 0.08 m voxel is represented for display while
+        // the raw point is retained; the old representatives stay (no evict).
         c.appendLivePreviewPoints(
           _previewBytes(<List<double>>[
             <double>[0.10, 0.10, 0.10],
@@ -689,13 +710,24 @@ void main() {
           totalPoints: 26004,
         );
         await _flush();
-        expect(c.displayPointCount, 26003);
+        expect(c.displayPointCount, 26004);
         expect(c.sourcePointCount, 26004);
         expect(
           c.renderedPoints.first.position.x,
           0.0,
           reason: 'old origin representative stays',
         );
+        // Coarsening to 标准 merges the new point into an already-occupied
+        // 0.25 m voxel: the older representative is kept and the new raw point
+        // is still retained for later finer density changes.
+        c.setDisplayDensity(ViewerDensity.standard);
+        await _flush();
+        expect(c.displayPointCount, 26003);
+        expect(c.sourcePointCount, 26004);
+        expect(c.renderedPoints.first.position.x, 0.0);
+        c.setDisplayDensity(ViewerDensity.ultra);
+        await _flush();
+        expect(c.displayPointCount, 26004);
 
         // Loading the final saved PCD keeps the camera and uses the same
         // density rule on all parser points (12-point fake cloud).
@@ -733,24 +765,17 @@ void main() {
         ];
         c.appendLivePreviewPoints(_previewBytes(grid), totalPoints: 10003);
         await _flush();
-        // standard 0.25 m → 2,307 occupied voxels incl. the 3 old points.
-        expect(c.displayPointCount, 2307);
+        // v0.24 default 超密 0.08 m: all 10,000 grid points are distinct at
+        // 0.08 m + the 3 old points → 10,003 displayed; raw source retained.
+        expect(c.settings.density, ViewerDensity.ultra);
+        expect(c.displayPointCount, 10003);
         expect(c.sourcePointCount, 10003);
         expect(c.isLivePreview, isTrue);
 
         c.camera.update(userScale: 4.2, rotationX: 18);
-
-        // Finer: all 10,000 grid points are distinct at 0.08 m + 3 old → 10,003.
-        c.setDisplayDensity(ViewerDensity.ultra);
-        await _flush();
-        expect(c.settings.density, ViewerDensity.ultra);
-        expect(c.displayPointCount, 10003);
-        expect(c.sourcePointCount, 10003);
         expect(c.renderedPointCount, 10003);
-        expect(c.userScale, 4.2, reason: 'density change keeps camera');
         expect(c.rotationX, 18);
-        expect(c.isLivePreview, isTrue);
-        // Old points are still there after the finer re-sample.
+        // Old points are still there at the highest density.
         expect(
           c.renderedPoints.any(
             (p) =>
@@ -761,8 +786,17 @@ void main() {
           isTrue,
         );
 
-        // Coarser: old + new area merged → 903 voxels; coverage retained, no
-        // fallback to the old point-count/halving scheme.
+        // Coarser 标准 0.25 m: old + new area merged → 2,307 occupied voxels;
+        // coverage retained, camera kept, no fallback to point-count/halving.
+        c.setDisplayDensity(ViewerDensity.standard);
+        await _flush();
+        expect(c.displayPointCount, 2307);
+        expect(c.sourcePointCount, 10003);
+        expect(c.renderedPointCount, 2307);
+        expect(c.userScale, 4.2, reason: 'density change keeps camera');
+        expect(c.rotationX, 18);
+
+        // Coarser still 稀疏 → 903 voxels; the old area stays represented.
         c.setDisplayDensity(ViewerDensity.sparse);
         await _flush();
         expect(c.displayPointCount, 903);
@@ -770,12 +804,14 @@ void main() {
         expect(c.renderedPoints.any((p) => p.position.x == 0.0), isTrue);
         expect(c.renderedPointCount, 903);
 
-        // The raw points are still retained for another finer change.
-        c.setDisplayDensity(ViewerDensity.standard);
+        // The raw points are still retained: back to the highest density
+        // restores all 10,003 representations.
+        c.setDisplayDensity(ViewerDensity.ultra);
         await _flush();
-        expect(c.displayPointCount, 2307);
+        expect(c.displayPointCount, 10003);
         expect(c.sourcePointCount, 10003);
         expect(c.userScale, 4.2);
+        expect(c.rotationX, 18);
       },
     );
 
@@ -1086,6 +1122,275 @@ void main() {
       },
     );
   });
+
+  group(
+    'PointCloudViewerController — orthographic default & follow range modes (v0.24)',
+    () {
+      test(
+        'projection: orthographic by default (depth does not change screen position), 透视 toggle changes depth projection, picking uses the same projection, restoreDefaults returns to orthographic',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          c.updateViewerSize(const Size(2400, 1080));
+          await c.loadSnapshot('/fake/a.pcd');
+          expect(
+            c.perspective,
+            isFalse,
+            reason: 'v0.24 default = orthographic (no perspective distortion)',
+          );
+          Offset proj(double x, double y, double z) =>
+              c.projectToScreen(vm.Vector3(x, y, z))!;
+          // A camera tilt means viewer z is not exactly the depth axis, but an
+          // orthographic projection is still affine: the screen midpoint of two
+          // points equals the average of their screen positions (no perspective
+          // divide / foreshortening). Perspective breaks this linearity.
+          void expectOrthographic(String why) {
+            final a = proj(8, 0, 4);
+            final b = proj(8, 0, 14);
+            final m = proj(8, 0, 9);
+            expect(m.dx, closeTo((a.dx + b.dx) / 2, 1e-9), reason: why);
+            expect(m.dy, closeTo((a.dy + b.dy) / 2, 1e-9), reason: why);
+          }
+
+          expectOrthographic(
+            'default orthographic: affine screen mapping, no perspective divide',
+          );
+          final near = proj(8, 0, 4);
+          final far = proj(8, 0, 14);
+          expect(near, isNotNull);
+          expect(far, isNotNull);
+
+          c.setPerspective(true);
+          expect(c.perspective, isTrue);
+          final pNear = proj(8, 0, 4);
+          final pFar = proj(8, 0, 14);
+          final pMid = proj(8, 0, 9);
+          expect(
+            pNear,
+            isNot(pFar),
+            reason: 'perspective projection makes far points converge',
+          );
+          expect((pFar - pNear).distance, greaterThan(0.5));
+          expect(
+            (pMid.dx - (pNear.dx + pFar.dx) / 2).abs(),
+            greaterThan(1e-3),
+            reason: 'perspective screen mapping is not affine',
+          );
+
+          // Back to orthographic: affine again (no perspective foreshortening).
+          c.setPerspective(false);
+          expect(c.perspective, isFalse);
+          expectOrthographic('back to orthographic');
+
+          // Picking / polygon projection read the same projection: a double tap
+          // on the projected point picks it even after toggling.
+          c.setPerspective(true);
+          c.updateViewerSize(const Size(2400, 1080));
+          // Project an actual cloud point (viewer (9, 3, 0)) and pick it back.
+          final projected = c.projectToScreen(vm.Vector3(9, 3, 0))!;
+          c.pickPivotAt(projected);
+          expect(
+            c.pivotSource,
+            isNot(vm.Vector3.zero()),
+            reason: 'projection is used consistently for picking',
+          );
+          c.resetPivot();
+
+          // restoreDefaults resets projection to orthographic (and density ultra).
+          c.setPerspective(true);
+          await c.restoreDefaults();
+          await _flush();
+          expect(c.perspective, isFalse);
+          expect(c.settings.density, ViewerDensity.ultra);
+          expectOrthographic('restoreDefaults returns to orthographic');
+        },
+      );
+
+      test(
+        'follow ranges 室内 1m / 标准 5m / 室外 10m: bounds, ring radius, axis length, local-sphere render cull and global fallback; display/source counts stay full; choice persists while follow is off',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot(
+            '/fake/a.pcd',
+          ); // 12 points at source x 1..12, z -1..4.5, y 0
+          expect(c.displayPointCount, 12);
+          expect(c.renderedPointCount, 12);
+          expect(c.followRange, ViewerFollowRange.standard);
+          expect(c.followRangeMeters, 5.0);
+
+          c.setFollowEnabled(true);
+          c.updateLivePose(vm.Vector3(4, 0, 1)); // viewer pivot = (4, 1, 0)
+          expect(c.followActive, isTrue);
+          expect(c.pivotSource, vm.Vector3(4, 0, 1));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          expect(c.userScale, 3.0);
+
+          const ringColor = Color(0x6600E5FF);
+          List<Line3D> ringOf(List<Model3D> figures) => _innerFigures(
+            figures,
+          ).whereType<Line3D>().where((l) => l.color == ringColor).toList();
+          Line3D redAxis(List<Model3D> figures) => _innerFigures(
+            figures,
+          ).whereType<Line3D>().firstWhere((l) => l.color == Colors.red);
+
+          // Standard 5 m: points within 5 m of (4,1,0) in viewer coords → 8 of 12.
+          expect(c.followRangeMeters, 5.0);
+          expect(
+            c.renderedPointCount,
+            8,
+            reason: 'local-sphere render cull at 5 m around the pose',
+          );
+          expect(
+            c.displayPointCount,
+            12,
+            reason: 'display set unchanged: local cull is render-only',
+          );
+          expect(c.sourcePointCount, 12);
+          var figures = c.buildFigures();
+          expect(ringOf(figures), hasLength(40));
+          final ring5 = ringOf(figures).first;
+          expect(
+            math.sqrt(
+              math.pow(ring5.a.x - 4, 2) +
+                  math.pow(ring5.a.y - 1, 2) +
+                  math.pow(ring5.a.z, 2),
+            ),
+            closeTo(5.0, 1e-9),
+            reason: 'ring centred on the current pose with radius = range',
+          );
+          final axis5 = redAxis(figures);
+          expect(
+            (axis5.b - axis5.a).length,
+            closeTo(4.0, 1e-9),
+            reason: 'follow axis length = 0.8 × range',
+          );
+          expect((axis5.a - vm.Vector3(4, 1, 0)).length, closeTo(0.0, 1e-9));
+          // All rendered points are inside the 5 m sphere (far ones culled).
+          expect(
+            c.renderedPoints.every((p) {
+              final d = p.position - vm.Vector3(4, 1, 0);
+              return d.length <= 5.0001;
+            }),
+            isTrue,
+          );
+
+          // 室内 1 m: bounds ±3 (1 m radius at 3×), ring radius 1, axis 0.8 m.
+          // Render cull keeps a 3.5 m minimum local context sphere (the 1 m
+          // window actually spans ~2 m half-height, so culling at 1 m was
+          // almost empty) → 6 of the 12 fake points are painted.
+          expect(kViewerFollowMinRenderRadiusMeters, 3.5);
+          c.setFollowRange(ViewerFollowRange.indoor);
+          expect(c.followRange, ViewerFollowRange.indoor);
+          expect(c.followRangeMeters, 1.0);
+          expect(c.sceneBounds.max.x, closeTo(3.0, 1e-9));
+          expect(c.pivotSource, vm.Vector3(4, 0, 1));
+          expect(c.userScale, 3.0);
+          expect(
+            c.renderedPointCount,
+            6,
+            reason: 'indoor keeps a 3.5 m local context sphere',
+          );
+          expect(
+            c.renderedPoints.every((p) {
+              final d = p.position - vm.Vector3(4, 1, 0);
+              return d.length <= 3.5001;
+            }),
+            isTrue,
+          );
+          expect(
+            c.displayPointCount,
+            12,
+            reason: 'display/source sets stay complete (render-only cull)',
+          );
+          figures = c.buildFigures();
+          final ring1 = ringOf(figures).first;
+          expect(
+            math.sqrt(
+              math.pow(ring1.a.x - 4, 2) +
+                  math.pow(ring1.a.y - 1, 2) +
+                  math.pow(ring1.a.z, 2),
+            ),
+            closeTo(1.0, 1e-9),
+          );
+          expect(
+            (redAxis(figures).b - redAxis(figures).a).length,
+            closeTo(0.8, 1e-9),
+          );
+
+          // 室外 10 m: bounds ±30 (10 m radius at 3×), ring 10 m, axis 8 m,
+          // all 12 points (the whole small fake cloud is inside 10 m).
+          c.setFollowRange(ViewerFollowRange.outdoor);
+          expect(c.followRangeMeters, 10.0);
+          expect(c.sceneBounds.max.x, closeTo(30.0, 1e-9));
+          expect(c.renderedPointCount, 12);
+          expect(c.displayPointCount, 12);
+          figures = c.buildFigures();
+          final ring10 = ringOf(figures).first;
+          expect(
+            math.sqrt(
+              math.pow(ring10.a.x - 4, 2) +
+                  math.pow(ring10.a.y - 1, 2) +
+                  math.pow(ring10.a.z, 2),
+            ),
+            closeTo(10.0, 1e-9),
+          );
+          expect(
+            (redAxis(figures).b - redAxis(figures).a).length,
+            closeTo(8.0, 1e-9),
+          );
+          expect(
+            c.pivotSource,
+            vm.Vector3(4, 0, 1),
+            reason: 'range change re-applies default camera, pose stays pivot',
+          );
+
+          // 坐标轴 off hides ring + axes, but the local render cull still applies.
+          c.setFollowRange(ViewerFollowRange.standard);
+          c.setShowAxes(false);
+          figures = c.buildFigures();
+          expect(ringOf(figures), isEmpty);
+          expect(c.renderedPointCount, 8);
+          c.setShowAxes(true);
+
+          // 全局 (follow OFF): every active point is rendered again, pivot
+          // origin, whole-map bounds, no ring; display/source counts unchanged.
+          c.setFollowEnabled(false);
+          expect(c.followActive, isFalse);
+          expect(c.pivotSource, vm.Vector3.zero());
+          expect(c.renderedPointCount, 12);
+          expect(c.displayPointCount, 12);
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(ringOf(c.buildFigures()), isEmpty);
+
+          // Range choice is stored while follow is off, and applies on ON.
+          c.setFollowRange(ViewerFollowRange.indoor);
+          expect(c.followActive, isFalse);
+          expect(
+            c.renderedPointCount,
+            12,
+            reason: 'global mode always renders the whole cloud',
+          );
+          c.setFollowEnabled(true);
+          expect(c.followActive, isTrue);
+          expect(c.pivotSource, vm.Vector3(4, 0, 1));
+          expect(c.sceneBounds.max.x, closeTo(3.0, 1e-9));
+          expect(
+            c.renderedPointCount,
+            6,
+            reason: 'indoor 3.5 m context sphere applies again on ON',
+          );
+          expect(c.followRange, ViewerFollowRange.indoor);
+
+          // A range change while active keeps the pose as pivot and re-centres.
+          c.setFollowRange(ViewerFollowRange.outdoor);
+          expect(c.pivotSource, vm.Vector3(4, 0, 1));
+          expect(c.renderedPointCount, 12);
+          expect(c.sceneBounds.max.x, closeTo(30.0, 1e-9));
+        },
+      );
+    },
+  );
 }
 
 Iterable<Model3D> _innerFigures(List<Model3D> figures) =>

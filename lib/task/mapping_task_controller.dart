@@ -98,6 +98,23 @@ class MappingTaskController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Follow range mode (0.24): **室内 1m / 标准 5m / 室外 10m**. Default
+  /// [ViewerFollowRange.standard] (the 0.23 default); the operator's choice
+  /// **persists across new tasks** (unlike the follow ON preference which
+  /// resets to ON), so an outdoor operator only picks 室外 10m once.
+  ViewerFollowRange _followRange = ViewerFollowRange.standard;
+  ViewerFollowRange get followRange => _followRange;
+
+  /// Changes the local view range / rendered sphere / ring radius. While
+  /// following, the camera returns to its default view around the latest pose
+  /// at the chosen range (1 / 5 / 10 m short-side radius at 3.0×).
+  void setFollowRange(ViewerFollowRange range) {
+    if (_followRange == range) return;
+    _followRange = range;
+    _viewer.setFollowRange(range);
+    notifyListeners();
+  }
+
   // --- smooth preview / trajectory state -------------------------------------------------------
   int _taskSeq = 0;
   bool _previewInFlight = false;
@@ -138,8 +155,8 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.23.0';
-  int _build = 32;
+  String _version = '0.24.0';
+  int _build = 33;
 
   // --- import-test replay state -------------------------------------------------------------
   String? _lastReplayPath;
@@ -427,6 +444,7 @@ class MappingTaskController extends ChangeNotifier {
     _trajectoryPointCount = 0;
     _followPose = true;
     _viewer.clear();
+    _viewer.setFollowRange(_followRange);
     _viewer.setFollowEnabled(_followPose);
     notifyListeners();
 

@@ -233,14 +233,11 @@ class LiveTerminalDock extends StatelessWidget {
                     value: elapsed,
                     valueKey: const ValueKey<String>('live-dock-elapsed'),
                   ),
-                  // 跟随位姿 — windowed terminal dock for live-mapping tasks
-                  // only (hidden for 保存录包 archive tasks).
+                  // 跟随位姿 + 视野模式 — windowed terminal dock for
+                  // live-mapping tasks only (hidden for 保存录包 archive).
                   if (live) ...<Widget>[
                     const SizedBox(height: 6),
-                    FollowPoseRow(
-                      following: task.followPose,
-                      onChanged: task.setFollowPose,
-                    ),
+                    FollowControls(task: task),
                   ],
                 ],
               ),

@@ -94,9 +94,10 @@ enum ViewerDensity {
   String get chipLabel => '$label ${voxelMeters.toStringAsFixed(2)}m';
 }
 
-/// Default density: `标准 0.25 m` (~one point per 25 cm voxel). Chosen to keep
-/// the live 10 Hz preview smooth on the emulator while covering the whole map.
-const ViewerDensity kViewerDefaultDensity = ViewerDensity.standard;
+/// Default density: `超密 0.08 m` — the highest preset (0.24 user feedback:
+/// default to the highest density so surfaces and boundaries read clearly
+/// while modelling). Users can still pick 稀疏/标准/密集 for speed.
+const ViewerDensity kViewerDefaultDensity = ViewerDensity.ultra;
 
 /// How display points are coloured. Default is Capture's distance colouring.
 enum ViewerColorMode {
@@ -141,7 +142,8 @@ class ViewerSettings {
        );
 
   /// Defaults = Capture viewer: point width 1.2, distance colouring, black
-  /// background, axes on, trajectory overlay on, standard voxel density.
+  /// background, axes on, trajectory overlay on, highest (超密 0.08 m) voxel
+  /// density.
   static const ViewerSettings defaults = ViewerSettings();
 
   final double pointWidth;

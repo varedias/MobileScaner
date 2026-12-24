@@ -14,9 +14,16 @@ import 'widgets/pt_buttons.dart';
 /// Everything here drives [PointCloudViewerController]:
 /// point size 1.0–5.0 (default 1.2), colouring (distance = default / height /
 /// flat; the on-canvas legend/hint box stays removed), background (pure black =
-/// Capture default / deep blue), axes switch, trajectory show/hide switch, and
-/// point-cloud **density** (稀疏 0.40m / 标准 0.25m / 密集 0.15m / 超密 0.08m —
-/// voxel spacing, not a point-count cap).
+/// Capture default / deep blue), axes switch, trajectory show/hide switch,
+/// **projection** switch (v0.24: `透视投影` off by default = 正交投影, boundaries
+/// clearer; on = perspective), and point-cloud **density** (稀疏 0.40m /
+/// 标准 0.25m / 密集 0.15m / 超密 0.08m — voxel spacing, not a point-count cap;
+/// v0.24 default = 超密 0.08m, the highest preset).
+///
+/// 投影开关 `viewer-toggle-perspective` 位于「点云显示」区（两种布局都有）：
+/// 默认关 = `正交`（平行边不汇聚、边界更清晰）；开 = `透视`（近大远小）。
+/// 它只切换 `controller.setPerspective`，不改 ViewerSettings / 点云 / 相机 /
+/// 旋转中心 / 选区；`restoreDefaults()` 会把它重置回正交（默认关）。
 ///
 /// Two layouts (v0.22 「显示」与「地图工具」拆分为两个浮窗):
 ///  * [includeMapTools] = true（默认，实时建图页）：保持旧的完整面板 —— 以上
@@ -130,6 +137,11 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
               title: '轨迹',
               value: s.showTrajectory,
               onChanged: c.setShowTrajectory,
+            ),
+            // v0.24 投影：默认关 = 正交投影（边界更清晰）；开 = 透视投影。
+            _PerspectiveToggleRow(
+              perspective: c.perspective,
+              onChanged: c.setPerspective,
             ),
           ],
         ),
@@ -425,6 +437,108 @@ class ViewerInfoRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 「透视投影」开关行（v0.24，位于「点云显示」区；完整面板与回看「显示」
+/// 浮窗共用）。
+///
+///  * 默认关闭 = **正交投影**：平行边不汇聚、近远面不重叠，边界 / 表面
+///    更清晰（配合默认最高密度「超密 0.08m」）；
+///  * 打开 = Capture 旧透视投影（近大远小）。
+///
+/// 整行可点（[InkWell]，key `viewer-toggle-perspective`）；右侧依次是当前
+/// 模式文字 `正交` / `透视`（key `viewer-perspective-value`）与装饰性
+/// [Switch]（用 [IgnorePointer] 包住，点击穿透到整行，避免一次点击切换两次；
+/// 状态由 `controller.perspective` 驱动）。下方小字说明当前模式
+/// （key `viewer-perspective-caption`，关 = `关：正交（边界更清晰）`）。
+class _PerspectiveToggleRow extends StatelessWidget {
+  const _PerspectiveToggleRow({
+    required this.perspective,
+    required this.onChanged,
+  });
+
+  final bool perspective;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = perspective ? '透视' : '正交';
+    final caption = perspective ? '开：透视（近大远小）' : '关：正交（边界更清晰）';
+    return Semantics(
+      container: true,
+      toggled: perspective,
+      enabled: true,
+      label: '透视投影，$caption',
+      child: ExcludeSemantics(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const ValueKey<String>('viewer-toggle-perspective'),
+            onTap: () => onChanged(!perspective),
+            borderRadius: BorderRadius.circular(10),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 46),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '透视投影',
+                            style: PtText.body.copyWith(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: PtColors.text,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            caption,
+                            key: const ValueKey<String>(
+                              'viewer-perspective-caption',
+                            ),
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              height: 1.35,
+                              color: PtColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      mode,
+                      key: const ValueKey<String>('viewer-perspective-value'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                        color: perspective ? PtColors.accent : PtColors.muted,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    // 装饰性 Switch：不接收指针事件（点击穿透到整行 InkWell），
+                    // 避免一次点击切换两次；状态与模式文字一起由整行切换。
+                    IgnorePointer(
+                      child: Switch(
+                        value: perspective,
+                        onChanged: (value) => onChanged(value),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -40,8 +40,10 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     required List<Model3D> Function() figuresBuilder,
     required vm.Aabb3 Function() boundsBuilder,
     required Listenable repaint,
+    bool Function()? perspectiveBuilder,
   }) : _figuresBuilder = figuresBuilder,
        _boundsBuilder = boundsBuilder,
+       _usePerspective = perspectiveBuilder ?? (() => config.perspective),
        super(repaint: repaint) {
     scenePainterCreations++;
   }
@@ -49,8 +51,14 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
   /// Shared ditredi camera (rotation / translation / userScale / modelScale).
   final DiTreDiController camera;
 
-  /// Viewer config (perspective / default point width / colours).
+  /// Viewer config (default point width / colours; projection comes from
+  /// [_usePerspective] so 正交/透视 can be toggled without recreating the
+  /// painter).
   final DiTreDiConfig config;
+
+  /// Live projection getter: true = perspective, false = orthographic (0.24
+  /// default). Read on every paint so toggling 透视投影 only needs a repaint.
+  final bool Function() _usePerspective;
 
   final List<Model3D> Function() _figuresBuilder;
   final vm.Aabb3 Function() _boundsBuilder;
@@ -107,7 +115,7 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     final scale = camera.scale;
 
     _matrix.setIdentity();
-    if (config.perspective) _matrix.setEntry(3, 2, -0.001);
+    if (_usePerspective()) _matrix.setEntry(3, 2, -0.001);
     _matrix
       ..translateByDouble(camera.translation.dx, camera.translation.dy, 0, 1.0)
       ..translateByDouble(-dx * scale, dy * scale, dz * scale, 1.0)

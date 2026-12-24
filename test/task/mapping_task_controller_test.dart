@@ -117,7 +117,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.23.0');
+      expect(task.version, '0.24.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -215,7 +215,7 @@ void main() {
       expect(task.lastSnapshotAt, isNotNull);
       expect(task.lastSnapshotPoints, viewer.displayPointCount);
       expect(task.lastSnapshotPoints, greaterThan(0));
-      expect(viewer.settings.density, ViewerDensity.standard);
+      expect(viewer.settings.density, ViewerDensity.ultra);
       expect(viewer.settings.showTrajectory, isTrue);
 
       // Stop: acquisition stops first, then native stop saves the final PCD and
@@ -965,6 +965,90 @@ void main() {
         expect(viewer.followEnabled, isTrue);
         expect(viewer.followActive, isFalse);
         expect(viewer.pivotSource, vm.Vector3.zero());
+        await task.stopTask();
+      },
+    );
+
+    test(
+      'follow range modes: 室内 1m / 标准 5m / 室外 10m set bounds+radius, render cull, and the chosen range persists across a new task while follow ON resets',
+      () async {
+        buildTask(
+          snapshotInterval: const Duration(seconds: 30),
+          previewInterval: const Duration(milliseconds: 5),
+        );
+        await task.bootstrap();
+        expect(task.followRange, ViewerFollowRange.standard);
+        expect(viewer.followRange, ViewerFollowRange.standard);
+        expect(task.followPose, isTrue);
+
+        await task.startReplay(pcapPath);
+        await _waitFor(() => task.phase == TaskPhase.capturing);
+        final csv = File('${cacheDir.path}/L_20261224_140831_H_trajectory.csv');
+        csv.writeAsStringSync(
+          'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms\n'
+          '1.0,1,4,5,6,0,0,0,1,0,1,1\n',
+        );
+        await _waitFor(
+          () => viewer.followActive,
+          reason: 'follow pose from the tracked CSV',
+        );
+        expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
+        expect(viewer.followRangeMeters, 5.0);
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+
+        // 室内 1 m: visible radius 1 m, local bounds ±3 (3.0× zoom), ring 1 m.
+        task.setFollowRange(ViewerFollowRange.indoor);
+        expect(task.followRange, ViewerFollowRange.indoor);
+        expect(viewer.followRange, ViewerFollowRange.indoor);
+        expect(viewer.followRangeMeters, 1.0);
+        expect(
+          viewer.pivotSource,
+          vm.Vector3(4, 5, 6),
+          reason: 'range change keeps the current pose as pivot',
+        );
+        expect(viewer.sceneBounds.max.x, closeTo(3.0, 1e-9));
+        expect(viewer.userScale, kViewerDefaultUserScale);
+
+        // 室外 10 m: visible radius 10 m, local bounds ±30.
+        task.setFollowRange(ViewerFollowRange.outdoor);
+        expect(task.followRange, ViewerFollowRange.outdoor);
+        expect(viewer.followRangeMeters, 10.0);
+        expect(viewer.sceneBounds.max.x, closeTo(30.0, 1e-9));
+        expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
+
+        // Stop → new task: follow ON resets true, but the operator's range
+        // choice (室外 10 m) is kept for the next task.
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+        expect(
+          viewer.sceneBounds.max.x,
+          closeTo(30.0, 1e-9),
+          reason: 'final PCD load keeps the local outdoor follow window',
+        );
+        await task.startReplay(pcapPath);
+        await _waitFor(() => task.phase == TaskPhase.capturing);
+        expect(task.followPose, isTrue, reason: 'follow resets ON per task');
+        expect(
+          task.followRange,
+          ViewerFollowRange.outdoor,
+          reason: 'range mode persists across new tasks',
+        );
+        expect(viewer.followRange, ViewerFollowRange.outdoor);
+        expect(viewer.followRangeMeters, 10.0);
+
+        csv.writeAsStringSync(
+          'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms\n'
+          '1.0,1,4,5,6,0,0,0,1,0,1,1\n',
+        );
+        await _waitFor(() => viewer.followActive);
+        expect(viewer.sceneBounds.max.x, closeTo(30.0, 1e-9));
+        expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
+
+        // Switching back to standard while active re-centres at 5 m / ±15.
+        task.setFollowRange(ViewerFollowRange.standard);
+        expect(viewer.followRangeMeters, 5.0);
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
         await task.stopTask();
       },
     );

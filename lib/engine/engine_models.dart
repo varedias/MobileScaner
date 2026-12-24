@@ -104,7 +104,7 @@ class MappingBootstrap {
       cacheDir: _string(json['cacheDir']).trim(),
       filesDir: _string(json['filesDir']).trim(),
       externalFilesDir: _string(json['externalFilesDir']).trim(),
-      version: _string(json['version'], '0.23.0').trim(),
+      version: _string(json['version'], '0.24.0').trim(),
       build: _int(json['build']),
       defaultPointPort: _int(json['defaultPointPort'], 56311),
       defaultImuPort: _int(json['defaultImuPort'], 56411),

@@ -469,6 +469,15 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                       right: 10,
                       child: _buildRightInfoCorner(size.width),
                     ),
+                  // Standalone 退出全屏 — always visible in fullscreen, including
+                  // while the 控制 panel, 状态 / 显示 overlays or the result card
+                  // are open. (Right-docked overlays never cover this corner.)
+                  if (_fullscreenActive)
+                    Positioned(
+                      top: 8,
+                      left: 10,
+                      child: _ExitFullscreenButton(onTap: _exitFullscreen),
+                    ),
                   _buildOverlay(context, size),
                 ],
               ),
@@ -519,7 +528,15 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                 Positioned(
                   top: 8,
                   left: 10,
-                  child: _FullscreenControlButton(onTap: _openControl),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _FullscreenControlButton(onTap: _openControl),
+                      const SizedBox(width: 6),
+                      // Standalone 退出全屏 pill (v0.24) — never inside 控制.
+                      _ExitFullscreenButton(onTap: _exitFullscreen),
+                    ],
+                  ),
                 ),
                 Positioned(
                   top: 8,
@@ -659,7 +676,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             onStatus: _openStatus,
             onDisplay: _openDisplay,
             onFit: _fitViewer,
-            onExitFullscreen: _exitFullscreen,
           );
         } else {
           content = LiveTerminalControlPanel(
@@ -670,18 +686,23 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             onStatus: _openStatus,
             onDisplay: _openDisplay,
             onFit: _fitViewer,
-            onExitFullscreen: _exitFullscreen,
           );
         }
-        // Floating control card: **left-docked** near the top-left (under the
-        // 控制 pill), content-sized white card (maxHeight = page - 20, scrolls
-        // inside at 800×360 / 1.3×). The right info rail stays visible beside it;
-        // the canvas centre between the two stays clear.
+        // Floating control card: **left-docked**, content-sized white card.
+        // Leaves the top-left strip free for the standalone 退出全屏 button
+        // (stays visible & tappable while the panel is open): top = 46, below
+        // the 控制 / 退出全屏 pills (top 8 + 32 high + 6 gap). Scrolls inside at
+        // 800×360 / 1.3×. The right info corner stays visible beside it; the
+        // canvas centre between the two stays clear.
+        final controlTop = 46.0;
         return Positioned(
           left: 10,
-          top: 10,
+          top: controlTop,
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
+            constraints: BoxConstraints(
+              maxWidth: width,
+              maxHeight: math.max(120.0, size.height - controlTop - 10.0),
+            ),
             child: OverlayPanel(
               key: const ValueKey<String>('live-overlay-control'),
               title: '控制',
@@ -1174,6 +1195,64 @@ class _FullscreenControlButton extends StatelessWidget {
                   SizedBox(width: 5),
                   Text(
                     '控制',
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                      color: PtColors.accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Standalone white 「退出全屏」 pill at the top-left of the fullscreen canvas
+/// (v0.24): separated from the 控制 panel, always visible & tappable whenever
+/// fullscreen chrome or a fullscreen overlay / result is shown. Key
+/// `live-exit-fullscreen` (the only instance — removed from the 控制 panel).
+class _ExitFullscreenButton extends StatelessWidget {
+  const _ExitFullscreenButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '退出全屏，显示标签栏和侧边控制面板',
+      child: ExcludeSemantics(
+        child: Material(
+          color: const Color(0xF7FFFFFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: PtColors.border),
+          ),
+          elevation: 3,
+          shadowColor: Colors.black.withValues(alpha: 0.45),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey<String>('live-exit-fullscreen'),
+            onTap: onTap,
+            child: const Padding(
+              padding: EdgeInsets.fromLTRB(9, 7, 10, 7),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.fullscreen_exit_rounded,
+                    size: 16,
+                    color: PtColors.accent,
+                  ),
+                  SizedBox(width: 5),
+                  Text(
+                    '退出全屏',
                     maxLines: 1,
                     style: TextStyle(
                       fontSize: 12.5,

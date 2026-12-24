@@ -253,7 +253,7 @@ MappingBootstrap defaultMappingBootstrap({
     cacheDir: cacheDir ?? '',
     filesDir: filesDir ?? '',
     externalFilesDir: externalFilesDir ?? '',
-    version: '0.23.0',
-    build: 32,
+    version: '0.24.0',
+    build: 33,
   );
 }
