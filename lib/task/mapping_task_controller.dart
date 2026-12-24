@@ -88,7 +88,7 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.18.0';
+  String _version = '0.19.0';
   int _build = 25;
 
   // --- import-test replay state -------------------------------------------------------------

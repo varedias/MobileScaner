@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
 import '../../theme.dart';
 
@@ -326,6 +326,67 @@ class LiveInfoRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Light "waiting for data" placeholder shown instead of the black viewer
+/// whenever there is no cloud yet: idle without data, starting / capturing /
+/// replay / archive before the first snapshot. Text is exactly `等待数据输入`
+/// (key `live-waiting-radar`); root key `live-empty-placeholder`. No prose.
+///
+/// [onTap] is wired while an overlay is open so tapping the uncovered canvas
+/// (which is this placeholder) still closes the overlay.
+class LiveEmptyCanvas extends StatelessWidget {
+  const LiveEmptyCanvas({super.key, this.onTap});
+
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Container(
+      key: const ValueKey<String>('live-empty-placeholder'),
+      color: const Color(0xFFF8FAFC),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 46,
+            height: 46,
+            decoration: const BoxDecoration(
+              color: Color(0xFFEEF3F8),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.radar_rounded,
+              size: 24,
+              color: PtColors.faint,
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            '等待数据输入',
+            key: ValueKey<String>('live-waiting-radar'),
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+              color: PtColors.muted,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (onTap == null) return content;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: content,
     );
   }
 }

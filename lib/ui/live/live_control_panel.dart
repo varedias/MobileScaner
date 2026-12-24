@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
 import '../../task/mapping_task_controller.dart';
@@ -12,8 +12,8 @@ import 'live_widgets.dart';
 /// stopping, live, archive or replay).
 ///
 /// Everything the operator needs while the canvas owns the screen:
-///  * replay progress block (replay only) / metrics strip / elapsed + task
-///    name / short 等待数据 chip (live only);
+///  * replay progress block (replay only) / metrics strip (control-* keys while
+///    the right rail keeps the canonical live-metric-* keys) / elapsed + task name;
 ///  * prominent amber 停止并保存 PCD / 停止并保存录包 (disabled with progress
 ///    labels while starting / stopping);
 ///  * compact secondary actions: 状态 · 显示 · 适配 · 退出全屏.
@@ -53,16 +53,9 @@ class LiveActiveControlPanel extends StatelessWidget {
             LiveReplayBlock(task: task),
             const SizedBox(height: 8),
           ],
-          LiveMetricsStrip(task: task),
+          LiveMetricsStrip(task: task, keyPrefix: 'control-'),
           const SizedBox(height: 7),
           LiveSessionLine(task: task),
-          if (task.waitingForRadar) ...<Widget>[
-            const SizedBox(height: 6),
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: LiveWaitingChip(),
-            ),
-          ],
           const SizedBox(height: 10),
           LiveActionButton(
             key: const ValueKey<String>('live-stop'),
@@ -213,7 +206,7 @@ class LiveTerminalControlPanel extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 8),
-          LiveMetricsStrip(task: task),
+          LiveMetricsStrip(task: task, keyPrefix: 'control-'),
           const SizedBox(height: 7),
           LiveSessionLine(task: task),
           const SizedBox(height: 10),

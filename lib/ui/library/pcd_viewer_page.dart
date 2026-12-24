@@ -15,20 +15,28 @@ import '../widgets/overlay_panel.dart';
 
 /// 建图成果（`.pcd`）的查看页（Capture 浅色外壳 + 黑色点云画布）。
 ///
-/// 结构与 Capture PCD 查看器一致：
-///  * 白色顶栏：返回、文件名、右侧图标（适配 / 显示 / 分享）；
-///  * 白色 `数据概览` 卡片：`原始: N · 显示: M`（点按展开：渲染 / 大小 /
-///    格式 / 旋转中心 / 着色）；无数据时隐藏；
-///  * 黑色 [PointCloudViewer] 画布（与实时建图共用同一组件）：**不叠加任何
-///    图例 / LegendCard**，画布保持干净；右下仅 `适配`（白）与 `显示`（蓝）
-///    胶囊按钮；
+/// 两种显示模式（默认**窗口模式**）：
+///  * **窗口模式**：白色顶栏（返回 + 文件名）、白色 `数据概览` 卡片
+///    （`原始: N · 显示: M`，点按展开：渲染 / 大小 / 格式 / 旋转中心 /
+///    着色），下方黑色画布；
+///  * **全屏模式**：隐藏顶栏与数据概览，黑色 [PointCloudViewer] 铺满整个
+///    屏幕，右下工具保持可见；`全屏` ↔ `退出全屏` 切换，系统返回键先退出
+///    全屏（不弹页面），再返回才离开页面；退出全屏恢复顶栏 / 概览；
+///    查看器控制器、设置、选区、旋转中心与相机全部保持（不重新加载）。
+///
+/// 其它约定：
+///  * 黑色画布（实时 / 回看共用 [PointCloudViewer]）：**不叠加任何图例 /
+///    LegendCard**，画布中心保持干净；默认按**距离着色**（彩虹）显示，
+///    显示设置中可选 `距离着色`（默认）/ `高度着色` / `单色`；
+///  * 右下角常驻浮动工具簇（窗口 / 全屏两种模式同一位置）：
+///    `适配`（白，resetView）、`显示`（蓝，打开右侧显示面板）、`分享`（白，
+///    `share_plus`）、`全屏` / `退出全屏`（白）；无需先开菜单即可直接操作；
 ///  * `显示` 打开非模态 [OverlayPanel] + [ViewerSettingsPanel]（点大小 /
-///    着色（高度着色 / 单色 — v0.18 已移除距离着色）/ 背景 / 坐标轴 /
-///    显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 / 数据概览）；点未被
-///    遮挡的画布、面板返回 / 关闭、顶栏返回或系统返回都会先关闭面板；
+///    着色 / 背景 / 坐标轴 / 显示点数 / 自由选区 / 旋转中心归零 / 恢复默认 /
+///    数据概览）；全屏下同样可用，关闭后回到全屏画布与工具；点未被遮挡的
+///    画布、面板返回 / 关闭、系统返回都会先关闭面板；
 ///  * 加载 / 失败 / 空点云状态用浅色占位（无长说明），失败可重试；
-///  * 分享走 `share_plus`；页面自建控制器（测试可注入 [controller]），不触碰
-///    实时任务的查看器。
+///  * 页面自建控制器（测试可注入 [controller]），不触碰实时任务的查看器。
 class PcdViewerPage extends StatefulWidget {
   const PcdViewerPage({
     super.key,
@@ -57,6 +65,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   StreamSubscription<String>? _messageSub;
   bool _overlayOpen = false;
+  bool _isFullscreen = false;
   bool _overviewExpanded = false;
   bool _loadCompleted = false;
   int? _fileBytes;
@@ -155,10 +164,31 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
   }
 
-  /// 顶部返回箭头与系统返回键语义一致：先关设置面板，再退出页面。
+  /// 全屏切换：隐藏顶栏与数据概览，画布铺满；再次点击「退出全屏」恢复。
+  /// 只切换布局，不重建控制器、不重新加载点云（视图 / 设置 / 选区保持）。
+  void _toggleFullscreen() {
+    if (!_viewer.hasData) return;
+    setState(() {
+      _isFullscreen = !_isFullscreen;
+      // 进入 / 退出全屏时若设置面板开着，留在原面板（全屏下也支持）；这里不动。
+    });
+  }
+
+  /// 退出全屏（系统返回键 / 状态视图返回时使用），恢复顶栏与数据概览。
+  void _exitFullscreen() {
+    if (!_isFullscreen) return;
+    setState(() => _isFullscreen = false);
+  }
+
+  /// 返回语义：先关设置面板 → 再退出全屏 → 最后才离开页面。
+  /// 窗口模式下顶栏返回箭头使用它；全屏下顶栏隐藏，由系统返回键触发。
   void _handleBack() {
     if (_overlayOpen) {
       _closeOverlay();
+      return;
+    }
+    if (_isFullscreen) {
+      _exitFullscreen();
       return;
     }
     Navigator.of(context).maybePop();
@@ -191,50 +221,68 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final screen = MediaQuery.sizeOf(context);
     final isSide = screen.width > screen.height * 1.15 && screen.width >= 560;
     return PopScope(
-      canPop: !_overlayOpen,
+      // 面板打开 / 全屏时拦截系统返回：先关面板 → 再退出全屏 → 最后才出页面。
+      canPop: !_overlayOpen && !_isFullscreen,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _overlayOpen) _closeOverlay();
+        if (didPop) return;
+        if (_overlayOpen) {
+          _closeOverlay();
+        } else if (_isFullscreen) {
+          _exitFullscreen();
+        }
       },
       child: Scaffold(
         key: const ValueKey<String>('pcd-viewer-page'),
-        backgroundColor: CaptureColors.surface,
+        backgroundColor: _isFullscreen ? Colors.black : CaptureColors.surface,
         body: SafeArea(
+          // 全屏：不保留任何安全区留白，黑色画布铺满整屏。
+          top: !_isFullscreen,
           bottom: false,
+          left: !_isFullscreen,
+          right: !_isFullscreen,
           child: ListenableBuilder(
             listenable: _viewer,
             builder: (context, _) {
               final c = _viewer;
+              final insets = MediaQuery.paddingOf(context);
               final hasData = c.hasData;
               final loading = !hasData && (c.isLoading || !_loadCompleted);
               final failed = !hasData && !loading && c.lastError != null;
               final empty = !hasData && !loading && !failed;
-              // 画布上只保留右下「适配 / 显示」胶囊；不渲染 LegendCard（v0.18）。
-              final showChrome = hasData && !_overlayOpen;
+              // 画布上不渲染 LegendCard；右下工具簇在数据就绪且面板关闭时显示
+              // （窗口 / 全屏同一位置，不因全屏而隐藏）。
+              final showTools = hasData && !_overlayOpen;
 
               return Stack(
                 children: <Widget>[
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      _ViewerHeader(
-                        title: _title,
-                        onBack: _handleBack,
-                        onShare: () => unawaited(_share()),
-                        onFit: hasData ? c.resetView : null,
-                        onDisplay: hasData ? _toggleOverlay : null,
-                      ),
-                      if (hasData)
-                        _OverviewCard(
-                          controller: c,
-                          fileBytes: _fileBytes,
-                          expanded: _overviewExpanded,
-                          onToggle: _toggleOverview,
-                          pivotLabel: _pivotLabel(c),
+                      // 顶栏 / 概览用 Offstage 隐藏（而不是从 Column 的子节点里移除），
+                      // 保持子节点顺序稳定：点云画布的 State 与绘制器在进出全屏时
+                      // 被复用，相机 / 旋转中心 / 选区 / 设置全部原样保留，不重新加载。
+                      Offstage(
+                        offstage: _isFullscreen,
+                        child: _ViewerHeader(
+                          title: _title,
+                          onBack: _handleBack,
                         ),
+                      ),
+                      Offstage(
+                        offstage: _isFullscreen || !hasData,
+                        child: hasData
+                            ? _OverviewCard(
+                                controller: c,
+                                fileBytes: _fileBytes,
+                                expanded: _overviewExpanded,
+                                onToggle: _toggleOverview,
+                                pivotLabel: _pivotLabel(c),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
                       Expanded(
                         child: Stack(
                           fit: StackFit.expand,
@@ -282,45 +330,18 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                         ),
                                       ),
                               ),
-                            if (showChrome)
-                              Positioned(
-                                right: 12,
-                                bottom: 12 + bottomInset,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    CapturePillButton(
-                                      key: const ValueKey<String>(
-                                        'pcd-viewer-fit',
-                                      ),
-                                      label: '适配',
-                                      icon: Icons.fit_screen_rounded,
-                                      tone: CaptureButtonTone.surface,
-                                      height: 40,
-                                      radius: 14,
-                                      onPressed: c.resetView,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    CapturePillButton(
-                                      key: const ValueKey<String>(
-                                        'pcd-viewer-display',
-                                      ),
-                                      label: '显示',
-                                      icon: Icons.tune_rounded,
-                                      height: 40,
-                                      radius: 14,
-                                      onPressed: _toggleOverlay,
-                                    ),
-                                  ],
-                                ),
-                              ),
+                            if (showTools) _buildTools(c, insets),
                           ],
                         ),
                       ),
                     ],
                   ),
                   if (_overlayOpen)
-                    _buildOverlayPanel(size: screen, isSide: isSide),
+                    _buildOverlayPanel(
+                      size: screen,
+                      isSide: isSide,
+                      insets: insets,
+                    ),
                 ],
               );
             },
@@ -330,8 +351,72 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     );
   }
 
+  /// 右下角常驻浮动工具簇（窗口 / 全屏同一位置）：`适配`、`显示`、`分享`、
+  /// `全屏` / `退出全屏`。直接可见、无需先开菜单；用 [Wrap] 在极窄 / 大字体
+  /// 下自动换行并保持右对齐，避免横向溢出。
+  Widget _buildTools(PointCloudViewerController c, EdgeInsets insets) {
+    final maxWidth = math.min(520.0, MediaQuery.sizeOf(context).width - 24);
+    return Positioned(
+      right: 12 + insets.right,
+      bottom: 12 + insets.bottom,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            CapturePillButton(
+              key: const ValueKey<String>('pcd-viewer-fit'),
+              label: '适配',
+              icon: Icons.fit_screen_rounded,
+              tone: CaptureButtonTone.surface,
+              height: 40,
+              radius: 14,
+              onPressed: c.resetView,
+            ),
+            CapturePillButton(
+              key: const ValueKey<String>('pcd-viewer-display'),
+              label: '显示',
+              icon: Icons.tune_rounded,
+              height: 40,
+              radius: 14,
+              onPressed: _toggleOverlay,
+            ),
+            CapturePillButton(
+              key: const ValueKey<String>('pcd-viewer-share'),
+              label: '分享',
+              icon: Icons.ios_share_rounded,
+              tone: CaptureButtonTone.surface,
+              height: 40,
+              radius: 14,
+              onPressed: () => unawaited(_share()),
+            ),
+            CapturePillButton(
+              key: const ValueKey<String>('pcd-viewer-fullscreen'),
+              label: _isFullscreen ? '退出全屏' : '全屏',
+              icon: _isFullscreen
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              tone: CaptureButtonTone.surface,
+              height: 40,
+              radius: 14,
+              onPressed: _toggleFullscreen,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 非模态「显示设置」面板：横屏右侧停靠（几乎全高），极窄时贴底。
-  Widget _buildOverlayPanel({required Size size, required bool isSide}) {
+  /// 窗口 / 全屏均可用；位置避开全屏时的系统栏安全区。
+  Widget _buildOverlayPanel({
+    required Size size,
+    required bool isSide,
+    required EdgeInsets insets,
+  }) {
     final panel = OverlayPanel(
       key: const ValueKey<String>('pcd-viewer-overlay-panel'),
       title: '显示设置',
@@ -343,9 +428,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (isSide) {
       final width = (size.width * 0.47).clamp(300.0, 380.0).toDouble();
       return Positioned(
-        top: 6,
-        bottom: 8,
-        right: 8,
+        top: 6 + insets.top,
+        bottom: 8 + insets.bottom,
+        right: 8 + insets.right,
         width: width,
         child: panel,
       );
@@ -355,9 +440,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       math.max(240.0, size.height - 24),
     );
     return Positioned(
-      left: 10,
-      right: 10,
-      bottom: 10,
+      left: 10 + insets.left,
+      right: 10 + insets.right,
+      bottom: 10 + insets.bottom,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxHeight),
         child: panel,
@@ -366,27 +451,21 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 }
 
-/// 白色顶栏：返回、文件名、右侧图标（适配 / 显示 / 分享）。
+/// 窗口模式的白色顶栏：仅返回箭头 + 文件名。
+///
+/// 适配 / 显示 / 分享 / 全屏全部收进右下角常驻工具簇（不再放顶栏图标）。
+/// 全屏模式下整个顶栏隐藏（黑色画布铺满整屏）。
 class _ViewerHeader extends StatelessWidget {
-  const _ViewerHeader({
-    required this.title,
-    required this.onBack,
-    required this.onShare,
-    required this.onFit,
-    required this.onDisplay,
-  });
+  const _ViewerHeader({required this.title, required this.onBack});
 
   final String title;
   final VoidCallback onBack;
-  final VoidCallback onShare;
-  final VoidCallback? onFit;
-  final VoidCallback? onDisplay;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       color: CaptureColors.surface,
-      padding: const EdgeInsets.fromLTRB(4, 4, 6, 4),
+      padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
@@ -416,36 +495,6 @@ class _ViewerHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (onFit != null)
-            CaptureIconButton(
-              key: const ValueKey<String>('pcd-viewer-fit-top'),
-              icon: Icons.fit_screen_rounded,
-              tooltip: '适配视图',
-              onPressed: onFit,
-              color: CaptureColors.text,
-              size: 42,
-              iconSize: 21,
-            ),
-          if (onDisplay != null)
-            CaptureIconButton(
-              key: const ValueKey<String>('pcd-viewer-display-top'),
-              icon: Icons.tune_rounded,
-              tooltip: '显示设置',
-              onPressed: onDisplay,
-              color: CaptureColors.text,
-              size: 42,
-              iconSize: 21,
-            ),
-          CaptureIconButton(
-            key: const ValueKey<String>('pcd-viewer-share'),
-            icon: Icons.ios_share_rounded,
-            tooltip: '分享文件',
-            semanticLabel: '分享 PCD 文件',
-            onPressed: onShare,
-            color: CaptureColors.text,
-            size: 42,
-            iconSize: 21,
-          ),
         ],
       ),
     );
@@ -453,7 +502,7 @@ class _ViewerHeader extends StatelessWidget {
 }
 
 /// 白色 `数据概览` 卡片：`原始: N · 显示: M`；点按展开更多事实（渲染 / 大小 /
-/// 格式 / 旋转中心）。全部为实时数值，无说明文案。
+/// 格式 / 旋转中心 / 着色）。全部为实时数值，无说明文案。
 class _OverviewCard extends StatelessWidget {
   const _OverviewCard({
     required this.controller,
@@ -572,8 +621,8 @@ class _OverviewCard extends StatelessWidget {
                         label: '旋转中心',
                         value: pivotLabel,
                       ),
-                      // 着色方式跟随当前 ViewerSettings：高度着色（默认）/ 单色。
-                      // v0.18 已移除距离着色；这里不再展示近 / 远距离或 RGB 标签。
+                      // 着色方式跟随当前 ViewerSettings：距离着色（默认，彩虹）/
+                      // 高度着色 / 单色；这里不展示近 / 远距离或 RGB 标签。
                       _OverviewFact(
                         valueKey: const ValueKey<String>(
                           'pcd-viewer-fact-color',

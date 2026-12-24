@@ -1,7 +1,7 @@
-// Viewer settings, tuning constants and colour helpers for the embedded PCD
-// viewer. Distance colouring was removed in 0.18.0 (user feedback); the
-// remaining modes are the teal→orange Z-height ramp and a clean flat colour.
-// The colour maths mirrors Capture's `pcd_viewer_page.dart` height ramp.
+// Viewer settings, tuning constants and legend/colour helpers for the embedded
+// Capture PCD viewer. The colour maths and the distance / height ramps mirror
+// Capture's `pcd_viewer_page.dart` (HSV distance colouring 240°→0° and the
+// blue→cyan→green→yellow→red distance legend; teal→orange Z-height ramp).
 //
 // Tuning knobs (kept in one place so the integration lead can adjust them after
 // measuring on the emulator) are the `kViewer*` constants below.
@@ -59,6 +59,15 @@ const String kViewerSnapshotFileName = 'pointtrail_viewer_snapshot.pcd';
 /// Flat-colour mode colour (Capture default points are white).
 const int kViewerFlatColorArgb = 0xFFFFFFFF;
 
+/// Capture's distance legend stops (Material blue → cyan → green → yellow → red).
+const List<int> kDistanceLegendColors = <int>[
+  0xFF2196F3,
+  0xFF00BCD4,
+  0xFF4CAF50,
+  0xFFFFEB3B,
+  0xFFF44336,
+];
+
 /// Teal → orange Z-height ramp stops (same colours as the legacy native legend).
 const List<int> kHeightLegendColors = <int>[0xFF1FC7D9, 0xFFFFA63B];
 
@@ -76,12 +85,9 @@ const List<int> kViewerHeightStops = kHeightLegendColors;
 // Enums
 // ---------------------------------------------------------------------------
 
-/// How display points are coloured.
-///
-/// Distance colouring was removed in 0.18.0 per user feedback; the default is
-/// now the Z-height ramp (clean, geometry-readable), with flat single colour
-/// still available in 显示设置.
+/// How display points are coloured. Default is Capture's distance colouring.
 enum ViewerColorMode {
+  distance('距离着色'),
   height('高度着色'),
   flat('单色');
 
@@ -111,7 +117,7 @@ enum ViewerBackground {
 class ViewerSettings {
   const ViewerSettings({
     this.pointWidth = kViewerDefaultPointWidth,
-    this.colorMode = ViewerColorMode.height,
+    this.colorMode = ViewerColorMode.distance,
     this.background = ViewerBackground.black,
     this.showAxes = true,
     this.displayBudget = kViewerDefaultDisplayBudget,
@@ -121,9 +127,8 @@ class ViewerSettings {
        ),
        assert(displayBudget > 0);
 
-  /// Defaults: point width 1.2, height colouring (distance colouring removed in
-  /// 0.18.0), black background, axes on, 2.5 万 display points (tuned for live
-  /// display).
+  /// Defaults = Capture viewer: point width 1.2, distance colouring, black
+  /// background, axes on, 2.5 万 display points (tuned for live display).
   static const ViewerSettings defaults = ViewerSettings();
 
   final double pointWidth;
@@ -204,6 +209,14 @@ String viewerBudgetLabel(int budget) {
 // Colour mapping
 // ---------------------------------------------------------------------------
 
+/// Capture's distance colour: HSV hue 240° (blue, near) → 0° (red, far) at full
+/// saturation/value. [ratio] is `(distance - min) / (max - min)` clamped 0..1.
+Color viewerDistanceColor(double ratio) {
+  final t = ratio.clamp(0.0, 1.0);
+  final hue = 240.0 * (1.0 - t);
+  return HSVColor.fromAHSV(1.0, hue, 1.0, 1.0).toColor();
+}
+
 /// Z-height colour: teal (low) → orange (high), linearly interpolated over the
 /// ramp stops. [ratio] is `(z - zMin) / (zMax - zMin)` clamped 0..1.
 Color viewerHeightColor(double ratio) {
@@ -229,13 +242,14 @@ class ViewerLegend {
     this.highLabel,
   });
 
-  /// e.g. `Z 高度 · -4.46 ~ 37.91 m`, `单色 · #FFFFFF`.
+  /// e.g. `距离着色 · 0.00 ~ 37.91 m`, `Z 高度 · -4.46 ~ 37.91 m`,
+  /// `单色 · #FFFFFF`.
   final String text;
 
   /// ARGB gradient stops for the bar.
   final List<int> colors;
 
-  /// Optional end labels (legacy; unused by the height/flat modes).
+  /// Optional end labels (Capture's `近 0.00m` / `远 37.91m` for distance).
   final String? lowLabel;
   final String? highLabel;
 
@@ -265,12 +279,10 @@ bool _listEquals(List<int> a, List<int> b) {
   return true;
 }
 
-/// Builds legend data for the current viewer settings + stats.
+/// Builds the host legend for the current viewer settings + stats.
 ///
-/// The on-canvas legend card was removed in 0.18.0 (user feedback: keep the
-/// centre/left of the map clear); the model is kept for display-settings /
-/// diagnostics tests.
-///
+/// * distance → `距离着色 · min ~ max m` + Capture's blue→…→red gradient with
+///   `近 … m` / `远 … m` end labels;
 /// * height → `Z 高度 · zMin ~ zMax m` + teal→orange;
 /// * flat → `单色 · #FFFFFF` solid white.
 ViewerLegend viewerLegendFor({
@@ -281,6 +293,15 @@ ViewerLegend viewerLegendFor({
   required double zMax,
 }) {
   switch (mode) {
+    case ViewerColorMode.distance:
+      final lo = minDistance.toStringAsFixed(2);
+      final hi = maxDistance.toStringAsFixed(2);
+      return ViewerLegend(
+        text: '距离着色 · $lo ~ $hi m',
+        colors: kDistanceLegendColors,
+        lowLabel: '近 $lo m',
+        highLabel: '远 $hi m',
+      );
     case ViewerColorMode.height:
       return ViewerLegend(
         text:

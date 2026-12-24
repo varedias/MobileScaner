@@ -117,6 +117,7 @@ class PointCloudViewerController extends ChangeNotifier {
   int _loadSeq = 0;
 
   List<Point3D> _displayPoints = <Point3D>[];
+  List<Point3D> _distancePoints = <Point3D>[];
   List<Point3D> _heightPoints = <Point3D>[];
   List<Point3D> _flatPoints = <Point3D>[];
   List<Point3D> _activePoints = <Point3D>[];
@@ -317,6 +318,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _lastError = null;
     _isLoading = false;
     _displayPoints = <Point3D>[];
+    _distancePoints = <Point3D>[];
     _heightPoints = <Point3D>[];
     _flatPoints = <Point3D>[];
     _activePoints = <Point3D>[];
@@ -607,6 +609,7 @@ class PointCloudViewerController extends ChangeNotifier {
   void _rebuildColorLists() {
     final count = _displayPoints.length;
     if (count == 0) {
+      _distancePoints = <Point3D>[];
       _heightPoints = <Point3D>[];
       _flatPoints = <Point3D>[];
       _minDistance = 0;
@@ -617,6 +620,7 @@ class PointCloudViewerController extends ChangeNotifier {
     }
 
     final width = _settings.pointWidth;
+    final distances = List<double>.filled(count, 0);
     var minDistance = double.infinity;
     var maxDistance = 0.0;
     var zMin = double.infinity;
@@ -624,13 +628,26 @@ class PointCloudViewerController extends ChangeNotifier {
     for (var i = 0; i < count; i++) {
       final p = _displayPoints[i].position;
       final d = p.length;
+      distances[i] = d;
       if (d < minDistance) minDistance = d;
       if (d > maxDistance) maxDistance = d;
       if (p.y < zMin) zMin = p.y;
       if (p.y > zMax) zMax = p.y;
     }
+    final dSpan = (maxDistance - minDistance).abs() < 1e-9
+        ? 1.0
+        : (maxDistance - minDistance);
     final zSpan = (zMax - zMin).abs() < 1e-9 ? 1.0 : (zMax - zMin);
 
+    final distancePoints = List<Point3D>.generate(count, (i) {
+      final source = _displayPoints[i];
+      final ratio = ((distances[i] - minDistance) / dSpan).clamp(0.0, 1.0);
+      return Point3D(
+        vm.Vector3.copy(source.position),
+        width: width,
+        color: viewerDistanceColor(ratio),
+      );
+    }, growable: false);
     final heightPoints = List<Point3D>.generate(count, (i) {
       final source = _displayPoints[i];
       final ratio = ((source.position.y - zMin) / zSpan).clamp(0.0, 1.0);
@@ -649,6 +666,7 @@ class PointCloudViewerController extends ChangeNotifier {
       );
     }, growable: false);
 
+    _distancePoints = distancePoints;
     _heightPoints = heightPoints;
     _flatPoints = flatPoints;
     _minDistance = minDistance;
@@ -659,6 +677,8 @@ class PointCloudViewerController extends ChangeNotifier {
 
   List<Point3D> get _basePoints {
     switch (_settings.colorMode) {
+      case ViewerColorMode.distance:
+        return _distancePoints;
       case ViewerColorMode.height:
         return _heightPoints;
       case ViewerColorMode.flat:

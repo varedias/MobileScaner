@@ -64,13 +64,11 @@ void main() {
         expect(c.zMin, -1.0);
         expect(c.zMax, 4.5);
 
-        // v0.18: distance colouring is gone; default is the Z-height ramp.
         final legend = c.legend!;
-        expect(legend.text, 'Z 高度 · -1.00 ~ 4.50 m');
-        expect(legend.lowLabel, isNull);
-        expect(legend.highLabel, isNull);
-        expect(legend.colors, kHeightLegendColors);
-        expect(c.settings.colorMode, ViewerColorMode.height);
+        expect(legend.text, '距离着色 · 1.41 ~ 12.82 m');
+        expect(legend.lowLabel, '近 1.41 m');
+        expect(legend.highLabel, '远 12.82 m');
+        expect(legend.colors, kDistanceLegendColors);
 
         // First load resets the Capture camera + pivot.
         expect(c.rotationX, kViewerInitialRotationX);
@@ -104,10 +102,10 @@ void main() {
         expect(pivotMarker.width, 4.0);
         expect(group!.figures, hasLength(12));
 
-        // Default height colouring: low z = teal, high z = orange; widths 1.2.
+        // Distance colouring: near = HSV blue, far = HSV red, first/last widths.
         final rendered = c.renderedPoints;
-        expect(rendered.first.color, viewerHeightColor(0));
-        expect(rendered.last.color, viewerHeightColor(1));
+        expect(rendered.first.color, viewerDistanceColor(0));
+        expect(rendered.last.color, viewerDistanceColor(1));
         expect(rendered.every((p) => p.width == 1.2), isTrue);
         // Viewer axis conversion: source (x, y, z) → (x, z, -y).
         expect(rendered.first.position.x, 1.0);
@@ -284,23 +282,24 @@ void main() {
     );
 
     test(
-      'colour modes: height default + flat, no distance colouring',
+      'colour modes re-colour rendered points and switch the legend',
       () async {
         final c = PointCloudViewerController(parser: FakePcdParser());
         addTearDown(c.dispose);
         await c.loadSnapshot('/fake/a.pcd');
 
-        // height (v0.18 default): viewer y = source z ∈ [-1, 4.5].
-        expect(c.settings.colorMode, ViewerColorMode.height);
+        // distance (default)
+        expect(c.renderedPoints.first.color, viewerDistanceColor(0));
+        expect(c.legend!.text, startsWith('距离着色 · '));
+        expect(c.legend!.colors, kDistanceLegendColors);
+
+        // height: viewer y = source z ∈ [-1, 4.5] → first point (z=-1 → viewer y=-1) is min.
+        c.setColorMode(ViewerColorMode.height);
         expect(c.renderedPoints.first.color, viewerHeightColor(0));
         expect(c.renderedPoints.last.color, viewerHeightColor(1));
         expect(c.legend!.text, 'Z 高度 · -1.00 ~ 4.50 m');
         expect(c.legend!.colors, kHeightLegendColors);
         expect(c.legend!.lowLabel, isNull);
-        expect(
-          ViewerColorMode.values.map((e) => e.label),
-          isNot(contains('距离着色')),
-        );
 
         // flat: solid white.
         c.setColorMode(ViewerColorMode.flat);
@@ -311,11 +310,11 @@ void main() {
         expect(c.legend!.text, '单色 · #FFFFFF');
         expect(c.legend!.colors, <int>[0xFFFFFFFF, 0xFFFFFFFF]);
 
-        // back to height (the only gradient mode left).
-        c.setColorMode(ViewerColorMode.height);
-        expect(c.renderedPoints.first.color, viewerHeightColor(0));
-        expect(c.renderedPoints.last.color, viewerHeightColor(1));
-        expect(c.settings.colorMode, ViewerColorMode.height);
+        // back to distance
+        c.setColorMode(ViewerColorMode.distance);
+        expect(c.renderedPoints.first.color, viewerDistanceColor(0));
+        expect(c.renderedPoints.last.color, viewerDistanceColor(1));
+        expect(c.settings.colorMode, ViewerColorMode.distance);
       },
     );
 
@@ -439,21 +438,21 @@ void main() {
 
         expect(c.settings, ViewerSettings.defaults);
         expect(c.settings.pointWidth, 1.2);
-        expect(c.settings.colorMode, ViewerColorMode.height);
+        expect(c.settings.colorMode, ViewerColorMode.distance);
         expect(c.settings.background, ViewerBackground.black);
         expect(c.settings.showAxes, isTrue);
         expect(c.settings.displayBudget, 25000);
         expect(c.selectionModeEnabled, isFalse);
         expect(c.hasSelection, isFalse);
         expect(c.renderedPoints.every((p) => p.width == 1.2), isTrue);
-        // Height colouring (v0.18 default) is restored: first point's colour
-        // follows the teal→orange Z ramp for its viewer-y ratio.
+        // Distance colouring is restored: the first point's colour is the HSV
+        // ramp value for its distance ratio in [minDistance, maxDistance].
         final first = c.renderedPoints.first;
-        final ratio = ((first.position.y - c.zMin) / (c.zMax - c.zMin)).clamp(
-          0.0,
-          1.0,
-        );
-        expect(first.color, viewerHeightColor(ratio));
+        final ratio =
+            ((first.position.length - c.minDistance) /
+                    (c.maxDistance - c.minDistance))
+                .clamp(0.0, 1.0);
+        expect(first.color, viewerDistanceColor(ratio));
         expect(c.buildFigures(), hasLength(5));
         expect(
           parser.calls.last.maxPoints,

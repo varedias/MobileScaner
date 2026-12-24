@@ -1,13 +1,26 @@
 # MobileScaner · PointTrail — Mid-360 实时采集建图（Capture 融合版）
 
-> **0.18.0+27** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI · 建图默认全屏 · 信息/控制靠最右 · 无距离着色**
+> **0.19.0+28** · Flutter 3.35.6 / Dart 3.9.2 · Android（arm64-v8a / x86_64）· **横屏 · Capture 风格浅色 UI · 默认全屏 · 距离着色（无图例）· 右侧竖排信息 · 控制左上 · PCD 查看器全屏**
 > Capture 的采集 / 文件管理 / PCD 查看器 / 注册码 + PointTrail 的 C++ SLAM 算法，融合为一个**无服务器、无登录**的实时建图应用。
 
-一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.18）验证记录见 **[`docs/evidence/0.18/verification.txt`](docs/evidence/0.18/verification.txt)** 与 [`docs/evidence/0.18/README.md`](docs/evidence/0.18/README.md)；0.17（默认全屏/悬浮控制/3× 放大）在 `docs/evidence/0.17/`，0.16（Capture 风格横屏 + 导入回放）在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
+一句话：**Mid-360 UDP 数据 → 采集层 → 实时 SLAM → 同一个 PCD 查看器实时显示 → 保存 `L_<采集开始时间>_H.pcd`**；也可切换「保存录包」只保存 `L_<采集开始时间>_H.zz`（classic PCAP）。测试阶段可 **导入 `.zz` / `.pcap` 回放建图**（`导入测试` / 文件卡片「回放测试」）。完整架构、数据流、生命周期与限制见 **[`docs/FUSION_ARCHITECTURE.md`](docs/FUSION_ARCHITECTURE.md)**；本版（0.19）验证记录见 **[`docs/evidence/0.19/verification.txt`](docs/evidence/0.19/verification.txt)** 与 [`docs/evidence/0.19/README.md`](docs/evidence/0.19/README.md)；0.18（右停靠/去图例/去距离着色）在 `docs/evidence/0.18/`，0.17（默认全屏/悬浮控制/3× 放大）在 `docs/evidence/0.17/`，0.16（Capture 风格横屏 + 导入回放）在 `docs/evidence/0.16/`，0.15 在 `docs/evidence/0.15/`。
 
 > 0.14 及更早版本（PCAP 回放 + PCD 查看器、选型对比）保留在历史文档：[`CAPTURE_VIEWER_FUSION.md`](docs/CAPTURE_VIEWER_FUSION.md)、[`VIEWER_COMPARISON.md`](docs/VIEWER_COMPARISON.md)、[`SIMPLIFIED_CORE.md`](docs/SIMPLIFIED_CORE.md)。
 
-### 0.18.0 更新（按用户反馈）
+### 0.19.0 更新（按用户澄清）
+
+- **距离着色恢复，但不要图例提示框**：`ViewerColorMode` 重新为 `距离着色`（默认）/ `高度着色` / `单色`；彩虹距离着色（HSV 240°→0°）恢复；`显示设置` 三个着色选项齐全。但**建模画布与后查看都不再显示 `LegendCard`/色条/近远标签**（`legend_card.dart` 仍删除）；`距离着色` 只作为设置选项文字 & 后查看概览的着色事实出现。
+- **建模信息改成竖着的一排，贴最右侧**：全屏时最右是一条窄的竖向白色信息卡（宽约 168–190 逻辑）：`回放建图中` → 用时 → 任务 `L_..._H` → 回放 `sent/total 包` + 细条 → 注册点数 → 有效匹配 → 单帧耗时（录包：点云包 / IMU 包 / 采集大小），每项一行纵向排列、数值右对齐；中间/左侧仍只有点云画布。
+- **控制放到最左上角**：`控制` 胶囊位于左上角 (10, 8)；点开后是**左侧停靠**的悬浮白卡（回放进度、指标、停止并保存、状态/显示/适配/退出全屏；终端态含再次建图/查看地图/导入测试/切换模式）。因控制改到左侧，**打开控制面板时右侧信息卡仍保持可见**；状态/显示/结果浮层仍右侧停靠并覆盖信息卡，关闭后恢复。画布中间保持干净。
+- **空闲/等待不再黑屏 → `等待数据输入`**：未建图且无点云时，建图页右侧不再渲染黑色查看器，而是浅色占位（雷达图标 + `等待数据输入`）；启动/采集等待首帧/回放开头/无点云的录包也显示该占位，首帧点云出现后切回查看器。`clearResult` 等保留旧点云时继续显示点云；旧 HUD「等待数据」chip 移除。
+- **PCD 查看器支持全屏 + 右下常驻工具**：
+  - 通过地图页打开后，右下角直接显示四个工具：**适配（白）/ 显示（蓝）/ 分享 / 全屏**，不需要先打开任何菜单；顶栏精简为返回 + 文件名。
+  - 点 `全屏`：隐藏顶栏与 `数据概览`，黑画布铺满整屏；右下工具变为 适配 / 显示 / 分享 / **退出全屏**；`退出全屏` 或系统返回先退出全屏（再关显示面板、最后回地图）；进出全屏复用同一查看器/相机/选区/着色/3.0× 视角，不重新加载。
+  - 窗口模式保持 顶栏 + 数据概览 + 画布 + 右下四工具；显示设置面板（右侧停靠）在窗口/全屏均可用；无图例；默认距离着色。
+- 保持 0.17/0.18 其他行为：任务开始自动全屏、标签栏隐藏、`退出全屏/全屏`、文件页回放自动全屏、无引擎选择、默认 3.0× 缩放、结果卡右停靠、无说明文案。
+- 版本 `0.19.0+28`；`flutter analyze` 无问题；`flutter test` **212 项全过**（acq 20 / live 28 / files+license 94 / engine 8 / task 18 / viewer 44）；`dart format` 69 文件干净。
+
+### 0.18.0 更新（按用户反馈；其中「去掉距离着色」已被 0.19 澄清：保留着色、仅去提示框）
 
 - **去掉距离着色**：`ViewerColorMode` 现在只有 **高度着色（默认）** 与 **单色**；删除 `ViewerColorMode.distance`、`viewerDistanceColor`、`kDistanceLegendColors`；显示设置里不再有「距离着色」选项；画布上不再出现任何图例/色条/近远标签（`LegendCard` 从实时页与后查看页移除，`legend_card.dart` 删除）。默认云按高度 teal→orange 着色，可在 显示设置 → 单色 切换为纯白。
 - **建模信息全部放到最右侧**：全屏建图时，左侧/顶部/底部**完全清空**，只有右侧一列悬浮：白色信息卡（`live-right-info`：状态 pill、用时 + `L_..._H`、回放进度、注册点数/有效匹配/单帧耗时；录包为点云包/IMU 包/采集大小）+ 其下方最右侧的 **`控制`** 胶囊。中间只剩点云画布。
@@ -129,9 +142,20 @@ adb install -r ..\build\app\outputs\flutter-apk\app-debug.apk
 
 ## 5. 本版验证摘要（2026-12-24，AVD API 36.1 x86_64 SwiftShader，横屏 2400×1080）
 
-> 0.18 完整记录：`docs/evidence/0.18/verification.txt`、`docs/evidence/0.18/README.md`（截图 01–06 + 0.17 对比图）；0.17 记录在 `docs/evidence/0.17/`；0.16 在 `docs/evidence/0.16/`；0.15 在 `docs/evidence/0.15/`。
+> 0.19 完整记录：`docs/evidence/0.19/verification.txt`、`docs/evidence/0.19/README.md`（截图 01–06）；0.18 记录在 `docs/evidence/0.18/`；0.17 在 `docs/evidence/0.17/`；0.16 在 `docs/evidence/0.16/`；0.15 在 `docs/evidence/0.15/`。
 
-- **静态/测试（最终 0.18.0+27）**：`flutter analyze` **No issues found**；`dart format` 69 文件干净；`flutter test` **206 passed**（acq 20 / live 27 / files+license 90 / engine 8 / task 18 / viewer 43）。
+- **静态/测试（最终 0.19.0+28）**：`flutter analyze` **No issues found**；`dart format` 69 文件干净；`flutter test` **212 passed**（acq 20 / live 28 / files+license 94 / engine 8 / task 18 / viewer 44）。
+- **0.19 澄清项实测（最终 APK，2400×1080）**：
+  - **空闲占位**：无数据时建图页右侧为浅色雷达图标 + `等待数据输入`（不再黑屏、不构建 PointCloudViewer）。
+  - **全屏回放 `.zz`**（`导入测试` → `mid360_archive.zz` 副本）：`控制` 在左上角；最右窄竖排信息卡：`回放建图中` / 用时 00:13 / 任务 `L_20261224_100129_H` / 回放 13470/51666 包 + 条 / 注册点数 62,293 / 有效匹配 1,033 / 单帧耗时 39.5 ms（逐行竖向）；**距离彩虹着色恢复**；无图例/色条；中间纯画布。点 `控制` → 左侧停靠控制面板（29578/51666、155,114 · 557 · 45.6 ms、停止并保存 PCD、状态/显示/适配/退出全屏），右侧信息卡仍可见、画布可见、不重叠。
+  - 回放 51,666/51,666 自动保存 `L_20261224_100129_H.pcd` **4,491,935 B**（`POINTS 280736`，SHA-256 `3d8588fc…f958cf34ae`）；tracked=true、invalid=0、inputDropped=1、processed=227、mapPoints 6,427、**280,736 点 / 737 匹配 / 156.6 ms**、用时 00:47；pointReceived 46,005（97.7%）+ IMU 4,560（99.8%）。结果卡右停靠（`04-…`）。
+  - **PCD 后查看**（地图 → 最新 PCD）：窗口模式 顶栏 + 数据概览（原始 280,736 · 显示 23,395）+ 距离彩虹画布，右下直接显示 `适配 / 显示 / 分享 / 全屏`；点 `全屏` 后顶栏与概览隐藏、黑画布铺满 2400×1080，右下仍为 `适配 / 显示 / 分享 / 退出全屏`；系统返回先退出全屏回到窗口模式（仍停留查看器）；全程无图例；3.0× 默认缩放。
+  - 测试：`test/files test/license` 94（pcd_viewer 13 含全屏/分享/系统返回链）；live 28（右上竖排信息几何、控制左上、左侧面板+右信息并存、占位生命周期、3 种着色、无图例）；viewer 44 恢复距离着色/图例模型测试。全套 212。
+
+<details>
+<summary>0.18 验证摘要（历史；距离着色已于 0.19 恢复）</summary>
+
+- **静态/测试（0.18.0+27）**：`flutter analyze` **No issues found**；`dart format` 69 文件干净；`flutter test` **206 passed**（acq 20 / live 27 / files+license 90 / engine 8 / task 18 / viewer 43）。
 - **0.18 去除距离着色 + 右侧信息/控制（最终 APK，2400×1080）**：
   - 全屏建图（`docs/evidence/0.18/02-fullscreen-right-info.png`）：左侧/中央**只有黑色画布与高度着色点云**（teal→orange；无距离彩虹、无图例、无左上角状态条）；最右侧一列：白色信息卡（`回放建图中 · 00:29 · L_20261224_092245_H`、`回放 31646/51666 包` + 进度条、166,596 点 / 568 匹配 / 22.1 ms）+ 其下方贴右的 `控制` 胶囊（right=10）。相比 0.17 对比图（`02b-…`）左上/左下已清空。
   - 回放 `.zz`：51,666/51,666，结束自动保存 `L_20261224_092245_H.pcd` **4,537,103 B**（`POINTS 283559`，SHA-256 `d9d85216…5aea3e9`）；tracked=true、invalid=0、inputDropped=1、processed=227、mapPoints 6,446、**283,559 点 / 752 匹配 / 93.7 ms**、用时 00:48；pointReceived 46,514（98.8%）+ IMU 4,560（99.8%）。
@@ -160,25 +184,29 @@ adb install -r ..\build\app\outputs\flutter-apk\app-debug.apk
 - **最终 APK**：`releases/mobilescaner-0.17.0-debug.apk` — **133,622,628 B**，SHA-256 `4F195661A11EFBD7DF97E1F45B70A465AAA478C5DB9D459C7318958C5E30DAF3`，versionCode 26 / 0.17.0，label **MobileScaner**，arm64-v8a + x86_64。`releases/SHA256SUMS.txt` 已更新。
 
 </details>
+</details>
 
 ### 已知限制（如实）
 
 1. **模拟器 1.0× 实时建图不可用**：完整 10 Hz 数据在 3 GB SwiftShader 模拟器上，Java/SLAM 处理跟不上（0.15 1.0×：接收点包 52.6%，未跟踪失败；0.5×：99.7%，289,478 点跟踪）。导入回放固定 **0.5×** 就是为了在模拟器/测试机上稳定走通全链路；真机 10 Hz 尚未测，必要时把回环 UDP 换成 TCP 流控/零拷贝 ingest。
 2. 未实现前台 Service/锁屏后台保活；采集中保持屏幕常亮；切 Tab 不中断任务，系统杀进程则中断（缓存 `.ptmap` 未做自动恢复 UI）。
 3. **默认 3.0× 视角**有意聚焦密集扫描区：稀疏远处离群点可能落在画面外，可双指缩小或继续缩放查看；`适配` 回到 3.0× 默认而不是全景 fit。如想更近，改 `kViewerDefaultUserScale` 即可。
-3b. **距离着色已移除**：现在只有 `高度着色`（默认，teal→orange）与 `单色`（纯白）两种；任何位置都不再显示图例/色条/近远标签。若更想要纯色观感，在 `显示设置 → 单色` 切换（或把 `ViewerSettings.defaults.colorMode` 改为 `flat`）。
+3b. **距离着色保留（0.19 澄清）**：`距离着色`（默认，彩虹）/ `高度着色` / `单色` 三种；**图例/色条/近远提示框已移除**（建模时下方不再有任何距离提示框；后查看也无图例）；`距离着色` 只作为显示设置选项与概览着色事实出现。纯色观感可切 `单色`。
+3c. **PCD 查看器全屏是应用内全屏**：隐藏顶栏/数据概览、黑画布铺满 Flutter 视图（系统状态栏/导航栏仍可能叠加，未调用 `SystemChrome` 全局隐藏系统栏）；右下工具在窗口/全屏均直接可见。窗口顶栏只保留返回+文件名。系统返回顺序：关显示面板 → 退出全屏 → 返回地图。
+3d. **空闲/等待**：无点云时显示浅色 `等待数据输入` 占位（不构建查看器）；保留旧点云（clearResult/切换模式）时仍显示点云。全屏空画布同样显示该占位。
+3e. **全屏布局**：`控制` 在左上角、其面板左停靠；建模信息为最右窄竖排卡（168–190 逻辑宽），打开控制面板时右卡仍可见；状态/显示/结果与右卡互斥。800×360 1.3× 下任务名可能省略、数值自动缩放。
 4. 查看器显示设置不持久化；实时预览 1.5 s 快照，最终 PCD 完整。
 5. 未在真实雷达/真机上重测；模拟器联调用真实录包 payload 回放（`tools/replay_pcap_to_udp.c` 设备内回放或应用内导入测试回放）。
 6. **系统文件选择器（DocumentsUI）在模拟器上以竖屏打开**，选完返回应用横屏；这是系统外部界面，不受应用方向锁控制。系统选择器 + 导入 + 回放在设备上已手工跑通（`.pcap`/`.zz`）；分享已在 0.15 手工验证；重命名/删除由 widget 测试覆盖。
 7. 回放测试为 **0.5×**（约 46 s 走完 22.85 s 录包）；不支持 pcapng / 非 Mid-360 端口数据；回放时状态面板 `模式` 显示 `回放测试`。
 8. 引擎选择仅从 UI 移除；`TaskController.selectEngine` / 桥接口仍保留（未暴露），引擎固定在默认 `fastlio2`。
 9. `退出全屏` 状态保存在 AppShell，下一任务开始会自动回到全屏；空闲时始终显示标签栏。
-9b. 全屏时左侧/中央不放置任何文字或操作；所有信息/控制都在最右侧或右侧浮层；结果卡也右停靠（800×360 且 1.3× 时结果卡占右侧较大区域并在卡内滚动）。窗口化模式仍保留左侧 HUD/终端。
+9b. 全屏时中央不放置任何文字或操作：`控制` 在左上角（面板左停靠），建模信息在最右竖排卡，结果卡右停靠；窗口化模式仍保留左侧 HUD/终端。800×360 且 1.3× 时结果卡占右侧较大区域并在卡内滚动。
 10. 服务端/登录/用户系统已移除；注册码逻辑沿用 Capture（`_secretKey` 在源码中，后续可再改）；`native/` 里旧回放/SDK 代码仍在（未删），新流程只用 external ingest。
 
 ## 6. Git / 上传状态（重要）
 
 - 本地分支：`feature/live-capture-fusion`；**未推送**。`origin/main` 仍为 0.14.0 初始导入 `0304622`（见 [`docs/REPOSITORY.md`](docs/REPOSITORY.md)）。
 - 按用户要求：**任何推送都必须经用户明确同意**；本轮没有 `git push`、没有 Release、没有 CI/hook 自动上传。本地提交仅用于保存工作进度。
-- 本分支未提交 `build/`、`releases/` 大 APK（`releases/mobilescaner-0.18.0-debug.apk` 在本地磁盘，被 `.gitignore` 忽略）、`docs/evidence/0.1*/*.zz`、`tools/replay_udp.exe`（x86_64 测试二进制）及 `G:\NewCapture` 下其它目录。
-- 0.16、0.17、0.18 均仅本地提交，**没有 push**；提交信息见 `git log`（本地分支 `feature/live-capture-fusion`）。
+- 本分支未提交 `build/`、`releases/` 大 APK（`releases/mobilescaner-0.19.0-debug.apk` 在本地磁盘，被 `.gitignore` 忽略）、`docs/evidence/0.1*/*.zz`、`tools/replay_udp.exe`（x86_64 测试二进制）及 `G:\NewCapture` 下其它目录。
+- 0.16、0.17、0.18、0.19 均仅本地提交，**没有 push**；提交信息见 `git log`（本地分支 `feature/live-capture-fusion`）。

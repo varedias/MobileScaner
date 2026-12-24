@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../../acquisition/capture_acquisition.dart';
 import '../../core/formatters.dart';
@@ -42,45 +42,6 @@ IconData liveStopIcon(MappingTaskController task) {
 /// Stop is only enabled while actually capturing (not starting / stopping).
 bool liveCanStop(MappingTaskController task) =>
     task.canStop && task.phase == TaskPhase.capturing;
-
-/// Compact `等待数据` state while live capture has no radar packets yet.
-/// Hidden for replay (`task.waitingForRadar` is already false then).
-class LiveWaitingChip extends StatelessWidget {
-  const LiveWaitingChip({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: const ValueKey<String>('live-waiting-radar'),
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF0F9FF),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFBAE6FD)),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(Icons.hourglass_top_rounded, size: 13, color: PtColors.info),
-          SizedBox(width: 5),
-          Flexible(
-            child: Text(
-              '等待数据',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                height: 1.2,
-                color: PtColors.info,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 /// Replay progress block: `回放测试 · <file>` and `sent / total 包` + bar.
 class LiveReplayBlock extends StatelessWidget {
@@ -225,9 +186,19 @@ class LiveSessionLine extends StatelessWidget {
 /// arrives (live: 注册点数 / `<matchLabel>` / 单帧耗时; archive: 点云包 / IMU 包 /
 /// 采集大小).
 class LiveMetricsStrip extends StatelessWidget {
-  const LiveMetricsStrip({super.key, required this.task});
+  const LiveMetricsStrip({
+    super.key,
+    required this.task,
+    this.keyPrefix = 'live-',
+  });
 
   final MappingTaskController task;
+
+  /// Key prefix for the card + value texts. The fullscreen right rail owns the
+  /// canonical `live-metrics-card` / `live-metric-a|b|c` keys; the left-docked
+  /// control panel (visible at the same time) uses `control-…` so no key is
+  /// duplicated in the tree.
+  final String keyPrefix;
 
   @override
   Widget build(BuildContext context) {
@@ -266,7 +237,7 @@ class LiveMetricsStrip extends StatelessWidget {
       valueC = hasStats ? formatBytes(s.totalBytes) : '—';
     }
     return Container(
-      key: const ValueKey<String>('live-metrics-card'),
+      key: ValueKey<String>('${keyPrefix}metrics-card'),
       decoration: BoxDecoration(
         color: const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(10),
@@ -281,7 +252,7 @@ class LiveMetricsStrip extends StatelessWidget {
             child: _MetricCell(
               label: labelA,
               value: valueA,
-              valueKey: const ValueKey<String>('live-metric-a'),
+              valueKey: ValueKey<String>('${keyPrefix}metric-a'),
             ),
           ),
           Expanded(
@@ -291,7 +262,7 @@ class LiveMetricsStrip extends StatelessWidget {
               child: _MetricCell(
                 label: labelB,
                 value: valueB,
-                valueKey: const ValueKey<String>('live-metric-b'),
+                valueKey: ValueKey<String>('${keyPrefix}metric-b'),
               ),
             ),
           ),
@@ -302,7 +273,7 @@ class LiveMetricsStrip extends StatelessWidget {
               child: _MetricCell(
                 label: labelC,
                 value: valueC,
-                valueKey: const ValueKey<String>('live-metric-c'),
+                valueKey: ValueKey<String>('${keyPrefix}metric-c'),
               ),
             ),
           ),
@@ -353,7 +324,8 @@ class _MetricCell extends StatelessWidget {
 
 /// Windowed (non-fullscreen) left control card shown while a task is starting /
 /// capturing / stopping: status + 全屏 + 状态, metrics, elapsed + task name,
-/// replay block, 等待数据 chip and the pinned amber stop button.
+/// replay block and the pinned amber stop button. The 等待数据输入 hint is the
+/// canvas placeholder (LiveEmptyCanvas), not a chip in this panel.
 ///
 /// No engine selector (the engine is internal, always the default) and no
 /// explanatory prose. The upper part scrolls at 1.3× / short windows; the stop
@@ -417,10 +389,6 @@ class LiveHud extends StatelessWidget {
       LiveMetricsStrip(task: task),
       const SizedBox(height: 7),
       LiveSessionLine(task: task),
-      if (task.waitingForRadar) ...<Widget>[
-        const SizedBox(height: 6),
-        const LiveWaitingChip(),
-      ],
     ];
 
     return Container(

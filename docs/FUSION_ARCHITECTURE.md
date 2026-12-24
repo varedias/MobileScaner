@@ -299,3 +299,22 @@ tools/
 - 实拍确认：全屏左侧/中央只有高度着色点云；右侧信息卡（状态/00:29/任务/回放 31646/51666/166,596·568·22.1ms）+ 右下 `控制`；无图例、无距离色；结果卡右停靠（283,559 / 752 / 93.7 ms），点云中心可见；关闭后终端只余右侧信息列 + `控制`；后查看无图例、高度着色、3.0×；显示设置只有 高度着色/单色。
 - APK `releases/mobilescaner-0.18.0-debug.apk`：133,619,488 B，SHA-256 `97A4231B…C72E16E`；`flutter analyze` 无问题；`flutter test` 206 全过。
 - 限制：距离着色已移除——默认高度着色，纯色观感可切 `单色`；3.0× 默认视角仍可能使远处离群点出画；回放固定 0.5×；真机 10Hz 未测；系统选择器外部竖屏；结果卡右停靠在 800×360/1.3× 时占右侧较大区域并需卡内滚动。
+
+---
+
+## 14. 0.19.0：恢复距离着色（无图例）、右侧竖排建模信息、控制左上、空闲「等待数据输入」、PCD 查看器全屏 + 右下工具（2026-12-24）
+
+证据：`docs/evidence/0.19/`。版本 `0.19.0+28`。
+
+- **距离着色恢复**：`lib/viewer/viewer_settings.dart` 与 `point_cloud_viewer.dart` 从 0.17 基线恢复（`git show 50b0534:...`）：`ViewerColorMode` = `distance`（默认）/ `height` / `flat`，HSV 距离着色、`viewerDistanceColor`、`kDistanceLegendColors`、`_distancePoints` 回归；`kViewerDefaultUserScale=3.0` 不变。**图例/色条/近远提示框继续移除**：`legend_card.dart` 保持删除，live（全屏/窗口化）与 post viewer 都不渲染图例；`距离着色` 只出现在显示设置 chip 与后查看概览事实中。显示设置 3 个着色 chip。
+- **右侧竖排信息栏**：`live_mapping_page.dart` 的 `_RightInfoRail`（`live-right-info`，right:10/top:8，宽 clamp 168–190）：状态 pill → 用时 → 任务 `L_..._H` → 回放 `sent/total 包` + 细条 → 注册点数 → 有效匹配 → 单帧耗时（录包：点云包/IMU 包/采集大小），逐项竖向、值右对齐；全屏所有可见文字都在右栏或左上 `控制` 内，中央/左侧纯画布。
+- **控制左上 + 左停靠面板**：`live-control-button` 位于 (10, 8)；`live-overlay-control` 左停靠（left:10/top:10，宽 clamp 320–380，内容自适应/可滚动）；**打开时右信息栏仍可见**（面板右缘 < 栏左缘 − 40；中央画布在中间）。面板指标用 `control-metrics-card/control-metric-a/b/c`（避免与右栏 `live-metrics-card/live-metric-a/b/c` 重复 key）；其余 actions/stop/replay keys 不变。状态/显示/结果仍右停靠并覆盖右栏；关闭恢复。窗口化不变。
+- **空闲占位 `等待数据输入`**：新 `LiveEmptyCanvas`（`live-empty-placeholder`，key `live-waiting-radar`）：浅色底 + 雷达图标 + 单行 `等待数据输入`；idle 无数据时不构建 `PointCloudViewer`；starting/首帧前/回放开头/无云录包显示占位；首帧出现后切查看器；保留旧点云（clearResult/切换模式）时显示点云。旧 `等待数据` HUD chip 删除（`LiveWaitingChip` 移除）。
+- **PCD 后查看全屏 + 右下常驻工具**（`pcd_viewer_page.dart`）：
+  * 右下工具簇直接显示：`pcd-viewer-fit`（适配，白）、`pcd-viewer-display`（显示，蓝）、`pcd-viewer-share`（分享）、`pcd-viewer-fullscreen`（全屏/退出全屏）；`Wrap` 右对齐防溢出；窗口/全屏都在右下；面板打开时让位；无数据时隐藏。顶栏精简为 back + title（`pcd-viewer-fit-top`/`display-top` 移除）。
+  * `_isFullscreen`：顶栏/概览用 `Offstage` 隐藏，关闭 SafeArea、黑底、画布铺满；同一 viewer State/painter 复用（相机/3.0×/pivot/选区/颜色不丢，不重载）；显示面板在右侧停靠可用；系统返回链：面板 → 退出全屏 → 页面；`PopScope` 同步。加载/错误/空/重试、外部 controller、share 保留。
+  * 默认距离着色（彩虹、无图例）；概览着色事实 `距离着色`；三着色选项。
+- **测试**：lead 恢复 viewer 测试（viewer_settings 9、controller、widget → viewer 44）；ui-dev live 28；pages-dev files+license 94（pcd_viewer 13 含 fullscreen/painter identity/no reload/back chain/share mock/1.3×）；全套 **212**；analyze clean；format 69 files clean。
+- **实测（最终 APK，2400×1080）**：空闲浅色占位 `等待数据输入`；`导入测试` `.zz` → 全屏：控制左上、右竖排信息（回放建图中 / 用时 00:13 / 任务 / 回放 13470→51666 / 62,293 · 1,033 · 39.5 ms）、彩虹距离着色、无图例；`控制` → 左停靠面板同时右栏可见；自动保存 `L_20261224_100129_H.pcd` 4,491,935 B（POINTS 280736，SHA-256 `3d8588fc…f34ae`）；tracked=true、invalid=0、inputDropped=1、processed=227、mapPoints=6,427、280,736 点 / 737 匹配 / 156.6 ms；pointReceived 46,005（97.7%）+ IMU 4,560；结果右停靠。地图 → PCD 查看器：窗口右下 `适配/显示/分享/全屏`；点全屏后顶栏/概览隐藏、黑画布全屏、右下 `适配/显示/分享/退出全屏`；系统返回先退全屏回窗口（仍停留查看器）。
+- **APK**：`releases/mobilescaner-0.19.0-debug.apk` — 133,628,452 B，SHA-256 `E8ADB3BACEB7ACC9067D4F1F77AAD07D92DF1B861A1D7326BCE87160BA933004`。
+- **限制**：回放 0.5×；真机 10Hz 未测；系统 DocumentsUI 选择器竖屏；PCD 全屏为应用内全屏（不隐藏 Android 系统栏）；后查看无图例；右栏 168–190 逻辑宽，800×360 1.3× 时任务名省略/数值缩放；默认 3.0× 可能使远离群点出画；引擎选择仍仅在 UI 移除。

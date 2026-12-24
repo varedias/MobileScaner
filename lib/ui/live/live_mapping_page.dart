@@ -345,10 +345,16 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       w = box.size.width;
       h = box.size.height;
     }
+    if (_overlay == _LiveOverlay.control && _fullscreenActive) {
+      // Left-docked 控制 panel + right info rail both stay visible: float the
+      // toast in the uncovered centre-band canvas between them.
+      final panelW = _overlayWidthFor(w, _LiveOverlay.control);
+      final railW = _infoWidthFor(w);
+      return EdgeInsets.fromLTRB(10 + panelW + 12, 0, 10 + railW + 12, 12);
+    }
     if (_overlay != null || _fullscreenActive) {
-      // Overlays are right-docked and the fullscreen chrome lives in a right
-      // column: float transient toasts over the bottom-left canvas only, never
-      // over the info/control column or a panel's actions.
+      // Right-docked overlays / fullscreen corner chrome: float transient toasts
+      // over the bottom-left canvas only, never over a panel's actions.
       final right = math.min(438.0, math.max(180.0, w - 240.0));
       return EdgeInsets.fromLTRB(14, 0, right, 12);
     }
@@ -392,11 +398,11 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   double _panelWidthFor(double pageWidth) =>
       (pageWidth * 0.34).clamp(280.0, 360.0).toDouble();
 
-  /// Right-edge column width for the fullscreen modeling info card + 控制
-  /// button: ~236 @800×360, 256 @914×411, 264 @1280×720 — entirely inside the
-  /// right ~30% of the screen so the centre/left stays pure canvas.
+  /// Width of the narrow vertical modeling-info rail flush to the far right:
+  /// 168 @800×360, 190 @914×411 & 1280×720. All items are stacked one per row
+  /// (vertical list); the centre/left of the canvas stays clear.
   double _infoWidthFor(double pageWidth) =>
-      (pageWidth * 0.28).clamp(236.0, 264.0).toDouble();
+      (pageWidth * 0.21).clamp(168.0, 190.0).toDouble();
 
   /// Width of the right-docked result card: 352 @800×360, 402 @914×411,
   /// 420 @1280×720 — keeps the cloud centre visible while reading the result
@@ -431,7 +437,9 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
         if (!didPop && _overlay != null) _closeOverlay();
       },
       child: Scaffold(
-        backgroundColor: _fullscreenActive ? Colors.black : PtColors.bg,
+        backgroundColor: _fullscreenActive && _task.viewer.hasData
+            ? Colors.black
+            : PtColors.bg,
         body: AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[_task, _task.viewer]),
           builder: (context, _) => LayoutBuilder(
@@ -443,23 +451,44 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     );
   }
 
+  /// Canvas backdrop: the black [PointCloudViewer] once a cloud exists, or the
+  /// light `等待数据输入` placeholder while there is no data yet (idle empty,
+  /// starting / capturing / replay / archive before the first snapshot).
+  /// [onTap] closes an open overlay when the uncovered canvas is tapped.
+  Widget _canvasBackdrop({VoidCallback? onTap}) {
+    if (_task.viewer.hasData) {
+      return PointCloudViewer(controller: _task.viewer, onTap: onTap);
+    }
+    return LiveEmptyCanvas(onTap: onTap);
+  }
+
   Widget _buildStack(BuildContext context, Size size) {
     if (_overlay != null) {
-      // Overlay open: the canvas fills the page behind the floating panel and
-      // stays tappable; the persistent right-edge chrome (info card / 控制) and
-      // the windowed left panel / rail are hidden.
+      // Overlay open: the canvas (or the light waiting placeholder) fills the
+      // page behind the floating panel and stays tappable. The right info rail
+      // stays visible only while the left-docked 控制 panel is open (状态 / 显示 /
+      // result overlays sit on the right and cover it, so it is hidden there).
+      final keepRail = _overlay == _LiveOverlay.control && _fullscreenActive;
       return Stack(
         children: <Widget>[
-          Positioned.fill(
-            child: PointCloudViewer(
-              controller: _task.viewer,
-              onTap: _closeOverlay,
-            ),
-          ),
+          Positioned.fill(child: _canvasBackdrop(onTap: _closeOverlay)),
           Positioned.fill(
             child: SafeArea(
               minimum: EdgeInsets.zero,
-              child: Stack(children: <Widget>[_buildOverlay(context, size)]),
+              child: Stack(
+                children: <Widget>[
+                  if (keepRail)
+                    Positioned(
+                      top: 8,
+                      right: 10,
+                      child: SizedBox(
+                        width: _infoWidthFor(size.width),
+                        child: _RightInfoRail(task: _task),
+                      ),
+                    ),
+                  _buildOverlay(context, size),
+                ],
+              ),
             ),
           ),
         ],
@@ -485,21 +514,21 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     );
   }
 
-  /// Fullscreen canvas with a single right-edge chrome column:
-  ///  * **modeling info card** (`live-right-info`): status pill, elapsed +
-  ///    task name, replay progress (when replay) and the 3 metrics;
-  ///  * **控制** button (`live-control-button`), right-aligned directly below it.
+  /// Fullscreen canvas with chrome only at the two top corners:
+  ///  * top-left: the 控制 pill (`live-control-button`) — its floating panel
+  ///    opens left-docked underneath;
+  ///  * top-right: the narrow vertical modeling-info rail (`live-right-info`):
+  ///    status pill, 用时, 任务名, replay progress, then each metric on its own
+  ///    row (注册点数 / 有效匹配 / 单帧耗时; archive: 点云包 / IMU 包 / 采集大小).
   ///
-  /// The whole centre and left of the screen is pure canvas (axes / pivot /
-  /// cloud only) — there is no left chip, no legend, no bottom rail.
+  /// The whole centre/left canvas is pure cloud (or the light
+  /// `等待数据输入` placeholder while there is no data); no legend, no rail on
+  /// the canvas, no bottom chrome.
   Widget _buildFullscreenChrome(Size size) {
-    final viewer = _task.viewer;
     final infoWidth = _infoWidthFor(size.width);
     return Stack(
       children: <Widget>[
-        Positioned.fill(
-          child: PointCloudViewer(controller: viewer, onTap: null),
-        ),
+        Positioned.fill(child: _canvasBackdrop()),
         Positioned.fill(
           child: SafeArea(
             minimum: EdgeInsets.zero,
@@ -507,21 +536,15 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
               children: <Widget>[
                 Positioned(
                   top: 8,
+                  left: 10,
+                  child: _FullscreenControlButton(onTap: _openControl),
+                ),
+                Positioned(
+                  top: 8,
                   right: 10,
                   child: SizedBox(
                     width: infoWidth,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _RightInfoCard(task: _task),
-                        const SizedBox(height: 8),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: _FullscreenControlButton(onTap: _openControl),
-                        ),
-                      ],
-                    ),
+                    child: _RightInfoRail(task: _task),
                   ),
                 ),
               ],
@@ -581,12 +604,14 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     return Container(
       key: const ValueKey<String>('live-viewer-card'),
       decoration: BoxDecoration(
-        color: Colors.black,
+        // Black canvas once there is a cloud; light placeholder surface while
+        // idle/empty (no black screen before data arrives).
+        color: viewer.hasData ? Colors.black : const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: PtColors.border),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.10),
+            color: Colors.black.withValues(alpha: 0.08),
             blurRadius: 16,
             offset: const Offset(0, 5),
           ),
@@ -596,7 +621,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          PointCloudViewer(controller: viewer, onTap: null),
+          _canvasBackdrop(),
           if (showRail)
             Positioned(
               right: 8,
@@ -675,11 +700,12 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             importing: _importing,
           );
         }
-        // Floating control card: right-docked, content-sized white card (max
-        // height = page - 20, scrolls inside at 800×360 / 1.3×), so at
-        // 2400×1080 & 1280×720 it hugs its actions without a full-height sheet.
+        // Floating control card: **left-docked** near the top-left (under the
+        // 控制 pill), content-sized white card (maxHeight = page - 20, scrolls
+        // inside at 800×360 / 1.3×). The right info rail stays visible beside it;
+        // the canvas centre between the two stays clear.
         return Positioned(
-          right: 10,
+          left: 10,
           top: 10,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
@@ -728,14 +754,17 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   }
 }
 
-/// Right-edge fullscreen modeling info card: status pill, elapsed + task name,
-/// replay progress (when replay) and the 3 metrics (live: 注册点数 / 有效匹配 /
-/// 单帧耗时; archive: 点云包 / IMU 包 / 采集大小). Always visible while
-/// fullscreen & no overlay; the whole centre/left of the screen stays canvas.
-/// Keys: live-right-info, live-status-pill, live-fs-elapsed, live-fs-base-name,
-/// live-fs-replay, live-metrics-card / live-metric-a/b/c.
-class _RightInfoCard extends StatelessWidget {
-  const _RightInfoCard({required this.task});
+/// Narrow vertical modeling-info rail flush to the far right edge in fullscreen
+/// (168 logical @800×360, 190 @914×411 & 1280×720). Every modeling item is its
+/// own row, stacked vertically:
+///   status pill → 用时 → 任务 → replay progress (replay only) → divider →
+///   注册点数 / 有效匹配 / 单帧耗时 (archive: 点云包 / IMU 包 / 采集大小).
+///
+/// No legend / colour hint. Keys: live-right-info, live-status-pill,
+/// live-fs-elapsed, live-fs-base-name, live-fs-replay, live-metrics-card,
+/// live-metric-a/b/c.
+class _RightInfoRail extends StatelessWidget {
+  const _RightInfoRail({required this.task});
 
   final MappingTaskController task;
 
@@ -750,6 +779,40 @@ class _RightInfoCard extends StatelessWidget {
     final progress = total > 0
         ? (sent / total).clamp(0.0, 1.0).toDouble()
         : 0.0;
+    final live = task.mode == CaptureOutputMode.liveMapping;
+    final t = task.telemetry;
+    final s = task.stats;
+    final String labelA;
+    final String labelB;
+    final String labelC;
+    final String valueA;
+    final String valueB;
+    final String valueC;
+    if (live) {
+      final hasTelemetry =
+          t.running ||
+          t.totalPoints > 0 ||
+          t.matches > 0 ||
+          t.milliseconds > 0 ||
+          t.processed > 0 ||
+          t.pointAccepted > 0 ||
+          t.pointSilenceMs > 0 ||
+          t.imuSilenceMs > 0;
+      labelA = '注册点数';
+      labelB = task.matchLabel;
+      labelC = '单帧耗时';
+      valueA = hasTelemetry ? formatThousands(t.totalPoints) : '—';
+      valueB = hasTelemetry ? formatThousands(t.matches) : '—';
+      valueC = hasTelemetry ? formatMilliseconds(t.milliseconds) : '—';
+    } else {
+      final hasStats = s.totalPackets > 0 || s.totalBytes > 0;
+      labelA = '点云包';
+      labelB = 'IMU 包';
+      labelC = '采集大小';
+      valueA = hasStats ? formatThousands(s.pointPackets) : '—';
+      valueB = hasStats ? formatThousands(s.imuPackets) : '—';
+      valueC = hasStats ? formatBytes(s.totalBytes) : '—';
+    }
     return Container(
       key: const ValueKey<String>('live-right-info'),
       decoration: BoxDecoration(
@@ -758,7 +821,7 @@ class _RightInfoCard extends StatelessWidget {
         border: Border.all(color: PtColors.border),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.30),
+            color: Colors.black.withValues(alpha: 0.22),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -779,79 +842,60 @@ class _RightInfoCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              const Icon(
-                Icons.schedule_rounded,
-                size: 12,
-                color: PtColors.muted,
+          const SizedBox(height: 7),
+          _RailLine(
+            label: '用时',
+            value: Text(
+              formatClock(task.elapsed),
+              key: const ValueKey<String>('live-fs-elapsed'),
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+                color: PtColors.text,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
               ),
-              const SizedBox(width: 4),
-              Text(
-                formatClock(task.elapsed),
-                key: const ValueKey<String>('live-fs-elapsed'),
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  height: 1.25,
-                  color: PtColors.textSoft,
-                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                ),
-              ),
-              if (hasBase) ...<Widget>[
-                const SizedBox(width: 5),
-                const Text(
-                  '·',
-                  style: TextStyle(fontSize: 11.5, color: PtColors.faint),
-                ),
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Text(
+            ),
+          ),
+          const SizedBox(height: 4),
+          _RailLine(
+            label: '任务',
+            value: hasBase
+                ? Text(
                     base,
                     key: const ValueKey<String>('live-fs-base-name'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
                     style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
                       height: 1.25,
-                      color: PtColors.muted,
+                      color: PtColors.textSoft,
                       fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                     ),
+                  )
+                : const Text(
+                    '—',
+                    style: TextStyle(fontSize: 11, color: PtColors.muted),
                   ),
-                ),
-              ],
-            ],
           ),
           if (replay) ...<Widget>[
             const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                const Icon(
-                  Icons.replay_rounded,
-                  size: 12,
-                  color: PtColors.accent,
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    '回放 ${rs.sent}/${rs.total} 包',
-                    key: const ValueKey<String>('live-fs-replay'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      height: 1.25,
-                      color: PtColors.accent,
-                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-              ],
+            Text(
+              '回放 ${rs.sent}/${rs.total} 包',
+              key: const ValueKey<String>('live-fs-replay'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+                color: PtColors.accent,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             ClipRRect(
               borderRadius: BorderRadius.circular(2),
               child: LinearProgressIndicator(
@@ -861,10 +905,123 @@ class _RightInfoCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 8),
-          LiveMetricsStrip(task: task),
+          const SizedBox(height: 7),
+          Container(height: 1, color: PtColors.border),
+          const SizedBox(height: 5),
+          Container(
+            key: const ValueKey<String>('live-metrics-card'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _RailMetricRow(
+                  label: labelA,
+                  value: valueA,
+                  valueKey: const ValueKey<String>('live-metric-a'),
+                ),
+                const SizedBox(height: 4),
+                _RailMetricRow(
+                  label: labelB,
+                  value: valueB,
+                  valueKey: const ValueKey<String>('live-metric-b'),
+                ),
+                const SizedBox(height: 4),
+                _RailMetricRow(
+                  label: labelC,
+                  value: valueC,
+                  valueKey: const ValueKey<String>('live-metric-c'),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
+    );
+  }
+}
+
+/// One label/value row of the right rail (label left, value right-aligned).
+class _RailLine extends StatelessWidget {
+  const _RailLine({required this.label, required this.value});
+
+  final String label;
+  final Widget value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Text(
+          label,
+          maxLines: 1,
+          style: const TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w500,
+            height: 1.25,
+            color: PtColors.muted,
+          ),
+        ),
+        const SizedBox(width: 5),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            heightFactor: 1.0,
+            child: value,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One vertically stacked metric row: label on the left, value on the right.
+class _RailMetricRow extends StatelessWidget {
+  const _RailMetricRow({
+    required this.label,
+    required this.value,
+    required this.valueKey,
+  });
+
+  final String label;
+  final String value;
+  final Key valueKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Text(
+          label,
+          maxLines: 1,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            height: 1.25,
+            color: PtColors.muted,
+          ),
+        ),
+        const SizedBox(width: 5),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              value,
+              key: valueKey,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                height: 1.2,
+                color: PtColors.text,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

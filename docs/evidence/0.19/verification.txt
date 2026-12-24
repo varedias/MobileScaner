@@ -1,0 +1,71 @@
+MobileScaner 0.19.0+28 — restore distance colouring (no on-canvas legend), vertical right info rail, top-left control, idle "等待数据输入", post-viewer fullscreen + bottom-right tools
+Date: 2026-12-24 (Asia/Shanghai) · Branch: feature/live-capture-fusion (NOT pushed)
+Device: AVD Medium_Phone_API_36.1, x86_64 API 36.1, 2400×1080 landscape, SwiftShader.
+
+== Final APK ==
+releases/mobilescaner-0.19.0-debug.apk
+size 133,628,452 B · SHA-256 E8ADB3BACEB7ACC9067D4F1F77AAD07D92DF1B861A1D7326BCE87160BA933004
+package com.pointtrail.flutter · versionCode 28 · versionName 0.19.0 · label MobileScaner
+native-code arm64-v8a + x86_64
+Final checks: `dart format` 69 files 0 changed · `flutter analyze` No issues found ·
+`flutter test` **212 tests passed** (acq 20 / live 28 / files+license 94 / engine 8 / task 18 / viewer 44).
+(full log build/test-full-0.19.log; build/fusion-build-0.19a.log; APK built from final formatted tree.)
+
+== This round (user clarification after 0.18) ==
+1) "距离着色还是要保留，但是在建模的时候下方的有关于距离着色的提示框可以去掉"
+2) "建模的提示框（包含建模时间回放数据的）做成竖着的一排放到最右侧"
+3) "控制悬浮窗可以放到最左上角"
+4) "没有建图的时候我的建图页面不要显示黑屏，而是显示提醒信息：等待数据输入"
+5) "PCD 查看器 / 地图页面也需要支持全屏；通过地图页面打开时操作工具直接显示在右下角，不用隐藏"
+
+== Changes ==
+### 1) Distance colouring RESTORED; on-canvas legend/hint box stays removed
+- `lib/viewer/viewer_settings.dart` / `point_cloud_viewer.dart` restored from 0.17 baseline: `ViewerColorMode` = `distance('距离着色')` (default) / `height('高度着色')` / `flat('单色')`; `viewerDistanceColor`, `kDistanceLegendColors`, `_distancePoints` and HSV distance colouring are back; `kViewerDefaultUserScale=3.0` kept. Lead's viewer tests restored & green (31; viewer suite 44).
+- **No on-canvas legend/colour bar/near-far hint during modelling** (or post viewing): `LegendCard` stays deleted (`lib/ui/widgets/legend_card.dart` removed); live & post viewer do not render any legend; `legend-card`/`legend-text`/`近 …`/`远 …` absent. `距离着色` only appears as the colour-mode chip label (显示设置) and post-viewer overview colour fact.
+- Display settings shows all 3 colour chips (`viewer-color-distance` default / `viewer-color-height` / `viewer-color-flat`).
+- Default live/post cloud is rainbow distance colouring again; colour is per-point distance (no colour box).
+
+### 2) Fullscreen modeling info = narrow vertical rail at far right
+- `lib/ui/live/live_mapping_page.dart`: `_RightInfoRail` replaces the earlier wide card. `live-right-info`: `top: 8, right: 10`, width `clamp(w*0.21, 168, 190)` logical (168 @800×360, 190 @914×411/1280×720); white card; **one item per row, stacked vertically**: status pill (`回放建图中` etc.), `用时` + elapsed, `任务` + `L_..._H`, replay-only `回放 sent/total 包` + slim bar, divider, metric rows: 注册点数 / 有效匹配 / 单帧耗时 (archive: 点云包 / IMU 包 / 采集大小). Values right-aligned; items strictly vertical (no 3-column strip). Fits without scroll at 914×411 / 1280×720 (~160–190 logical tall); 168 rail at 800×360 1.3× may ellipsize the task name / scale values (tests).
+- All chrome remains in right band (every visible fullscreen text is inside `live-right-info` or the top-left `控制` label); centre/left pure canvas — no legend, no left panel, no rail, no engine.
+
+### 3) `控制` moved to top-left; its floating panel left-docked
+- `live-control-button` (`控制`) at `left: 10, top: 8` (top-left corner). Hidden while its panel is open.
+- `live-overlay-control`: left-docked white card (`left:10, top:10`, width clamp 320–380, maxHeight page−20, scrollable) — same content: replay block, 3 metrics, elapsed/task, amber stop, 状态/显示/适配/退出全屏; terminal variant: result title/file/note, 再次建图, 查看地图/查看文件, 导入测试, 切换模式 + same actions.
+- **Right info rail stays visible while the control panel is open** (left panel right edge < rail left − 40 at 800×360/914×411/1280×720; canvas centre visible between them). Because rail + panel are both visible, the rail owns `live-metrics-card`/`live-metric-a/b/c`/`live-fs-*`; the panel uses `control-metrics-card`/`control-metric-a/b/c` (same values) + `live-stop`, `live-replay-*`, `live-hud-elapsed/base-name`, actions.
+- 状态 / 显示 overlays and result card stay right-docked and cover the rail (rail + 控制 hidden while open); close returns to rail + top-left 控制. Tapping uncovered canvas/viewer or placeholder onTap, X, back closes. System back closes overlay first.
+- Windowed mode (after 退出全屏 / idle): unchanged (tabs + left HUD/terminal + viewer card + 全屏), no legend.
+
+### 4) Idle / waiting: no black screen → "等待数据输入"
+- New `LiveEmptyCanvas` (`live-empty-placeholder`): light `#F8FAFC` surface, soft radar icon, single text **`等待数据输入`** (key `live-waiting-radar`, moved from the removed `LiveWaitingChip`). No other prose.
+- Idle with no data: no `PointCloudViewer` is built at all (`capture-viewer-canvas` absent); the right viewer area is the light placeholder (see screenshot 01). Idle with retained cloud (after clearResult / 切换模式): black viewer + cloud shown, no placeholder.
+- starting / capturing before first snapshot / replay before first cloud / archive without cloud: placeholder shown instead of pure black (light for fullscreen empty, light card for windowed); disappears when cloud arrives. Old `等待数据` HUD chip removed (status panel's tracker value text unchanged).
+
+### 5) Post PCD viewer (PcdViewerPage): fullscreen + bottom-right tools always visible
+- `lib/ui/library/pcd_viewer_page.dart`:
+  * **Bottom-right tool cluster** (directly visible, no hidden menu): `适配` (white, `pcd-viewer-fit`), `显示` (blue, `pcd-viewer-display`), `分享` (white, `pcd-viewer-share`), `全屏`/`退出全屏` (white, new `pcd-viewer-fullscreen`). Visible in both windowed and fullscreen; `Wrap` right-aligned → no overflow at 800×360/1.3×. Top bar simplified to back + filename; old top 适配/显示/分享 icons removed (`pcd-viewer-fit-top`/`display-top` gone).
+  * **Fullscreen** `_isFullscreen` (default false): hides white header + `数据概览` (via Offstage, stable children), closes SafeArea, black scaffold, canvas fills whole screen; bottom-right tools remain; `退出全屏` or system back exits fullscreen first (then closes settings overlay → then exits fullscreen → then leaves page); header/overview restored. Same viewer painter/state reused (no reload; camera, 3.0× zoom, pivot, selection, colours retained). Settings overlay (right-docked) works in fullscreen; closing returns to fullscreen canvas + tools. Idle/loading/error/empty states and share wiring unchanged.
+  * Default colouring = 距离着色 (rainbow, no legend); overview colour fact `着色: 距离着色`; 3 colour chips.
+- Tests: `test/files/pcd_viewer_page_test.dart` 9→13 (fullscreen toggle/painter identity/no reload; fullscreen settings overlay; system back chain; share mock in windowed+fullscreen; windowed tools bottom-right; 800×360 1.3×; no legend; 3 colour modes/default distance; 3.0× zoom/适配). `test/files test/license` = 94 green (settings version 0.19.0/28).
+
+== Emulator validation on final APK (2400×1080) ==
+- Idle home (01): tabs + start card; right viewer area is a light placeholder with radar icon + `等待数据输入` — **no black screen**; no engine selector.
+- 导入测试 → DocumentsUI → `mid360_archive.zz` copy (`mid360_archive (5).zz`) → 0.5× replay, task `L_20261224_100129_H`:
+  * Fullscreen (02): **控制 pill at top-left** (bounds ~[10,8]); **right vertical rail** at far right: `回放建图中` / 用时 00:13 / 任务 `L_20261224_100129_H` / 回放 13470/51666 包 + bar / 注册点数 62,293 / 有效匹配 1,033 / 单帧耗时 39.5 ms — one item per row, narrow rail; rainbow distance cloud; **no legend/hint box**; centre/left pure canvas.
+  * Tap 控制 (03): left-docked white control panel (`控制`, 回放测试 · mid360_archive (5).zz, 29578/51666, metrics 155,114 · 557 · 45.6 ms, 00:27 · task, 停止并保存 PCD, 状态/显示/适配/退出全屏); **right rail stays visible** simultaneously; canvas visible between; no overlap.
+  * Replay closed sent=51,666/51,666; auto-stop saved `L_20261224_100129_H.pcd` **4,491,935 B** (POINTS 280,736 = 280,736×16+159; SHA-256 `3d8588fc9f3b658a077d4ecb77c4f860010c5b275a4b2d4874f37ed958cf34ae`). Telemetry: pointReceived **46,005** (97.7% of 47,096), imuReceived **4,560** (99.8%), invalid=0, inputDropped=1, processed=227, tracked=true, stalled=false, totalPoints=280,736, mapPoints=6,427, matches=737, 156.6 ms, scanSeconds=22.7, engineId=fastlio2.
+  * Result (04): right-docked card (`建图完成 / L_20261224_100129_H.pcd / 用时 00:47 / 完整点云 280736 点 / 280,736 · 737 · 156.6 ms / 再次建图 + 查看地图`) over rainbow cloud; centre/left visible.
+- Post viewer from 地图 → `L_20261224_100129_H.pcd`:
+  * Windowed (05): white header back + filename, 数据概览 (`原始: 280,736 · 显示: 23,395`), rainbow canvas, bottom-right tools **适配 · 显示(蓝) · 分享 · 全屏** directly visible; no legend; 3.0× default zoom.
+  * Tap 全屏 (06): header & overview gone; black canvas fills 2400×1080; bottom-right tools **适配 · 显示(蓝) · 分享 · 退出全屏** still visible; rainbow cloud centre; no legend.
+  * System back: exits fullscreen to windowed viewer (overview + back + 全屏 restored), stays in viewer (verified by uiautomator dump).
+- No OOM/ANR/crash.
+
+== Remaining limits ==
+- Replay fixed 0.5×; real-device 10 Hz live mapping still untested; system DocumentsUI picker portrait on emulator.
+- Fullscreen post viewer hides system bars? No: it is Flutter-edge-to-edge fullscreen (header/overview hidden, SafeArea off); Android system status/nav bars remain overlaid like the live fullscreen (the emulator shows only the battery pill over black). No `SystemChrome` immersive mode was added to avoid affecting other tabs.
+- No legend in post viewer either (kept removed); distance colouring is visible per-point; 显示设置 has 3 modes.
+- Right vertical rail is narrow (168–190 logical): at 800×360 1.3× the task name ellipsizes / values FittedBox-scale; 914×411 & 1280×720 fit cleanly.
+- Control panel is left-docked; 状态/显示 panels and result remain right-docked; while 状态/显示/result open the right rail is hidden.
+- Default 3.0× zoom can push sparse far outliers off screen; 适配 resets to 3.0×.
+- Engine selector remains removed from UI; backend selectEngine kept.

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pointtrail_flutter/core/formatters.dart';
 import 'package:pointtrail_flutter/theme.dart';
@@ -132,7 +133,9 @@ void main() {
     }
   });
 
-  testWidgets('Capture 布局：白色顶栏 / 数据概览卡 / 黑色画布 / 图例 / 适配与显示按钮', (tester) async {
+  testWidgets('Capture 布局：白色顶栏（返回+文件名）/ 数据概览卡 / 黑色画布 / 右下常驻工具簇；无图例，默认距离着色', (
+    tester,
+  ) async {
     final file = _writePcd(sandbox, 'demo.pcd', points: 4);
     final size = file.lengthSync();
     _setSurface(tester);
@@ -151,18 +154,17 @@ void main() {
     expect(find.byKey(_overviewKey), findsOneWidget);
     expect(find.byKey(_errorKey), findsNothing);
     expect(find.byKey(_emptyKey), findsNothing);
-    // v0.18：查看器不显示任何图例（LegendCard / legend-text 均不存在），
+    // 查看器不显示任何图例（LegendCard 已删除；legend-card / legend-text 均不存在），
     // 画布中心保持干净。
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
-    expect(find.textContaining('距离着色'), findsNothing);
     expect(
       find.byKey(const ValueKey<String>('capture-viewer-canvas')),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
 
-    // 顶栏：返回、文件名、适配 / 显示 / 分享图标。
+    // 顶栏：仅返回箭头 + 文件名；顶栏不再有 适配 / 显示 / 分享 图标。
     expect(find.text('demo.pcd'), findsOneWidget);
     expect(
       tester
@@ -171,19 +173,15 @@ void main() {
       'demo.pcd',
     );
     expect(find.byKey(_backKey), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('pcd-viewer-fit-top')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.byKey(const ValueKey<String>('pcd-viewer-display-top')),
-      findsOneWidget,
+      findsNothing,
     );
-    expect(
-      find.byKey(const ValueKey<String>('pcd-viewer-share')),
-      findsOneWidget,
-    );
-    expect(find.byIcon(Icons.arrow_back_rounded), findsWidgets);
 
     // 白色数据概览卡：数据概览 + 原始 / 显示。
     expect(find.text('数据概览'), findsOneWidget);
@@ -199,14 +197,47 @@ void main() {
       findsNothing,
     );
 
-    // 画布上没有图例 / 近远距离标签；右下仅 适配 / 显示。
+    // 右下角常驻工具簇：适配 / 显示 / 分享 / 全屏 直接可见，无需先开菜单或面板。
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.textContaining('近 '), findsNothing);
     expect(find.textContaining('远 '), findsNothing);
-    expect(find.byKey(_fitKey), findsOneWidget);
-    expect(find.byKey(_displayKey), findsOneWidget);
+    const toolKeys = <String>[
+      'pcd-viewer-fit',
+      'pcd-viewer-display',
+      'pcd-viewer-share',
+      'pcd-viewer-fullscreen',
+    ];
+    for (final key in toolKeys) {
+      final finder = find.byKey(ValueKey<String>(key));
+      expect(finder, findsOneWidget, reason: key);
+      final rect = tester.getRect(finder);
+      // 四个工具都在右下角（800×360 屏幕内、y 超过中线、x 在右半屏）。
+      expect(rect.right, lessThanOrEqualTo(800), reason: '$key right');
+      expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key bottom');
+      expect(rect.left, greaterThan(380), reason: '$key left');
+      expect(rect.top, greaterThan(250), reason: '$key top');
+    }
     expect(find.text('适配'), findsOneWidget);
     expect(find.text('显示'), findsOneWidget);
+    expect(find.text('分享'), findsOneWidget);
+    expect(find.text('全屏'), findsOneWidget);
+    expect(find.text('退出全屏'), findsNothing);
+    // 工具为白 / 蓝 Capture 胶囊：显示=蓝底，其余白底。
+    final displayMaterial = tester.widget<Material>(
+      find
+          .descendant(
+            of: find.byKey(_displayKey),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    expect(displayMaterial.color, const Color(0xFF005B8F));
+    final fitMaterial = tester.widget<Material>(
+      find
+          .descendant(of: find.byKey(_fitKey), matching: find.byType(Material))
+          .first,
+    );
+    expect(fitMaterial.color, const Color(0xFFFFFFFF));
 
     // 黑色画布在白色概览卡下方。
     final viewer = tester.widget<PointCloudViewer>(
@@ -259,18 +290,19 @@ void main() {
           .data,
       isNotEmpty,
     );
-    // 着色事实：v0.18 默认高度着色（距离着色已移除，不再出现近 / 远标签）。
+    // 着色事实：v0.19 默认恢复为距离着色（彩虹）；仍不显示近 / 远距离标签或图例。
     expect(
       tester
           .widget<Text>(
             find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
           )
           .data,
-      '高度着色',
+      '距离着色',
     );
-    expect(find.textContaining('距离着色'), findsNothing);
     expect(find.textContaining('近 '), findsNothing);
     expect(find.textContaining('远 '), findsNothing);
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
     // 再点折叠。
     await tester.tap(
       find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
@@ -322,19 +354,20 @@ void main() {
       find.byKey(const ValueKey<String>('viewer-color-height')),
       findsOneWidget,
     );
-    // v0.18：着色选项只剩 高度着色（默认）/ 单色；没有距离着色 chip，也没有图例。
+    // v0.19：着色选项为 距离着色（默认，彩虹）/ 高度着色 / 单色；图例保持移除。
     expect(
       find.byKey(const ValueKey<String>('viewer-color-flat')),
       findsOneWidget,
     );
     expect(
       find.byKey(const ValueKey<String>('viewer-color-distance')),
-      findsNothing,
+      findsOneWidget,
     );
-    expect(find.text('距离着色'), findsNothing);
-    expect(find.textContaining('距离着色'), findsNothing);
+    expect(find.text('距离着色'), findsOneWidget);
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+    // 面板打开时右下工具暂时让位给面板，关闭后恢复。
+    expect(find.byKey(_fitKey), findsNothing);
     expect(
       find.byKey(const ValueKey<String>('viewer-bg-deepBlue')),
       findsOneWidget,
@@ -360,6 +393,15 @@ void main() {
     expect(find.byType(ViewerSettingsPanel), findsNothing);
     expect(find.byKey(_overviewKey), findsOneWidget);
     expect(find.byType(PcdViewerPage), findsOneWidget);
+    // 面板关闭后右下工具簇恢复可见（适配 / 显示 / 分享 / 全屏）。
+    for (final key in const <String>[
+      'pcd-viewer-fit',
+      'pcd-viewer-display',
+      'pcd-viewer-share',
+      'pcd-viewer-fullscreen',
+    ]) {
+      expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
+    }
     expect(tester.takeException(), isNull);
 
     // 3) 面板自己的返回按钮 → 关闭。
@@ -418,15 +460,20 @@ void main() {
     expect(controller.rotationY, kViewerInitialRotationY);
     expect(controller.translation, Offset.zero);
 
-    // v0.18：默认着色为高度着色；距离着色模式已从共享查看器移除。
-    expect(controller.settings.colorMode, ViewerColorMode.height);
+    // v0.19：默认恢复为距离着色（彩虹）；可选 距离着色 / 高度着色 / 单色。
+    expect(controller.settings.colorMode, ViewerColorMode.distance);
     expect(ViewerColorMode.values, <ViewerColorMode>[
+      ViewerColorMode.distance,
       ViewerColorMode.height,
       ViewerColorMode.flat,
     ]);
 
-    // 打开面板：只有 高度着色 / 单色 两个选项，没有距离着色。
+    // 打开面板：三个着色选项都在，默认选中距离着色。
     await _openOverlay(tester);
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-distance')),
+      findsOneWidget,
+    );
     expect(
       find.byKey(const ValueKey<String>('viewer-color-height')),
       findsOneWidget,
@@ -435,12 +482,7 @@ void main() {
       find.byKey(const ValueKey<String>('viewer-color-flat')),
       findsOneWidget,
     );
-    expect(
-      find.byKey(const ValueKey<String>('viewer-color-distance')),
-      findsNothing,
-    );
-    expect(find.text('距离着色'), findsNothing);
-    expect(find.textContaining('距离着色'), findsNothing);
+    expect(find.text('距离着色'), findsOneWidget);
 
     // 切到单色 → 立即生效；关闭面板后概览「着色」事实同步为 单色，且不出现图例。
     await tester.tap(find.byKey(const ValueKey<String>('viewer-color-flat')));
@@ -448,7 +490,7 @@ void main() {
     expect(controller.settings.colorMode, ViewerColorMode.flat);
     await tester.tapAt(_mapTap);
     await _waitOverlayClosed(tester);
-    expect(find.byKey(_legendKey), findsNothing, reason: 'v0.18 不再显示任何图例');
+    expect(find.byKey(_legendKey), findsNothing, reason: '图例保持移除');
     await tester.tap(
       find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
     );
@@ -462,7 +504,7 @@ void main() {
       '单色',
     );
 
-    // 再切回高度着色并设深蓝背景。
+    // 再切到高度着色 → 概览事实 高度着色；切回距离着色（默认）→ 概览事实 距离着色。
     await _openOverlay(tester);
     await tester.tap(find.byKey(const ValueKey<String>('viewer-color-height')));
     await tester.pump(const Duration(milliseconds: 80));
@@ -475,6 +517,20 @@ void main() {
           .data,
       '高度着色',
     );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('viewer-color-distance')),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.distance);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+          )
+          .data,
+      '距离着色',
+    );
+    // 设深蓝背景（距离着色 + 深蓝组合下画布仍无图例 / 近远标签）。
     await tester.tap(find.byKey(const ValueKey<String>('viewer-bg-deepBlue')));
     await tester.pump(const Duration(milliseconds: 80));
     expect(controller.settings.background, ViewerBackground.deepBlue);
@@ -482,6 +538,9 @@ void main() {
     await tester.tapAt(_mapTap);
     await _waitOverlayClosed(tester);
     expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+    expect(find.textContaining('近 '), findsNothing);
+    expect(find.textContaining('远 '), findsNothing);
     // 收起概览，恢复后续相机 / 适配断言使用的布局。
     await tester.tap(
       find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
@@ -796,5 +855,474 @@ void main() {
     await tester.pump(const Duration(milliseconds: 320));
     expect(find.byKey(_overlayKey), findsNothing);
     expect(tester.takeException(), isNull);
+
+    // 1.3× 字体 + 全屏：顶栏 / 概览隐藏，四枚工具仍在右下、不溢出；退出恢复。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(_overviewKey), findsNothing);
+    expect(find.byKey(_backKey), findsNothing);
+    expect(find.text('退出全屏'), findsOneWidget);
+    for (final key in const <String>[
+      'pcd-viewer-fit',
+      'pcd-viewer-display',
+      'pcd-viewer-share',
+      'pcd-viewer-fullscreen',
+    ]) {
+      final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
+      expect(rect.right, lessThanOrEqualTo(800), reason: '$key right @1.3x');
+      expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key bottom @1.3x');
+      expect(rect.left, greaterThan(340), reason: '$key left @1.3x');
+      expect(rect.top, greaterThan(230), reason: '$key top @1.3x');
+    }
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(_overviewKey), findsOneWidget);
+    expect(find.byKey(_backKey), findsOneWidget);
+    expect(find.text('全屏'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
+
+  testWidgets('全屏：隐藏顶栏与数据概览、黑色画布铺满整屏、右下工具仍在；退出全屏恢复且不重新加载 / 状态保留', (
+    tester,
+  ) async {
+    final file = _writePcd(sandbox, 'full.pcd', points: 6);
+    final controller = _CountingViewerController();
+    addTearDown(controller.dispose);
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        PcdViewerPage(
+          filePath: file.path,
+          fileName: 'full.pcd',
+          controller: controller,
+        ),
+      ),
+    );
+    await tester.pump();
+    await _waitForOutcome(tester);
+    expect(controller.loads, 1, reason: '初始只加载一次');
+
+    // 改相机 / 放大到 5.5× / 选一个非原点旋转中心，进入全屏后必须原样保留。
+    controller.camera.update(
+      rotationX: 21,
+      rotationY: 123,
+      translation: const Offset(9, -5),
+      userScale: 5.5,
+    );
+    final center = Offset(
+      controller.viewerSize.width / 2,
+      controller.viewerSize.height / 2,
+    );
+    Offset? nearest;
+    var best = double.infinity;
+    for (final point in controller.renderedPoints) {
+      if (point.position.length < 0.1) continue;
+      final screen = controller.projectToScreen(point.position);
+      if (screen == null) continue;
+      final d = (screen - center).distanceSquared;
+      if (d < best) {
+        best = d;
+        nearest = screen;
+      }
+    }
+    expect(nearest, isNotNull);
+    controller.pickPivotAt(nearest!);
+    await tester.pump();
+    expect(controller.pivotViewer.length, greaterThan(0));
+
+    // 窗口模式：顶栏 + 概览 + 画布（从顶栏下方开始）；工具簇直接可见。
+    expect(find.byKey(_backKey), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-title')),
+      findsOneWidget,
+    );
+    expect(find.byKey(_overviewKey), findsOneWidget);
+    expect(find.text('全屏'), findsOneWidget);
+    expect(find.text('退出全屏'), findsNothing);
+    final windowedRect = tester.getRect(find.byType(PointCloudViewer));
+    expect(windowedRect.top, greaterThan(0));
+    expect(windowedRect.height, lessThan(360));
+    // 记录窗口模式下渲染画布的 painter 实例：进出全屏应复用同一个 State / 绘制器。
+    final painterBefore = tester
+        .widget<CustomPaint>(
+          find.byKey(const ValueKey<String>('capture-scene')),
+        )
+        .painter;
+    expect(painterBefore, isNotNull);
+    for (final key in const <String>[
+      'pcd-viewer-fit',
+      'pcd-viewer-display',
+      'pcd-viewer-share',
+      'pcd-viewer-fullscreen',
+    ]) {
+      expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
+    }
+
+    // 进入全屏：顶栏与概览全部隐藏，黑色画布铺满 800×360。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(_backKey), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-title')),
+      findsNothing,
+    );
+    expect(find.byKey(_overviewKey), findsNothing);
+    expect(find.text('数据概览'), findsNothing);
+    expect(find.text('full.pcd'), findsNothing, reason: '顶栏隐藏后文件名也不可见');
+    expect(
+      tester.getRect(find.byType(PointCloudViewer)),
+      const Rect.fromLTWH(0, 0, 800, 360),
+    );
+    expect(
+      tester.getRect(
+        find.byKey(const ValueKey<String>('capture-viewer-canvas')),
+      ),
+      const Rect.fromLTWH(0, 0, 800, 360),
+    );
+    expect(
+      tester
+          .widget<Scaffold>(
+            find.byKey(const ValueKey<String>('pcd-viewer-page')),
+          )
+          .backgroundColor,
+      Colors.black,
+    );
+
+    // 工具仍在右下角：适配 / 显示 / 分享 / 退出全屏。
+    expect(find.text('退出全屏'), findsOneWidget);
+    expect(find.text('全屏'), findsNothing);
+    for (final key in const <String>[
+      'pcd-viewer-fit',
+      'pcd-viewer-display',
+      'pcd-viewer-share',
+      'pcd-viewer-fullscreen',
+    ]) {
+      final finder = find.byKey(ValueKey<String>(key));
+      expect(finder, findsOneWidget, reason: key);
+      final rect = tester.getRect(finder);
+      expect(rect.right, lessThanOrEqualTo(800), reason: '$key right');
+      expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key bottom');
+      expect(rect.left, greaterThan(380), reason: '$key left');
+      expect(rect.top, greaterThan(250), reason: '$key top');
+    }
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+
+    // 查看器 State / 绘制器未重建：与窗口模式是同一个 painter 实例。
+    final painterFullscreen = tester
+        .widget<CustomPaint>(
+          find.byKey(const ValueKey<String>('capture-scene')),
+        )
+        .painter;
+    expect(
+      identical(painterBefore, painterFullscreen),
+      isTrue,
+      reason: '进出全屏应复用同一个 PointCloudViewer State / 绘制器',
+    );
+
+    // 点云 / 相机 / 旋转中心 / 设置全部保留，且没有重新加载。
+    expect(controller.loads, 1);
+    expect(controller.hasData, isTrue);
+    expect(controller.sourcePointCount, 6);
+    expect(controller.userScale, 5.5);
+    expect(controller.rotationX, 21);
+    expect(controller.rotationY, 123);
+    expect(controller.translation, const Offset(9, -5));
+    expect(controller.pivotViewer.length, greaterThan(0));
+
+    // 点「退出全屏」→ 顶栏 / 概览恢复；状态仍保持、不重新加载。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('全屏'), findsOneWidget);
+    expect(find.text('退出全屏'), findsNothing);
+    expect(find.byKey(_backKey), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-title')),
+      findsOneWidget,
+    );
+    expect(find.byKey(_overviewKey), findsOneWidget);
+    expect(find.text('数据概览'), findsOneWidget);
+    final painterRestored = tester
+        .widget<CustomPaint>(
+          find.byKey(const ValueKey<String>('capture-scene')),
+        )
+        .painter;
+    expect(
+      identical(painterBefore, painterRestored),
+      isTrue,
+      reason: '退出全屏后仍是同一个查看器 State / 绘制器',
+    );
+    expect(controller.loads, 1);
+    expect(controller.hasData, isTrue);
+    expect(controller.userScale, 5.5);
+    expect(controller.rotationX, 21);
+    expect(controller.pivotViewer.length, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('全屏下「显示」仍打开右侧面板：可切换着色，关闭后回到全屏画布与工具，全屏状态保持', (tester) async {
+    final file = _writePcd(sandbox, 'full.pcd', points: 6);
+    final controller = _CountingViewerController();
+    addTearDown(controller.dispose);
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        PcdViewerPage(
+          filePath: file.path,
+          fileName: 'full.pcd',
+          controller: controller,
+        ),
+      ),
+    );
+    await tester.pump();
+    await _waitForOutcome(tester);
+    expect(controller.settings.colorMode, ViewerColorMode.distance);
+
+    // 进入全屏。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(_overviewKey), findsNothing);
+
+    // 全屏下打开显示面板：右侧停靠，几乎整屏高。
+    await _openOverlay(tester);
+    expect(find.byType(ViewerSettingsPanel), findsOneWidget);
+    expect(find.text('显示设置'), findsOneWidget);
+    final panelRect = tester.getRect(find.byKey(_overlayKey));
+    expect(panelRect.right, greaterThan(700));
+    expect(panelRect.left, greaterThan(300));
+    expect(panelRect.height, greaterThan(320));
+    // 面板打开期间：工具让位、仍处于全屏（顶栏 / 概览保持隐藏）。
+    expect(find.byKey(_fitKey), findsNothing);
+    expect(find.byKey(_backKey), findsNothing);
+    expect(find.byKey(_overviewKey), findsNothing);
+    expect(find.byKey(_legendKey), findsNothing);
+
+    // 三个着色选项齐全（距离着色默认）；全屏下切换着色立即生效。
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-distance')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-height')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-flat')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('viewer-color-height')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.height);
+    await tester.tap(find.byKey(const ValueKey<String>('viewer-color-flat')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.flat);
+
+    // 点左侧未被遮挡的全屏画布 → 关闭面板，回到全屏画布 + 工具。
+    await tester.tapAt(const Offset(80, 180));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.byKey(_overlayKey), findsNothing);
+    expect(find.byKey(_backKey), findsNothing);
+    expect(find.byKey(_overviewKey), findsNothing);
+    expect(find.text('退出全屏'), findsOneWidget);
+    for (final key in const <String>[
+      'pcd-viewer-fit',
+      'pcd-viewer-display',
+      'pcd-viewer-share',
+      'pcd-viewer-fullscreen',
+    ]) {
+      expect(find.byKey(ValueKey<String>(key)), findsOneWidget, reason: key);
+    }
+    // 全屏下改的着色保留；没有重新加载。
+    expect(controller.settings.colorMode, ViewerColorMode.flat);
+    expect(controller.loads, 1);
+    expect(controller.hasData, isTrue);
+    // 画布仍铺满整屏。
+    expect(
+      tester.getRect(find.byType(PointCloudViewer)),
+      const Rect.fromLTWH(0, 0, 800, 360),
+    );
+
+    // 退出全屏 → 概览恢复；展开后着色事实 = 单色；仍无图例。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(_overviewKey), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+          )
+          .data,
+      '单色',
+    );
+    expect(find.byKey(_legendKey), findsNothing);
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('系统返回：全屏下先退出全屏（不离开页面），再返回才离开；全屏 + 面板时先关面板', (tester) async {
+    final file = _writePcd(sandbox, 'back.pcd', points: 4);
+    final controller = PointCloudViewerController();
+    addTearDown(controller.dispose);
+    _setSurface(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildPointTrailTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                key: const ValueKey<String>('open-viewer'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PcdViewerPage(
+                      filePath: file.path,
+                      fileName: 'back.pcd',
+                      controller: controller,
+                    ),
+                  ),
+                ),
+                child: const Text('打开查看器'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('open-viewer')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await _waitForOutcome(tester);
+    expect(find.byType(PcdViewerPage), findsOneWidget);
+
+    // 进入全屏，再打开显示面板。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(_backKey), findsNothing);
+    expect(find.byKey(_overviewKey), findsNothing);
+    await _openOverlay(tester);
+    expect(find.byKey(_overlayKey), findsOneWidget);
+
+    // 返回 #1：只关面板；仍全屏、仍在查看器页面。
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.byKey(_overlayKey), findsNothing);
+    expect(find.byType(PcdViewerPage), findsOneWidget);
+    expect(find.byKey(_backKey), findsNothing);
+    expect(find.byKey(_overviewKey), findsNothing);
+    expect(find.text('退出全屏'), findsOneWidget);
+    expect(find.byKey(_fitKey), findsOneWidget);
+
+    // 返回 #2：退出全屏；不离开页面，顶栏 / 概览 / 「全屏」恢复。
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(PcdViewerPage), findsOneWidget);
+    expect(find.byKey(_backKey), findsOneWidget);
+    expect(find.byKey(_overviewKey), findsOneWidget);
+    expect(find.text('全屏'), findsOneWidget);
+    expect(find.text('退出全屏'), findsNothing);
+    expect(controller.hasData, isTrue);
+
+    // 返回 #3：窗口模式下才真正离开查看器回到宿主。
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(PcdViewerPage), findsNothing);
+    expect(find.text('打开查看器'), findsOneWidget);
+    expect(controller.hasData, isTrue, reason: '外部控制器不被 dispose');
+  });
+
+  testWidgets(
+    '分享：右下「分享」调用 Share.shareXFiles（shareFiles 通道）并传文件路径 / 标题 / MIME；全屏下同样可用',
+    (tester) async {
+      final file = _writePcd(sandbox, 'share_me.pcd', points: 4);
+      _setSurface(tester);
+      final calls = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('dev.fluttercommunity.plus/share');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return 'mock.share.target';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await tester.pumpWidget(
+        _wrap(PcdViewerPage(filePath: file.path, fileName: 'share_me.pcd')),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+
+      // 窗口模式：点右下「分享」。
+      expect(
+        find.byKey(const ValueKey<String>('pcd-viewer-share')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('pcd-viewer-share')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'shareFiles');
+      var args = Map<String, dynamic>.from(calls.single.arguments as Map);
+      expect(args['paths'], <String>[file.path]);
+      expect(args['text'], 'share_me.pcd');
+      expect((args['mimeTypes'] as List).first, 'application/octet-stream');
+      expect(find.text('分享失败'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 进入全屏后「分享」仍在右下并可再次触发。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-fullscreen')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(
+        find.byKey(const ValueKey<String>('pcd-viewer-share')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('pcd-viewer-share')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(calls, hasLength(2));
+      args = Map<String, dynamic>.from(calls.last.arguments as Map);
+      expect(args['paths'], <String>[file.path]);
+      expect(args['text'], 'share_me.pcd');
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+/// 记录 `loadSnapshot` 调用次数：进入 / 退出全屏、开关面板、改设置都不应重新加载。
+class _CountingViewerController extends PointCloudViewerController {
+  int loads = 0;
+
+  @override
+  Future<bool> loadSnapshot(String path) {
+    loads++;
+    return super.loadSnapshot(path);
+  }
 }

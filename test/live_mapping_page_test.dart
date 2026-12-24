@@ -66,8 +66,8 @@ MappingBootstrap _bootstrap({
     cacheDir: cacheDir,
     filesDir: externalDir,
     externalFilesDir: externalDir,
-    version: '0.18.0',
-    build: 27,
+    version: '0.19.0',
+    build: 28,
   );
 }
 
@@ -657,6 +657,12 @@ void main() {
         expect(_k('live-rail-fit'), findsNothing);
         expect(_k('legend-card'), findsNothing);
         expect(h.viewer.hasData, isFalse);
+        // Idle without a cloud: NO black viewer — light `等待数据输入` placeholder.
+        expect(_k('live-empty-placeholder'), findsOneWidget);
+        expect(find.text('等待数据输入'), findsOneWidget);
+        expect(_k('live-waiting-radar'), findsOneWidget);
+        expect(find.byType(PointCloudViewer), findsNothing);
+        expect(_k('capture-viewer-canvas'), findsNothing);
         expect(h.task.mode, CaptureOutputMode.liveMapping);
 
         // Mode switch → archive: still no engine selector; 开始录包.
@@ -734,10 +740,20 @@ void main() {
         expect(_text(tester, 'live-metric-a'), '—');
         expect(_text(tester, 'live-metric-b'), '—');
         expect(_text(tester, 'live-metric-c'), '—');
-        // Short waiting state only (no prose hint).
-        expect(_k('live-waiting-radar'), findsOneWidget);
-        expect(find.text('等待数据'), findsOneWidget);
+        // No old 等待数据 chip; the canvas placeholder (if no cloud yet) is the
+        // only waiting hint, and it is exactly 等待数据输入.
+        expect(find.text('等待数据'), findsNothing);
         expect(find.textContaining('请确认 Mid-360'), findsNothing);
+        if (h.viewer.hasData) {
+          expect(_k('live-empty-placeholder'), findsNothing);
+          expect(find.byType(PointCloudViewer), findsOneWidget);
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
+        } else {
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          expect(find.text('等待数据输入'), findsOneWidget);
+          expect(_k('live-waiting-radar'), findsOneWidget);
+          expect(_k('capture-viewer-canvas'), findsNothing);
+        }
         // Stop button.
         expect(find.text('停止并保存 PCD'), findsOneWidget);
         expect(_k('live-stop'), findsOneWidget);
@@ -769,8 +785,12 @@ void main() {
         expect(_text(tester, 'live-metric-a'), '2,048');
         expect(_text(tester, 'live-metric-b'), '77');
         expect(_text(tester, 'live-metric-c'), '12.5 ms');
-        expect(_k('live-waiting-radar'), findsNothing);
+        // Cloud arrived → placeholder gone, black viewer canvas shown.
         expect(h.viewer.hasData, isTrue);
+        expect(_k('live-empty-placeholder'), findsNothing);
+        expect(find.text('等待数据输入'), findsNothing);
+        expect(_k('live-waiting-radar'), findsNothing);
+        expect(_k('capture-viewer-canvas'), findsOneWidget);
         expect(_k('legend-card'), findsNothing);
         expect(_k('live-rail-fit'), findsOneWidget);
         expect(_k('live-rail-display'), findsOneWidget);
@@ -805,7 +825,58 @@ void main() {
     );
 
     _liveTest(
-      'snapshot feed loads viewer (no legend / no distance colouring); 显示 settings: 高度着色/单色 only → density 5万 → 适配 resets camera',
+      'waiting placeholder: light 等待数据输入 during starting / before first cloud; disappears when the cloud arrives; no black canvas while empty',
+      (tester, h) async {
+        await tester.ensureVisible(_k('live-start'));
+        await tester.pump();
+        await tester.tap(_k('live-start'));
+        await tester.pump();
+        expect(h.task.phase, TaskPhase.starting);
+        // Starting: no snapshot yet → light placeholder, no black viewer.
+        expect(_k('live-empty-placeholder'), findsOneWidget);
+        expect(find.text('等待数据输入'), findsOneWidget);
+        expect(_k('live-waiting-radar'), findsOneWidget);
+        expect(find.byType(PointCloudViewer), findsNothing);
+        expect(_k('capture-viewer-canvas'), findsNothing);
+        expect(find.text('等待数据'), findsNothing);
+        // Placeholder is light, not the black canvas.
+        final placeholder = tester.widget<Container>(
+          _k('live-empty-placeholder'),
+        );
+        expect(
+          placeholder.color!.computeLuminance(),
+          greaterThan(0.8),
+          reason: 'placeholder is light, not a black canvas',
+        );
+        expect(_k('live-viewer-card'), findsOneWidget);
+
+        await _drive(
+          tester,
+          () => h.task.phase == TaskPhase.capturing,
+          reason: 'did not reach capturing',
+        );
+        // Right after capturing the snapshot timer has not fired yet → still placeholder.
+        if (!h.viewer.hasData) {
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          expect(find.text('等待数据输入'), findsOneWidget);
+          expect(_k('capture-viewer-canvas'), findsNothing);
+        }
+        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump();
+        expect(h.viewer.hasData, isTrue);
+        // Cloud arrived → placeholder gone, black viewer canvas shown.
+        expect(_k('live-empty-placeholder'), findsNothing);
+        expect(find.text('等待数据输入'), findsNothing);
+        expect(_k('live-waiting-radar'), findsNothing);
+        expect(_k('capture-viewer-canvas'), findsOneWidget);
+        expect(find.byType(PointCloudViewer), findsOneWidget);
+      },
+    );
+
+    _liveTest(
+      'snapshot feed loads viewer (no legend / no distance hint box); 显示 settings: 距离着色(default)/高度着色/单色 → density 5万 → 适配 resets camera',
       (tester, h) async {
         await _startTask(tester, h);
         final task = h.task;
@@ -860,15 +931,27 @@ void main() {
         expect(find.textContaining('快照格式'), findsNothing);
         expect(find.byType(PanelNoteProbe), findsNothing);
 
-        // Colour modes: only 高度着色 (default) + 单色 remain; distance is gone.
+        // Colour modes (v0.19): 距离着色 (default, restored) / 高度着色 / 单色.
+        expect(_k('viewer-color-distance'), findsOneWidget);
         expect(_k('viewer-color-height'), findsOneWidget);
         expect(_k('viewer-color-flat'), findsOneWidget);
-        expect(_k('viewer-color-distance'), findsNothing);
-        expect(find.textContaining('距离着色'), findsNothing);
+        expect(
+          find.textContaining('距离着色'),
+          findsOneWidget,
+          reason: 'only the settings chip label mentions 距离着色 — no legend/hint',
+        );
         expect(find.text('高度着色'), findsOneWidget);
         expect(find.text('单色'), findsOneWidget);
-        await tester.ensureVisible(_k('viewer-color-flat'));
+        expect(find.textContaining('近 '), findsNothing);
+        expect(find.textContaining('远 '), findsNothing);
+        await tester.ensureVisible(_k('viewer-color-height'));
         await tester.pump();
+        expect(viewer.settings.colorMode, ViewerColorMode.distance);
+        await _tapKey(
+          tester,
+          'viewer-color-height',
+          after: const Duration(milliseconds: 220),
+        );
         expect(viewer.settings.colorMode, ViewerColorMode.height);
         await _tapKey(
           tester,
@@ -878,10 +961,10 @@ void main() {
         expect(viewer.settings.colorMode, ViewerColorMode.flat);
         await _tapKey(
           tester,
-          'viewer-color-height',
+          'viewer-color-distance',
           after: const Duration(milliseconds: 220),
         );
-        expect(viewer.settings.colorMode, ViewerColorMode.height);
+        expect(viewer.settings.colorMode, ViewerColorMode.distance);
 
         // Density: 5万 → budget stored + snapshot reloaded with maxPoints 50000.
         final callsBefore = parser.calls.length;
@@ -1053,7 +1136,8 @@ void main() {
         expect(_k('live-hud-panel'), findsOneWidget);
         expect(find.text('开始建图'), findsNothing);
         expect(_k('live-terminal-dock'), findsNothing);
-        expect(_k('live-waiting-radar'), findsOneWidget);
+        // No old 等待数据 chip; placeholder only while the new task's cloud is empty.
+        expect(find.text('等待数据'), findsNothing);
         expect(
           _norm(bridge.lastArchivePath!),
           endsWith('/cache/L_20261224_140931_H.ptmap'),
@@ -1090,6 +1174,8 @@ void main() {
         expect(_k('live-terminal-dock'), findsOneWidget);
         expect(h.viewer.hasData, isTrue);
         expect(_k('legend-card'), findsNothing);
+        expect(_k('capture-viewer-canvas'), findsOneWidget);
+        expect(_k('live-empty-placeholder'), findsNothing);
 
         // 显示 works from the terminal view (final-cloud inspection).
         await _tapKey(
@@ -1142,6 +1228,10 @@ void main() {
         expect(_k('live-rail-display'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
+        // Retained cloud keeps the black viewer (no placeholder) in idle.
+        expect(_k('capture-viewer-canvas'), findsOneWidget);
+        expect(_k('live-empty-placeholder'), findsNothing);
+        expect(find.text('等待数据输入'), findsNothing);
 
         // Still inspectable in idle-with-data (显示 opens from the rail).
         await _tapKey(
@@ -1318,7 +1408,12 @@ void main() {
         expect(find.text('IMU 包'), findsOneWidget);
         expect(find.text('采集大小'), findsOneWidget);
         expect(find.text('注册点数'), findsNothing);
-        expect(_k('live-waiting-radar'), findsNothing);
+        // Archive never produces a cloud → light 等待数据输入 placeholder, no black canvas.
+        expect(_k('live-empty-placeholder'), findsOneWidget);
+        expect(find.text('等待数据输入'), findsOneWidget);
+        expect(_k('live-waiting-radar'), findsOneWidget);
+        expect(_k('capture-viewer-canvas'), findsNothing);
+        expect(find.byType(PointCloudViewer), findsNothing);
         expect(find.text('停止并保存录包'), findsOneWidget);
         await tester.pump(const Duration(milliseconds: 30));
         await tester.pump();
@@ -1396,523 +1491,735 @@ void main() {
     );
   });
 
-  group('fullscreen (v0.17)', () {
-    _liveTest(
-      'idle → starting → capturing: bare full canvas + chip/控制/legend only; 控制 panel holds metrics, stop, 状态/显示/适配/退出全屏; result → terminal control panel → 退出全屏',
-      (tester, h) async {
-        await tester.ensureVisible(_k('live-start'));
-        await tester.pump();
-        await tester.tap(_k('live-start'));
-        await tester.pump();
-        expect(h.task.phase, TaskPhase.starting);
-        // Starting already counts as non-idle → fullscreen chrome.
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-start-card'), findsNothing);
-        expect(_k('live-hud-panel'), findsNothing);
+  group(
+    'fullscreen v0.19 — vertical right rail, 控制 top-left, left-docked control panel',
+    () {
+      _liveTest(
+        'fullscreen live: placeholder while starting → vertical right rail + 控制 top-left → left-docked 控制 panel keeps rail visible → 显示/状态 right overlays → stop → right result → terminal chrome',
+        (tester, h) async {
+          await tester.ensureVisible(_k('live-start'));
+          await tester.pump();
+          await tester.tap(_k('live-start'));
+          await tester.pump();
+          expect(h.task.phase, TaskPhase.starting);
 
-        // 控制 while starting: disabled stop shows 准备中….
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('overlay-panel'), findsOneWidget);
-        expect(_text(tester, 'overlay-title'), '控制');
-        expect(find.text('准备中…'), findsOneWidget);
-        expect(_k('live-stop'), findsOneWidget);
-        expect(
-          tester.widget<LiveActionButton>(_k('live-stop')).onPressed,
-          isNull,
-          reason: 'stop is disabled while starting',
-        );
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        await _drive(
-          tester,
-          () => h.task.phase == TaskPhase.capturing,
-          reason: 'did not reach capturing',
-        );
-        await tester.pump(const Duration(milliseconds: 25));
-        await tester.pump();
+          // Starting, no cloud yet: light `等待数据输入` placeholder instead of black canvas.
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          expect(find.text('等待数据输入'), findsOneWidget);
+          expect(find.byType(PointCloudViewer), findsNothing);
+          expect(_k('capture-viewer-canvas'), findsNothing);
+          expect(_k('live-hud-panel'), findsNothing);
+          expect(_k('live-start-card'), findsNothing);
+          expect(_k('live-empty-placeholder'), findsOneWidget);
 
-        // Minimal right-edge chrome only: modeling info card + 控制 button.
-        // The whole centre/left of the screen is pure canvas (no left chip,
-        // no legend, no rail, no persistent stop).
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: _k('live-right-info'),
-            matching: find.text('实时建图中'),
-          ),
-          findsOneWidget,
-        );
-        expect(_text(tester, 'live-fs-elapsed'), '00:00');
-        expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
-        expect(_k('live-metrics-card'), findsOneWidget);
-        expect(find.text('注册点数'), findsOneWidget);
-        expect(find.text('有效匹配'), findsOneWidget);
-        expect(find.text('单帧耗时'), findsOneWidget);
-        expect(_text(tester, 'live-metric-a'), '—');
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(find.text('控制'), findsOneWidget);
-        expect(_k('live-hud-panel'), findsNothing);
-        expect(_k('live-viewer-card'), findsNothing);
-        expect(_k('live-rail-fit'), findsNothing);
-        expect(_k('live-rail-display'), findsNothing);
-        expect(_k('live-stop'), findsNothing, reason: 'stop lives in 控制');
-        expect(_k('legend-card'), findsNothing);
-        expect(find.textContaining('距离着色'), findsNothing);
-        expect(find.textContaining('距离'), findsNothing);
-        expect(_k('live-engine-chip'), findsNothing);
-        expect(find.textContaining('FAST-LIO2'), findsNothing);
-        expect(find.textContaining('SLAM 引擎'), findsNothing);
+          // Chrome corners: 控制 pill top-left; narrow vertical rail top-right.
+          final cRect0 = tester.getRect(_k('live-control-button'));
+          expect(cRect0.left, closeTo(10, 1.5));
+          expect(cRect0.top, closeTo(8, 1.5));
+          expect(cRect0.right, lessThan(200));
+          final info0 = tester.getRect(_k('live-right-info'));
+          expect(info0.right, closeTo(800 - 10, 1.5));
+          expect(info0.top, closeTo(8, 1.5));
+          expect(info0.left, greaterThanOrEqualTo(800 * 0.75));
+          expect(info0.width, closeTo(168, 1.5));
+          expect(_k('live-status-pill'), findsOneWidget);
+          expect(_text(tester, 'live-fs-elapsed'), '00:00');
+          expect(_text(tester, 'live-metric-a'), '—');
+          expect(_text(tester, 'live-metric-b'), '—');
+          expect(_text(tester, 'live-metric-c'), '—');
 
-        // Geometry: info card entirely in the right band; 控制 button is
-        // right-aligned directly below it, near the far right edge.
-        final infoRect = tester.getRect(_k('live-right-info'));
-        final controlRect = tester.getRect(_k('live-control-button'));
-        expect(
-          infoRect.left,
-          greaterThanOrEqualTo(800 * 0.68),
-          reason: 'info card entirely in the right band',
-        );
-        expect(infoRect.right, closeTo(800 - 10, 1.5));
-        expect(infoRect.top, 8);
-        expect(infoRect.width, closeTo(236, 1.5));
-        expect(controlRect.right, closeTo(800 - 10, 1.5));
-        expect(controlRect.top, greaterThanOrEqualTo(infoRect.bottom + 4));
-        expect(controlRect.left, greaterThanOrEqualTo(800 * 0.8));
+          // 控制 while starting: left-docked panel, rail stays visible, placeholder behind.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_text(tester, 'overlay-title'), '控制');
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          final cpStart = tester.getRect(_k('overlay-panel'));
+          expect(cpStart.left, closeTo(10, 1.5));
+          expect(cpStart.top, closeTo(10, 1.5));
+          expect(cpStart.right, closeTo(10 + 320, 1.5));
+          expect(cpStart.right, lessThan(info0.left - 40));
+          expect(find.text('准备中…'), findsOneWidget);
+          expect(_k('live-stop'), findsOneWidget);
+          expect(
+            tester.widget<LiveActionButton>(_k('live-stop')).onPressed,
+            isNull,
+            reason: 'stop is disabled while starting',
+          );
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
 
-        // Scan every visible Text: nothing may sit in the centre or left band.
-        void expectOnlyRightColumnText() {
-          for (final element in find.byType(Text).evaluate()) {
-            final widget = element.widget as Text;
-            final ro = element.renderObject;
-            if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
-            final r = ro.localToGlobal(Offset.zero) & ro.size;
+          // Drive to capturing and wait for the first snapshot cloud.
+          await _drive(
+            tester,
+            () => h.task.phase == TaskPhase.capturing,
+            reason: 'did not reach capturing',
+          );
+          await tester.pump(const Duration(milliseconds: 25));
+          await tester.pump();
+          expect(h.viewer.hasData, isTrue);
+          expect(_k('live-empty-placeholder'), findsNothing);
+          expect(find.text('等待数据输入'), findsNothing);
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
+          expect(find.byType(PointCloudViewer), findsOneWidget);
+          // Telemetry poll fills the rail metrics.
+          await _pushTelemetry(tester, h, _telem());
+
+          // ---- vertical right rail geometry ----
+          final info = tester.getRect(_k('live-right-info'));
+          final control = tester.getRect(_k('live-control-button'));
+          expect(info.left, greaterThanOrEqualTo(800 * 0.75));
+          expect(info.right, closeTo(800 - 10, 1.5));
+          expect(info.top, 8);
+          expect(info.width, closeTo(168, 1.5));
+          expect(info.height, lessThan(360));
+          expect(control.left, closeTo(10, 1.5));
+          expect(control.top, closeTo(8, 1.5));
+          expect(control.right, lessThan(info.left - 200));
+          for (final key in <String>[
+            'live-status-pill',
+            'live-fs-elapsed',
+            'live-fs-base-name',
+            'live-metrics-card',
+            'live-metric-a',
+            'live-metric-b',
+            'live-metric-c',
+          ]) {
+            final r = tester.getRect(_k(key));
+            expect(r.left, greaterThanOrEqualTo(info.left - 0.5), reason: key);
+            expect(r.right, lessThanOrEqualTo(info.right + 0.5), reason: key);
+            expect(r.top, greaterThanOrEqualTo(info.top - 0.5), reason: key);
+            expect(r.bottom, lessThanOrEqualTo(info.bottom + 0.5), reason: key);
+          }
+          // Modeling info is a vertical list: one metric per row, values right-aligned.
+          final pA = tester.getRect(_k('live-metric-a'));
+          final pB = tester.getRect(_k('live-metric-b'));
+          final pC = tester.getRect(_k('live-metric-c'));
+          expect(pA.top, lessThan(pB.top));
+          expect(pB.top, lessThan(pC.top));
+          expect(pA.bottom, lessThanOrEqualTo(pB.top + 1));
+          expect(pB.bottom, lessThanOrEqualTo(pC.top + 1));
+          expect(
+            (pA.right - pB.right).abs(),
+            lessThan(2),
+            reason:
+                'values are right-aligned in stacked rows, not side-by-side columns',
+          );
+          expect((pB.right - pC.right).abs(), lessThan(2));
+          expect(
+            pA.left,
+            greaterThan(info.left + 40),
+            reason: 'value column sits on the right side of each row',
+          );
+          expect(
+            tester.getRect(_k('live-fs-elapsed')).top,
+            lessThan(tester.getRect(_k('live-fs-base-name')).top),
+            reason: '用时 above 任务名',
+          );
+          expect(
+            tester.getRect(_k('live-fs-base-name')).bottom,
+            lessThanOrEqualTo(pA.top + 1),
+            reason: 'task name above the metric rows',
+          );
+          // Metrics filled from telemetry; status pill 实时建图中.
+          expect(_text(tester, 'live-metric-a'), '2,048');
+          expect(_text(tester, 'live-metric-b'), '77');
+          expect(_text(tester, 'live-metric-c'), '12.5 ms');
+          expect(
+            find.descendant(
+              of: _k('live-status-pill'),
+              matching: find.text('实时建图中'),
+            ),
+            findsOneWidget,
+          );
+
+          // Centre/left contains nothing but canvas: every visible Text must be
+          // either the top-left 控制 label or inside the right rail.
+          void expectCanvasCentreClear() {
+            for (final element in find.byType(Text).evaluate()) {
+              final widget = element.widget as Text;
+              final ro = element.renderObject;
+              if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
+              final r = ro.localToGlobal(Offset.zero) & ro.size;
+              final isControlLabel =
+                  r.left >= 9 && r.right <= 200 && r.top <= 60;
+              final isInRail = r.left >= info.left - 0.5;
+              expect(
+                isControlLabel || isInRail,
+                isTrue,
+                reason:
+                    'content outside 控制 / right rail: "${widget.data}" @ $r',
+              );
+            }
+          }
+
+          expectCanvasCentreClear();
+          // No legend / colour hint / old chrome anywhere.
+          expect(_k('legend-card'), findsNothing);
+          expect(find.textContaining('距离着色'), findsNothing);
+          expect(find.textContaining('近 '), findsNothing);
+          expect(_k('live-hud-panel'), findsNothing);
+          expect(_k('live-viewer-card'), findsNothing);
+          expect(_k('live-rail-fit'), findsNothing);
+          expect(_k('live-rail-display'), findsNothing);
+          expect(_k('live-stop'), findsNothing);
+          expect(find.text('等待数据'), findsNothing);
+          final vr = tester.getRect(find.byType(PointCloudViewer));
+          expect(vr.left, 0);
+          expect(vr.top, 0);
+          expect(vr.width, 800);
+          expect(vr.height, 360);
+          h.clock.now = h.clock.now.add(const Duration(seconds: 5));
+          await tester.pump(const Duration(milliseconds: 30));
+          await tester.pump();
+          expect(_text(tester, 'live-fs-elapsed'), '00:05');
+
+          // ---- 控制 → left-docked panel; right rail stays visible; no overlap ----
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_text(tester, 'overlay-title'), '控制');
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
+          final panelRect = tester.getRect(_k('overlay-panel'));
+          final railRect = tester.getRect(_k('live-right-info'));
+          expect(panelRect.left, closeTo(10, 1.5));
+          expect(panelRect.top, closeTo(10, 1.5));
+          expect(panelRect.width, closeTo(320, 1.5));
+          expect(panelRect.right, closeTo(330, 1.5));
+          expect(
+            panelRect.right,
+            lessThan(railRect.left - 40),
+            reason: 'canvas centre stays clear between the panel and the rail',
+          );
+          expect(railRect.left, greaterThanOrEqualTo(800 * 0.75));
+          // Panel metrics use control-* keys; the rail owns the canonical live-metric-*.
+          expect(_text(tester, 'control-metric-a'), '2,048');
+          expect(_text(tester, 'control-metric-b'), '77');
+          expect(_text(tester, 'control-metric-c'), '12.5 ms');
+          expect(_text(tester, 'live-metric-a'), '2,048');
+          expect(_k('live-metrics-card'), findsOneWidget);
+          expect(_k('control-metrics-card'), findsOneWidget);
+          expect(find.text('注册点数'), findsNWidgets(2), reason: 'rail + panel');
+          expect(find.text('有效匹配'), findsNWidgets(2));
+          expect(find.text('单帧耗时'), findsNWidgets(2));
+          expect(_text(tester, 'live-hud-elapsed'), '00:05');
+          expect(_text(tester, 'live-hud-base-name'), 'L_20261224_140831_H');
+          expect(_text(tester, 'live-fs-elapsed'), '00:05');
+          expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
+          expect(find.text('停止并保存 PCD'), findsOneWidget);
+          expect(_k('live-stop'), findsOneWidget);
+          expect(_k('live-control-status'), findsOneWidget);
+          expect(_k('live-control-display'), findsOneWidget);
+          expect(_k('live-control-fit'), findsOneWidget);
+          expect(_k('live-exit-fullscreen'), findsOneWidget);
+          for (final key in <String>[
+            'live-stop',
+            'live-control-status',
+            'live-control-display',
+            'live-control-fit',
+            'live-exit-fullscreen',
+          ]) {
+            final r = tester.getRect(_k(key));
             expect(
-              r.left,
-              greaterThanOrEqualTo(800 * 0.68),
-              reason: 'text outside the right column: "${widget.data}"',
+              r.top,
+              greaterThanOrEqualTo(panelRect.top - 0.5),
+              reason: key,
+            );
+            expect(
+              r.bottom,
+              lessThanOrEqualTo(panelRect.bottom + 0.5),
+              reason: key,
             );
           }
-        }
 
-        expectOnlyRightColumnText();
-
-        // Viewer data + telemetry: info-card metrics fill; elapsed ticks; still
-        // no legend and nothing outside the right column once data is shown.
-        await _pushTelemetry(tester, h, _telem());
-        expect(h.viewer.hasData, isTrue);
-        expect(_k('legend-card'), findsNothing);
-        expect(find.textContaining('距离着色'), findsNothing);
-        expect(_text(tester, 'live-metric-a'), '2,048');
-        expect(_text(tester, 'live-metric-b'), '77');
-        expect(_text(tester, 'live-metric-c'), '12.5 ms');
-        h.clock.now = h.clock.now.add(const Duration(seconds: 5));
-        await tester.pump(const Duration(milliseconds: 30));
-        await tester.pump();
-        expect(_text(tester, 'live-fs-elapsed'), '00:05');
-        expectOnlyRightColumnText();
-        expect(
-          tester.getRect(_k('live-right-info')).left,
-          greaterThanOrEqualTo(800 * 0.68),
-        );
-
-        // Canvas fills the page edge to edge.
-        final viewerRect = tester.getRect(find.byType(PointCloudViewer));
-        expect(viewerRect.left, 0);
-        expect(viewerRect.top, 0);
-        expect(viewerRect.width, 800);
-        expect(viewerRect.height, 360);
-
-        // 控制 → right-docked floating control panel; canvas/chrome hidden.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '控制');
-        expect(_k('live-right-info'), findsNothing);
-        expect(_k('live-control-button'), findsNothing);
-        expect(_k('legend-card'), findsNothing);
-        final panelRect = tester.getRect(_k('overlay-panel'));
-        expect(panelRect.right, closeTo(790, 1.5), reason: 'right-docked');
-        expect(panelRect.top, 10);
-        expect(panelRect.bottom, lessThanOrEqualTo(350));
-        expect(panelRect.width, closeTo(320, 1.5));
-
-        // Metrics + elapsed/base inside the panel (not persistent chrome).
-        expect(find.text('注册点数'), findsOneWidget);
-        expect(find.text('有效匹配'), findsOneWidget);
-        expect(find.text('单帧耗时'), findsOneWidget);
-        expect(_text(tester, 'live-metric-a'), '2,048');
-        expect(_text(tester, 'live-metric-b'), '77');
-        expect(_text(tester, 'live-metric-c'), '12.5 ms');
-        expect(_text(tester, 'live-hud-elapsed'), '00:05');
-        expect(_text(tester, 'live-hud-base-name'), 'L_20261224_140831_H');
-        expect(find.text('停止并保存 PCD'), findsOneWidget);
-        expect(_k('live-stop'), findsOneWidget);
-        expect(_k('live-control-status'), findsOneWidget);
-        expect(_k('live-control-display'), findsOneWidget);
-        expect(_k('live-control-fit'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        // All actions fit inside the panel without scrolling at 800×360.
-        for (final key in <String>[
-          'live-stop',
-          'live-control-status',
-          'live-control-display',
-          'live-control-fit',
-          'live-exit-fullscreen',
-        ]) {
-          final r = tester.getRect(_k(key));
-          expect(r.top, greaterThanOrEqualTo(panelRect.top - 0.5), reason: key);
-          expect(
-            r.bottom,
-            lessThanOrEqualTo(panelRect.bottom + 0.5),
-            reason: key,
+          // 适配 resets the camera; both panel and rail stay visible.
+          h.viewer.camera.update(
+            rotationX: 33,
+            rotationY: 210,
+            translation: const Offset(8, -4),
+            userScale: 2.0,
           );
-        }
+          await tester.pump();
+          await _tapKey(
+            tester,
+            'live-control-fit',
+            after: const Duration(milliseconds: 120),
+          );
+          expect(h.viewer.rotationX, kViewerInitialRotationX);
+          expect(h.viewer.rotationY, kViewerInitialRotationY);
+          expect(h.viewer.translation, Offset.zero);
+          expect(h.viewer.userScale, kViewerDefaultUserScale);
+          expect(_k('overlay-panel'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
 
-        // 适配 resets the camera; panel stays open.
-        h.viewer.camera.update(
-          rotationX: 33,
-          rotationY: 210,
-          translation: const Offset(8, -4),
-          userScale: 2.0,
-        );
-        await tester.pump();
-        await _tapKey(
-          tester,
-          'live-control-fit',
-          after: const Duration(milliseconds: 120),
-        );
-        expect(h.viewer.rotationX, kViewerInitialRotationX);
-        expect(h.viewer.rotationY, kViewerInitialRotationY);
-        expect(h.viewer.translation, Offset.zero);
-        expect(h.viewer.userScale, kViewerDefaultUserScale);
-        expect(_k('overlay-panel'), findsOneWidget);
-        expect(_k('live-stop'), findsOneWidget);
+          // 显示 → right-docked viewer settings (covers the rail); 3 colour chips.
+          await _tapKey(
+            tester,
+            'live-control-display',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_text(tester, 'overlay-title'), '显示设置');
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('viewer-color-distance'), findsOneWidget);
+          expect(_k('viewer-color-height'), findsOneWidget);
+          expect(_k('viewer-color-flat'), findsOneWidget);
+          expect(find.text('距离着色'), findsOneWidget);
+          expect(find.textContaining('近 '), findsNothing);
+          final settingsRect = tester.getRect(_k('overlay-panel'));
+          expect(
+            settingsRect.right,
+            closeTo(790, 1.5),
+            reason: 'display overlay right-docked',
+          );
+          expect(settingsRect.left, greaterThan(800 * 0.5));
+          final callsBefore = h.parser.calls.length;
+          await _tapKey(
+            tester,
+            'viewer-budget-50000',
+            after: const Duration(milliseconds: 220),
+          );
+          expect(h.viewer.settings.displayBudget, 50000);
+          expect(h.parser.calls.length, greaterThan(callsBefore));
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
 
-        // 显示 → viewer settings (replaces the control panel); close → chrome.
-        await _tapKey(
-          tester,
-          'live-control-display',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '显示设置');
-        expect(_k('viewer-budget-25000'), findsOneWidget);
-        final callsBefore = h.parser.calls.length;
-        await _tapKey(
-          tester,
-          'viewer-budget-50000',
-          after: const Duration(milliseconds: 220),
-        );
-        expect(h.viewer.settings.displayBudget, 50000);
-        expect(h.parser.calls.length, greaterThan(callsBefore));
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_k('live-control-button'), findsOneWidget);
+          // 状态 → right-docked status (covers rail); tapping uncovered canvas returns to chrome.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          await _tapKey(
+            tester,
+            'live-control-status',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_text(tester, 'overlay-title'), '任务状态');
+          expect(_k('live-right-info'), findsNothing);
+          expect(_text(tester, 'live-status-phase'), '进行中');
+          await _tapUncoveredMap(tester);
+          expect(_k('overlay-panel'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
 
-        // 状态 → task status panel; tapping the uncovered canvas returns to chrome.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await _tapKey(
-          tester,
-          'live-control-status',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '任务状态');
-        expect(_text(tester, 'live-status-phase'), '进行中');
-        await _tapUncoveredMap(tester);
-        expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-right-info'), findsOneWidget);
+          // Stop via the left-docked 控制 panel: stopping keeps panel + rail; result opens automatically.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          await tester.tap(_k('live-stop'));
+          await tester.pump();
+          expect(h.task.phase, TaskPhase.stopping);
+          expect(find.text('停止并保存 PCD'), findsNothing);
+          expect(find.text('正在收尾并保存…'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(
+            tester.widget<LiveActionButton>(_k('live-stop')).onPressed,
+            isNull,
+          );
+          await _drive(
+            tester,
+            () => h.task.phase.isTerminal,
+            reason: 'stop did not finish',
+          );
+          await tester.pump(const Duration(milliseconds: 240));
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(h.task.phase, TaskPhase.completed);
+          expect(_text(tester, 'overlay-title'), '建图完成');
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-again'), findsOneWidget);
+          expect(_k('live-open-library'), findsOneWidget);
+          // Result card is right-docked (not centered): centre/left cloud stays visible.
+          final resultRect = tester.getRect(_k('overlay-panel'));
+          expect(resultRect.right, closeTo(800 - 10, 1.5));
+          expect(resultRect.top, 10);
+          expect(resultRect.left, greaterThanOrEqualTo(800 * 0.5));
 
-        // Stop via the 控制 panel → stopping label → result auto-opens.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        expect(h.task.phase, TaskPhase.stopping);
-        expect(find.text('停止并保存 PCD'), findsNothing);
-        expect(find.text('正在收尾并保存…'), findsOneWidget);
-        expect(
-          tester.widget<LiveActionButton>(_k('live-stop')).onPressed,
-          isNull,
-        );
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(h.task.phase, TaskPhase.completed);
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        expect(_k('live-right-info'), findsNothing);
-        expect(_k('live-control-button'), findsNothing);
-        expect(_k('live-again'), findsOneWidget);
-        expect(_k('live-open-library'), findsOneWidget);
+          // Dismiss X → fullscreen terminal chrome: rail + 控制 top-left; cloud viewer remains.
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: _k('live-right-info'),
+              matching: find.text('建图完成'),
+            ),
+            findsOneWidget,
+          );
+          expect(_k('live-control-button'), findsOneWidget);
+          final tInfo = tester.getRect(_k('live-right-info'));
+          expect(tInfo.left, greaterThanOrEqualTo(800 * 0.75));
+          expect(tInfo.right, closeTo(790, 1.5));
+          expect(tInfo.width, closeTo(168, 1.5));
+          final tCtrl = tester.getRect(_k('live-control-button'));
+          expect(tCtrl.left, closeTo(10, 1.5));
+          expect(tCtrl.top, lessThan(60));
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
+          expect(_k('live-empty-placeholder'), findsNothing);
+          expect(_k('legend-card'), findsNothing);
+          expect(find.textContaining('距离着色'), findsNothing);
+          expect(_k('live-terminal-dock'), findsNothing);
+          expect(_k('live-hud-panel'), findsNothing);
+          expect(_k('live-enter-fullscreen'), findsNothing);
+          expectCanvasCentreClear();
 
-        // Dismiss X → full-canvas terminal chrome (no left panel in fullscreen).
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: _k('live-right-info'),
-            matching: find.text('建图完成'),
-          ),
-          findsOneWidget,
-        );
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('legend-card'), findsNothing);
-        expect(find.textContaining('距离着色'), findsNothing);
-        expect(_k('live-terminal-dock'), findsNothing);
-        expect(_k('live-hud-panel'), findsNothing);
-        expect(_k('live-enter-fullscreen'), findsNothing);
-        // Terminal chrome also stays in the right column only.
-        final termInfoRect = tester.getRect(_k('live-right-info'));
-        expect(termInfoRect.left, greaterThanOrEqualTo(800 * 0.68));
-        expect(
-          tester.getRect(_k('live-control-button')).right,
-          closeTo(790, 1.5),
-        );
-        expectOnlyRightColumnText();
+          // 控制 → terminal panel left-docked; rail stays; actions; 退出全屏 closes panel & notifies host.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_text(tester, 'overlay-title'), '控制');
+          expect(_k('live-control-button'), findsNothing);
+          expect(
+            _k('live-right-info'),
+            findsOneWidget,
+            reason: 'rail stays visible beside terminal control panel',
+          );
+          final tp = tester.getRect(_k('overlay-panel'));
+          expect(tp.left, closeTo(10, 1.5));
+          expect(tp.top, closeTo(10, 1.5));
+          expect(tp.right, lessThan(tInfo.left - 40));
+          expect(_text(tester, 'live-dock-result-title'), '建图完成');
+          expect(
+            _text(tester, 'live-dock-result-file'),
+            'L_20261224_140831_H.pcd',
+          );
+          expect(_text(tester, 'control-metric-a'), '2,048');
+          expect(_text(tester, 'live-metric-a'), '2,048');
+          expect(_text(tester, 'live-fs-elapsed'), '00:05');
+          for (final key in <String>[
+            'live-dock-again',
+            'live-dock-open',
+            'live-import-test',
+            'live-dock-change-mode',
+            'live-control-status',
+            'live-control-display',
+            'live-control-fit',
+            'live-exit-fullscreen',
+          ]) {
+            expect(_k(key), findsOneWidget, reason: key);
+          }
+          await tester.ensureVisible(_k('live-exit-fullscreen'));
+          await tester.pump();
+          await tester.tap(_k('live-exit-fullscreen'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 240));
+          expect(h.exitFullscreenCalls, 1);
+          expect(_k('overlay-panel'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
+        },
+        fullscreen: true,
+      );
 
-        // 控制 → terminal control panel: summary + all actions.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '控制');
-        expect(_text(tester, 'live-dock-result-title'), '建图完成');
-        expect(
-          _text(tester, 'live-dock-result-file'),
-          'L_20261224_140831_H.pcd',
-        );
-        expect(_text(tester, 'live-metric-a'), '2,048');
-        expect(_k('live-dock-again'), findsOneWidget);
-        expect(_k('live-dock-open'), findsOneWidget);
-        expect(_k('live-import-test'), findsOneWidget);
-        expect(_k('live-dock-change-mode'), findsOneWidget);
-        expect(_k('live-control-status'), findsOneWidget);
-        expect(_k('live-control-display'), findsOneWidget);
-        expect(_k('live-control-fit'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        expect(find.textContaining('关闭结果后可继续'), findsNothing);
+      _liveTest(
+        'fullscreen archive: placeholder + vertical rail (点云包/IMU 包/采集大小) + left-docked 控制 → 录包已保存; fullscreen replay: rail progress + panel replay block + auto-finish + 再次建图 replays',
+        (tester, h) async {
+          // ---------- archive in fullscreen (never any cloud) ----------
+          await _tapKey(tester, 'live-mode-archive');
+          await _startTask(tester, h);
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          expect(find.text('等待数据输入'), findsOneWidget);
+          expect(find.byType(PointCloudViewer), findsNothing);
+          expect(_k('capture-viewer-canvas'), findsNothing);
+          expect(_k('legend-card'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: _k('live-status-pill'),
+              matching: find.text('录包中'),
+            ),
+            findsOneWidget,
+          );
+          expect(_text(tester, 'live-fs-elapsed'), '00:00');
+          expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
+          expect(find.text('点云包'), findsOneWidget);
+          expect(find.text('IMU 包'), findsOneWidget);
+          expect(find.text('采集大小'), findsOneWidget);
+          expect(find.text('注册点数'), findsNothing);
+          expect(find.text('等待数据'), findsNothing);
+          final a = tester.getRect(_k('live-metric-a'));
+          final b = tester.getRect(_k('live-metric-b'));
+          final c = tester.getRect(_k('live-metric-c'));
+          expect(a.top, lessThan(b.top));
+          expect(b.top, lessThan(c.top));
+          expect((a.right - b.right).abs(), lessThan(2));
+          expect((b.right - c.right).abs(), lessThan(2));
+          expect(
+            a.left,
+            greaterThan(tester.getRect(_k('live-right-info')).left + 40),
+          );
+          expect(_text(tester, 'live-metric-a'), '10');
+          final ctrl = tester.getRect(_k('live-control-button'));
+          expect(ctrl.left, closeTo(10, 1.5));
+          expect(ctrl.top, closeTo(8, 1.5));
 
-        // 退出全屏 → closes the panel and notifies the host (AppShell).
-        await tester.ensureVisible(_k('live-exit-fullscreen'));
-        await tester.pump();
-        await tester.tap(_k('live-exit-fullscreen'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 240));
-        expect(h.exitFullscreenCalls, 1);
-        expect(_k('overlay-panel'), findsNothing);
-      },
-      fullscreen: true,
-    );
+          // 控制 → left-docked; rail stays visible beside it; placeholder behind.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          final panel = tester.getRect(_k('overlay-panel'));
+          expect(panel.left, closeTo(10, 1.5));
+          expect(panel.top, closeTo(10, 1.5));
+          expect(
+            panel.right,
+            lessThan(tester.getRect(_k('live-right-info')).left - 40),
+          );
+          expect(find.text('点云包'), findsNWidgets(2), reason: 'rail + panel');
+          expect(find.text('注册点数'), findsNothing);
+          expect(_text(tester, 'live-metric-a'), '10');
+          expect(_text(tester, 'control-metric-a'), '10');
+          expect(find.text('停止并保存录包'), findsOneWidget);
+          expect(_k('live-engine-chip'), findsNothing);
 
-    _liveTest(
-      'fullscreen archive → capture counters + 停止并保存录包 → 录包已保存; fullscreen replay → chip progress + panel replay block → auto-finish → 再次建图 replays',
-      (tester, h) async {
-        // --- archive in fullscreen (no SLAM, no legend) ---
-        await _tapKey(tester, 'live-mode-archive');
-        await _startTask(tester, h);
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: _k('live-status-pill'),
-            matching: find.text('录包中'),
-          ),
-          findsOneWidget,
-        );
-        expect(_k('legend-card'), findsNothing);
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(find.text('点云包'), findsOneWidget);
-        expect(find.text('IMU 包'), findsOneWidget);
-        expect(find.text('采集大小'), findsOneWidget);
-        expect(find.text('注册点数'), findsNothing);
-        expect(find.text('停止并保存录包'), findsOneWidget);
-        expect(_k('live-engine-chip'), findsNothing);
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        expect(h.task.phase, TaskPhase.stopping);
-        expect(find.text('正在收尾并保存…'), findsOneWidget);
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'archive stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '录包已保存');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_k('legend-card'), findsNothing);
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'live-dock-result-title'), '录包已保存');
-        expect(_k('live-dock-open'), findsOneWidget);
-        await _tapKey(
-          tester,
-          'live-dock-change-mode',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(h.task.phase, TaskPhase.idle);
-        expect(_k('live-start-card'), findsOneWidget);
-        expect(_k('overlay-panel'), findsNothing);
+          await tester.tap(_k('live-stop'));
+          await tester.pump();
+          expect(h.task.phase, TaskPhase.stopping);
+          expect(find.text('正在收尾并保存…'), findsOneWidget);
+          expect(_k('live-right-info'), findsOneWidget);
+          await _drive(
+            tester,
+            () => h.task.phase.isTerminal,
+            reason: 'archive stop did not finish',
+          );
+          await tester.pump(const Duration(milliseconds: 240));
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(_text(tester, 'overlay-title'), '录包已保存');
+          expect(_k('live-right-info'), findsNothing);
+          expect(_k('live-control-button'), findsNothing);
+          expect(find.text('再次录包'), findsOneWidget);
+          expect(_k('live-again'), findsOneWidget);
+          expect(_k('live-open-files'), findsOneWidget);
+          expect(_k('live-dock-again'), findsNothing);
+          final rp = tester.getRect(_k('overlay-panel'));
+          expect(rp.right, closeTo(800 - 10, 1.5));
+          expect(rp.top, 10);
+          expect(rp.left, greaterThanOrEqualTo(800 * 0.5));
 
-        // --- replay in fullscreen ---
-        final src = File('${h.temp.path}/field_test.zz')
-          ..writeAsBytesSync(List<int>.filled(96, 7));
-        h.pickReplay = () async => [src.path];
-        await tester.ensureVisible(_k('live-import-test'));
-        await tester.pump();
-        await tester.tap(_k('live-import-test'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        await _drive(
-          tester,
-          () => h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
-          maxRounds: 40,
-          reason: 'replay import did not start',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.task.isReplay, isTrue);
+          // X → fullscreen terminal chrome; archive still has no cloud → placeholder behind.
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: _k('live-status-pill'),
+              matching: find.text('录包已保存'),
+            ),
+            findsOneWidget,
+          );
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          expect(find.text('等待数据输入'), findsOneWidget);
+          expect(_k('capture-viewer-canvas'), findsNothing);
+          expect(_k('legend-card'), findsNothing);
 
-        // Fullscreen chrome chip shows replay progress; no 等待数据.
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: _k('live-status-pill'),
-            matching: find.text('回放建图中'),
-          ),
-          findsOneWidget,
-        );
-        expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-        expect(find.text('等待数据'), findsNothing);
-        expect(_k('live-waiting-radar'), findsNothing);
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_text(tester, 'overlay-title'), '控制');
+          expect(_k('live-right-info'), findsOneWidget);
+          final tp = tester.getRect(_k('overlay-panel'));
+          expect(tp.left, closeTo(10, 1.5));
+          expect(tp.top, closeTo(10, 1.5));
+          expect(
+            tp.right,
+            lessThan(tester.getRect(_k('live-right-info')).left - 40),
+          );
+          expect(_text(tester, 'live-dock-result-title'), '录包已保存');
+          expect(_k('live-dock-open'), findsOneWidget);
+          expect(_text(tester, 'control-metric-a'), '120');
+          expect(_text(tester, 'live-metric-a'), '120');
 
-        h.bridge.replay = const ReplayStatus(
-          running: true,
-          sent: 4,
-          total: 10,
-          pointSent: 3,
-          imuSent: 1,
-        );
-        h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
-        await tester.pump(const Duration(milliseconds: 30));
-        await tester.pump(const Duration(milliseconds: 40));
-        await tester.pump();
-        expect(_text(tester, 'live-fs-replay'), '回放 4/10 包');
+          // 切换模式 → idle start card; viewer area shows the light placeholder again.
+          await tester.ensureVisible(_k('live-dock-change-mode'));
+          await tester.pump();
+          await tester.tap(_k('live-dock-change-mode'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 60));
+          expect(h.task.phase, TaskPhase.idle);
+          expect(_k('live-start-card'), findsOneWidget);
+          expect(_k('overlay-panel'), findsNothing);
+          expect(_k('live-empty-placeholder'), findsOneWidget);
+          expect(find.byType(PointCloudViewer), findsNothing);
 
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'live-replay-indicator'), contains('回放测试 · '));
-        expect(_text(tester, 'live-replay-indicator'), contains('field_test'));
-        expect(_text(tester, 'live-replay-progress'), '4 / 10 包');
-        expect(find.text('停止并保存 PCD'), findsOneWidget);
-        expect(_text(tester, 'live-metric-a'), '1,024');
-        expect(_k('live-control-fit'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
+          // ---------- replay in fullscreen ----------
+          final src = File('${h.temp.path}/field_test.zz')
+            ..writeAsBytesSync(List<int>.filled(96, 7));
+          h.pickReplay = () async => [src.path];
+          await tester.ensureVisible(_k('live-import-test'));
+          await tester.pump();
+          await tester.tap(_k('live-import-test'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 30));
+          await _drive(
+            tester,
+            () =>
+                h.task.phase == TaskPhase.capturing || h.task.phase.isTerminal,
+            maxRounds: 40,
+            reason: 'replay import did not start',
+          );
+          expect(h.task.phase, TaskPhase.capturing);
+          expect(h.task.isReplay, isTrue);
+          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          await tester.pump();
+          expect(h.viewer.hasData, isTrue);
+          expect(_k('live-empty-placeholder'), findsNothing);
+          expect(find.text('等待数据输入'), findsNothing);
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: _k('live-status-pill'),
+              matching: find.text('回放建图中'),
+            ),
+            findsOneWidget,
+          );
+          expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
+          expect(find.text('等待数据'), findsNothing);
 
-        // Auto-finish → result → dismiss → fullscreen terminal; 再次建图 replays again.
-        h.bridge.stopTelemetry = _telem(
-          running: false,
-          totalPoints: 1024,
-          matches: 40,
-        );
-        h.bridge.replay = const ReplayStatus(
-          running: false,
-          finished: true,
-          sent: 10,
-          total: 10,
-          pointSent: 8,
-          imuSent: 2,
-        );
-        await tester.pump(const Duration(milliseconds: 30));
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'replay finish did not auto-stop',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        expect(_k('live-open-library'), findsOneWidget);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
+          h.bridge.replay = const ReplayStatus(
+            running: true,
+            sent: 4,
+            total: 10,
+            pointSent: 3,
+            imuSent: 1,
+          );
+          h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
+          await tester.pump(const Duration(milliseconds: 30));
+          await tester.pump(const Duration(milliseconds: 40));
+          await tester.pump();
+          expect(_text(tester, 'live-fs-replay'), '回放 4/10 包');
+          expect(_text(tester, 'live-metric-a'), '1,024');
+          // Rail replay progress stays visible while the left-docked panel is open.
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_text(tester, 'live-fs-replay'), '回放 4/10 包');
+          expect(_text(tester, 'live-replay-indicator'), contains('回放测试 · '));
+          expect(
+            _text(tester, 'live-replay-indicator'),
+            contains('field_test'),
+          );
+          expect(_text(tester, 'live-replay-progress'), '4 / 10 包');
+          expect(_text(tester, 'control-metric-a'), '1,024');
+          expect(_text(tester, 'live-metric-a'), '1,024');
+          expect(find.text('停止并保存 PCD'), findsOneWidget);
+          expect(_k('live-control-fit'), findsOneWidget);
+          expect(_k('live-exit-fullscreen'), findsOneWidget);
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
 
-        final startsBefore = h.bridge.startReplayCount;
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await tester.ensureVisible(_k('live-dock-again'));
-        await tester.pump();
-        await tester.tap(_k('live-dock-again'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () =>
-              h.task.phase == TaskPhase.capturing ||
-              h.task.phase == TaskPhase.failed,
-          reason: 'replay 再次建图 did not restart',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.bridge.startReplayCount, startsBefore + 1);
-        expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-      },
-      fullscreen: true,
-    );
-  });
+          // Auto-finish → result → dismiss → terminal; 再次建图 replays again.
+          h.bridge.stopTelemetry = _telem(
+            running: false,
+            totalPoints: 1024,
+            matches: 40,
+          );
+          h.bridge.replay = const ReplayStatus(
+            running: false,
+            finished: true,
+            sent: 10,
+            total: 10,
+            pointSent: 8,
+            imuSent: 2,
+          );
+          await tester.pump(const Duration(milliseconds: 30));
+          await _drive(
+            tester,
+            () => h.task.phase.isTerminal,
+            reason: 'replay finish did not auto-stop',
+          );
+          await tester.pump(const Duration(milliseconds: 240));
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(_text(tester, 'overlay-title'), '建图完成');
+          expect(_k('live-open-library'), findsOneWidget);
+          await _tapKey(
+            tester,
+            'overlay-close',
+            after: const Duration(milliseconds: 240),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
+
+          final startsBefore = h.bridge.startReplayCount;
+          await _tapKey(
+            tester,
+            'live-control-button',
+            after: const Duration(milliseconds: 300),
+          );
+          expect(_k('live-right-info'), findsOneWidget);
+          await tester.ensureVisible(_k('live-dock-again'));
+          await tester.pump();
+          await tester.tap(_k('live-dock-again'));
+          await tester.pump();
+          await _drive(
+            tester,
+            () =>
+                h.task.phase == TaskPhase.capturing ||
+                h.task.phase == TaskPhase.failed,
+            reason: 'replay 再次建图 did not restart',
+          );
+          expect(h.task.phase, TaskPhase.capturing);
+          expect(h.bridge.startReplayCount, startsBefore + 1);
+          expect(_k('overlay-panel'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-control-button'), findsOneWidget);
+          expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
+          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          await tester.pump();
+          expect(h.viewer.hasData, isTrue);
+          expect(_k('live-empty-placeholder'), findsNothing);
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
+        },
+        fullscreen: true,
+      );
+    },
+  );
 
   group('AppShell fullscreen + tabs', () {
     _liveTest(
@@ -2168,7 +2475,7 @@ void main() {
         expect(task.baseName, 'L_20261224_140931_H');
         expect(_k('overlay-panel'), findsNothing);
         expect(_k('live-hud-panel'), findsOneWidget);
-        expect(_k('live-waiting-radar'), findsOneWidget);
+        expect(find.text('等待数据'), findsNothing);
       },
     );
 
@@ -2348,7 +2655,6 @@ void main() {
         expect(_text(tester, 'live-replay-indicator'), contains('回放测试 · '));
         expect(_text(tester, 'live-replay-indicator'), contains('field_test'));
         expect(_text(tester, 'live-replay-progress'), '0 / 10 包');
-        expect(_k('live-waiting-radar'), findsNothing);
         expect(find.text('等待数据'), findsNothing);
         expect(find.text('停止并保存 PCD'), findsOneWidget);
 
@@ -2366,7 +2672,12 @@ void main() {
         await tester.pump();
         expect(_text(tester, 'live-replay-progress'), '4 / 10 包');
         expect(_k('live-replay-indicator'), findsOneWidget);
+        // Replay cloud arrived → no placeholder; the old 等待数据 chip is gone.
+        expect(h.viewer.hasData, isTrue);
+        expect(_k('live-empty-placeholder'), findsNothing);
+        expect(find.text('等待数据输入'), findsNothing);
         expect(_k('live-waiting-radar'), findsNothing);
+        expect(_k('capture-viewer-canvas'), findsOneWidget);
         expect(_text(tester, 'live-metric-a'), '1,024');
 
         // End of recording → auto stop / save → 建图完成 result overlay.
@@ -2580,19 +2891,24 @@ void main() {
             h,
             _telem(totalPoints: 4096, matches: 88, milliseconds: 10.0),
           );
-          // Right-edge column geometry at this size: info card + 控制 button
-          // entirely in the right band; centre/left stays pure canvas.
+          // Right-side geometry at this size: narrow vertical info rail flush
+          // far right (190 wide here); 控制 pill at top-left; centre pure canvas.
+          final widthOfControl = (size.width * 0.40)
+              .clamp(320.0, 380.0)
+              .toDouble();
           final infoRect = tester.getRect(_k('live-right-info'));
           final controlRect = tester.getRect(_k('live-control-button'));
           expect(
             infoRect.left,
-            greaterThanOrEqualTo(size.width * 0.68),
-            reason: 'info card entirely in the right band',
+            greaterThanOrEqualTo(size.width * 0.75),
+            reason: 'info rail entirely in the right band',
           );
           expect(infoRect.right, closeTo(size.width - 10, 1.5));
           expect(infoRect.top, 8);
-          expect(controlRect.right, closeTo(size.width - 10, 1.5));
-          expect(controlRect.top, greaterThanOrEqualTo(infoRect.bottom + 4));
+          expect(infoRect.width, closeTo(190, 1.5));
+          expect(controlRect.left, closeTo(10, 1.5));
+          expect(controlRect.top, closeTo(8, 1.5));
+          expect(controlRect.right, lessThan(200));
           expect(_k('legend-card'), findsNothing);
           expect(find.textContaining('距离着色'), findsNothing);
 
@@ -2601,9 +2917,15 @@ void main() {
             'live-control-button',
             after: const Duration(milliseconds: 300),
           );
+          // 控制 panel opens left-docked near the top-left; the right rail
+          // stays visible beside it; no overlap; centre stays clear.
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
           final panel = tester.getRect(_k('overlay-panel'));
+          expect(panel.left, closeTo(10, 1.5));
           expect(panel.top, 10);
-          expect(panel.right, closeTo(size.width - 10, 1.5));
+          expect(panel.right, closeTo(10 + widthOfControl, 1.5));
+          expect(panel.right, lessThan(infoRect.left - 40));
           expect(panel.bottom, lessThanOrEqualTo(size.height - 9.5));
           for (final key in <String>[
             'live-stop',
@@ -2659,10 +2981,16 @@ void main() {
             'live-control-button',
             after: const Duration(milliseconds: 300),
           );
+          // Terminal 控制 panel: left-docked, right rail stays visible beside it.
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-right-info'), findsOneWidget);
           final tpanel = tester.getRect(_k('overlay-panel'));
+          expect(tpanel.left, closeTo(10, 1.5));
           expect(tpanel.top, 10);
-          expect(tpanel.right, closeTo(size.width - 10, 1.5));
+          expect(tpanel.right, closeTo(10 + widthOfControl, 1.5));
+          expect(tpanel.right, lessThan(infoRect.left - 40));
           expect(tpanel.bottom, lessThanOrEqualTo(size.height - 9.5));
+          expect(_k('live-dock-result-title'), findsOneWidget);
           for (final key in <String>[
             'live-dock-again',
             'live-dock-open',
@@ -2869,13 +3197,15 @@ void main() {
         (tester, h) async {
           await _startTask(tester, h);
           expect(_k('live-hud-panel'), findsOneWidget);
-          expect(_k('live-waiting-radar'), findsOneWidget);
           expect(_k('live-stop'), findsOneWidget);
+          expect(find.text('等待数据'), findsNothing);
           await tester.pump(const Duration(milliseconds: 30));
 
           await _pushTelemetry(tester, h, _telem());
           expect(h.viewer.hasData, isTrue);
+          expect(_k('live-empty-placeholder'), findsNothing);
           expect(_k('live-waiting-radar'), findsNothing);
+          expect(_k('capture-viewer-canvas'), findsOneWidget);
           expect(_k('legend-card'), findsNothing);
 
           await _tapKey(
