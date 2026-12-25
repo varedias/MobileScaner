@@ -548,3 +548,51 @@ tools/
 - 测试 **260**：acq 20 / live 38 / files+license 111 / engine 10 / task 23 / viewer+root 58；`dart format --output=none` 72 文件 0；`flutter analyze` clean。
 - APK：`releases/mobilescaner-0.24.0-debug.apk` 134,323,522 B，SHA-256 `66471521F70A6E432D88277A1A0F6A86718824B5B906B96863F687CE915FB6B9`（`SHA256SUMS.txt` 追加；已安装验证）。
 - 限制：仅 Android 模拟器；vivo 真机连接但锁屏未测；0.75× 默认、1× 未重测。“1m/5m/10m”为环半径/名义范围（实际窗口≈2×半高/4.4×半宽）；室内 1m 渲染 3.5m 上下文（1m 环是参考，1–3.5m 点仍显示），字面 1m 可视需调 sceneHalfExtent；最高密度=现有超密 0.08m（无原始全量档），1m 近景仍是点云点阵；正交/超密/局部裁剪解决投影与远层叠加，球内仍半透明点云，全局仍可见层叠；窗口化 HUD/dock 仍有数据；录包全屏也有独立退出；跟随轨迹 1.15×range 截断；关坐标轴隐藏环/轴但裁剪仍在；选中数可能含球外点；`再次建图` 本次可用（未宣称修复旧限制）；无 golden/FPS/并排透视截图；0.21–0.23 其他行为保留。
+
+> **0.25 说明**：上面 0.24 的「局部球裁剪 / 轨迹局部截断 / 渲染上下文 3.5m」**已在 0.25 撤销**（见 §20）；0.24 段落保留为历史记录。
+
+## 20. 0.25.0：设备 IMU 位姿跟随相机 / 动态相机距离着色 / Focus Mode / Coverage Heatmap（2026-12-25）
+
+> 证据与实测截图：`docs/evidence/0.25/README.md`、`verification.txt`。四项功能按 P0→P1→P2→P3→P4 增量落地；未引入新依赖、未改 Canvas/Skia 渲染框架、未改原始点云/加载/文件管理。
+
+### 20.1 数据层：重力与姿态（native → telemetry/CSV → Dart）
+- `native/include/slam_engine.h`：`SlamResult.gravityWorld`（向下 m/s²，与 position/orientation/PCD/preview 同一世界系）、`gravityValid`。
+- 各引擎：fastlio2/fasterlio `s.grav`；smallpointlio `estimator.kf.x.gravity`（仅 initialized 后）；twofast2lamaa 水平化世界 `(0,0,−9.81)`（`worldLeveled` 仅初始化实际成功水平化后）。失败/初始化早期/无有效重力 → false，不伪造。
+- `Runtime::telemetryJson` 增 `"orientation":[qx,qy,qz,qw]`、`"gravityWorld":[gx,gy,gz]`、`"gravityValid":bool`；旧键不变，无效值安全默认（identity/zeros/false）。`native/src/slam_pipeline.cpp` 轨迹 CSV 末尾追加 `gx_mps2,gy_mps2,gz_mps2`（前 12 列完全不变；无效写 0,0,0；旧文件照读）。详见 `native/README.md`、`docs/BRIDGE_CONTRACT.md` 0.25 节。
+- Dart：`MappingTelemetry.orientation/gravityWorld/gravityValid` + `hasPoseAttitudeAndGravity`（`lib/engine/engine_models.dart`，旧 telemetry 缺键→空/false）；`TrajectoryPose` + `TrajectoryCsv.parsePoses/readPosesFile/lastDevicePose`（`lib/viewer/trajectory.dart`）：旧 12 列已有 qx..qw 仍解析姿态；重力列缺失/NaN/零向量→`gravityWorld=null`、`hasDevicePose=false`；四元数归一化，零/NaN 四元数→null；旧 `parse/readFile` 保持。
+
+### 20.2 位姿相机（`viewer_pose.dart` / 控制器 / painter）
+- `sourceToViewer=(x,z,−y)`、`viewerToSource`（既有轴映射）；`ViewerDevicePose{position, orientation?, gravityWorld?, timestamp, tracked}`（世界/PCD 系）→ `ViewerCameraPose{position, forward, up, right}`（viewer 系）。
+- `ViewerPoseTracker`：`up=−normalize(g)`；`R(q)·kDeviceForwardBodyAxis(+X)` 投影到重力水平面为 forward；right=forward×up。主路径需要重力+有效姿态；次路径：缺姿态但重力+上一有效→保持上一朝向（位置仍平滑）；无姿态/历史且重力有效+位移≥0.03 m 且速度≥0.15 m/s→运动方向临时初始化；无重力→无 pose（返回 null）。平滑：位置 τ=0.09 s、heading τ=0.12 s、gravity τ=0.35 s；跳变 >3 m 吸附；时间倒退/非有限/非 tracked 安全处理；`devicePositionOffsetSource` 可配（默认 0）；`orbitEulerFromCameraPose`（含 gimbal）用于交接。真实数据校准：+X、q 为 body→world（94 窗口均值 +0.624/91% 正对齐；逆 −0.529；+Y 0.102）。
+- `PointCloudViewerController`：`updateDevicePose`（实时：follow ON 时更新位姿 pivot/朝向/平滑；OFF 时保留最新位姿供返回）、`activatePostDevicePose`（回看 snap 最后有效位姿+重力→进入设备视角；旧图返回 false 保持全局）、`resetDevicePose`（回看重载旧图/无位姿时清 pose/follow/回全局）、`updateLivePose` 仅传统位置跟随（pose 相机激活时不得覆盖）、`setFollowEnabled(true/false)`（ON 回最新位姿设备相机；OFF 回全局 3×；legacy 分支保持旧语义）、手势退出 `_exitPoseFollowForGesture`（单指拖动：先 `orbitEulerFromCameraPose` 交接同视角/支点/尺度，再按拖动旋转；回调 `onFollowEnabledChanged(false)` → TaskController `followPose=false`；双指保持位姿只缩放；Focus/选区手势优先）；`onFollowEnabledChanged`。
+- 相机矩阵 `buildPoseCameraMatrix`：`T(translation)·S(scale,−scale,−scale)·P?(pseudo-perspective)·Basis(right,up,−forward)`；pivot 已在图元中平移（`-pivot`）、拾取同减 pivot；`_buildProjectionMatrix` 优先该矩阵；`PointCloudScenePainter.matrixOverrideBuilder` 使单例 painter 无需重建；正交默认、可选透视；**无近裁剪**（全部点参与，后方点正交镜像可见）。参考环：pose 模式用 pose.right/forward 在重力水平面；legacy 仍 viewer XZ。
+- P0 裁剪撤销：删除 `_renderPointsForPaint`/`kViewerFollowMinRenderRadiusMeters`/轨迹 `localPathCutoff`；`renderedPointCount = _activePoints.length`、`renderedPoints` 全量 active；`buildFigures` 第一个图元= `Group3D(_activePoints)`（静态着色）或 `DynamicPointCloud3D`（动态着色），完整 `_trajectory`；跟随范围仍 `sceneHalfExtent=range×3.0` 只缩放；`_sourcePoints`/体素密度（超密 0.08 m）/手势 25k LOD 保持。真实回放 272,580 原始 → 110,247 显示（超密），跟随中 rendered==display。
+- TaskController：`_readTrajectory` 改 `readPosesFile` → positions 仍 `setTrajectory`；最新 `updateLivePose` + 若 `hasDevicePose` → `updateDevicePose`；构造绑定 `onFollowEnabledChanged` 同步 `_followPose`/notify；旧 12 列行为不变（无姿态相机→legacy 位置跟随）。Post `PcdViewerPage` 改读 poses → `setTrajectory` + `activatePostDevicePose` + coverage 输入；重载无位姿新图→`resetDevicePose()`。
+
+### 20.3 动态颜色（`viewer_color_pipeline.dart`、`dynamic_cloud_figure.dart`、`viewer_color_preference.dart`）
+- `ViewerColorMode.cameraDistance('相机距离')`（独立、默认仍 distance）；图例说明 `相机距离 · 近亮黄 → 蓝 → 远暗蓝`，无固定米数。
+- `CameraDistanceColors.at(t)`：near `#FFE84D`、mid `#2F7BFF`、far `#0B1F5C`；分段线性、clamp、NaN 安全、alpha FF。`CameraDistanceColorMapper`：样本排序 P10/P90 → near=max(minNear 0.25, P10), far≥near+minSpan 0.75；首帧 snap，后续 EMA(0.22)；`colorFor(d)`、`tFor(d)`；空样本保留旧锚点/无锚点安全默认。
+- 控制器 C：`cameraWorldPositionViewer` = pose 模式 `devicePoseCamera.position`；自由 Orbit 用 `ViewerPoseTracker.orbitEyePosition(pivot, camera Euler, max(3, 0.75×sceneBounds spread))`（真实 eye，非 pivot；同样用于 explorer/回看）；`_onCameraChanged`（`_camera.addListener`，dispose 移除）重算动态颜色；pose 更新也调用 `_refreshDynamicColors`。`_refreshDynamicColors`：当 `cameraDistance || focus.enabled`；复用 `Int32List`（长度=active 点数；重建仅在长度变）；样本 stride ≤4096 计算 anchor；每 active 点求 d/颜色；Focus 调制叠加；静态模式回原 `Group3D`（buffer null）；`_refreshActive` 末尾同步 focus recount + 动态颜色。`DynamicPointCloud3D implements Model3D<DynamicPointCloud3D>`：同 ditredi Point3DPainter 的 6 顶点/点、`colorProvider` 读 buffer（失效回退 width/默认色）、`getBounds/toPoints/toLines/clone`；只用于动态模式。
+- 持久化：`ViewerColorPreference`（SharedPreferences `viewer_color_mode`；load/save catch 全部异常）；controller 构造异步加载，仅当当前为默认 distance 且用户未切换时应用；`setColorMode` 标记用户选择并保存；`restoreDefaults` 重置 distance+保存；显式构造 settings 不被保存值覆盖。切换 `相机距离` 才保存，不改变默认/既有模式。
+
+### 20.4 Focus Mode（`focus_manager.dart`、`viewer_color_pipeline.dart`）
+- `ViewerFocusState{enabled, centerViewer?, radiusMeters=0.6, selectedCount, hasSelection, contains}`；`contains` 世界空间平方距离 ≤ r²；`ViewerFocusManager{state, enabled, hasSelection, setEnabled(off 清 center), setRadius(clamp 0.1–10), select(center, activePositions)（开+置中+recount）, recount, clear（保留 enabled/center 清）, reset}`；独立于 `_selectedIndices`。
+- controller：`focusState/focusModeEnabled/focusHasSelection`、`setFocusMode`、`focusAt(Offset)`（`_findNearestPoint`→命中设中心+`_activePositions` recount；未命中 emit 提示且不改状态）、`clearFocus`、`setFocusRadius`；`_refreshActive` 数据/过滤/LOD 变化后 recount；`clear/beginLivePreview` reset。渲染：`FocusColorModulator.apply(argb,{focused})`：球内混暖白+提亮；球外降亮度 0.46/饱和度 0.55；alpha 恒 FF；与相机距离叠加（base=动态距离色，否则静态 active 点色）。
+- 手势（`PointCloudViewer` GestureDetector）：`onTapUp`：Focus 开→`focusAt(localPosition)`，否则原 `widget.onTap`（host 关闭浮层）；`onDoubleTapDown` 在 host onTap/Focus/选区/pose 相机时禁用（无延迟）；退出 Focus 后恢复。`onScale*` 原相机手势保留；Focus 不拦拖动/双指；轻点不触发选区/不建多边形。实测 05/11。
+
+### 20.5 Coverage Heatmap（`coverage_analyzer.dart`、`coverage_overlay_painter.dart`、`coverage_palette.dart`）
+- 独立纯 Dart 分析器 + 测试（cov-dev 28 项）；API/规则/阈值/限制见 `lib/viewer/coverage_analyzer.dart` 头部文档与 `docs/evidence/0.25/README.md` §4。无完成率/百分比字段。
+- 控制器：`_coverage=CoverageAccumulator`、`_coverageResult`、`_coverageEnabled`、`_coveragePoses`、`_gravityViewer`、`_coverageConfig=CoverageConfig(sufficientPassCount:1)`（真实回放校准：默认 2→绿 0；1→绿 76，见证据）、`_coverageBinnedPointCount`、`_coveragePointsValid`、`_coverageGravityApplied`、`_lastCoverageAt`；`updateCoverageInputs(poses, gravityViewer)`、`setCoverageEnabled`、`setCoverageConfig`、`refreshCoverageNow`（强制）、`_maybeRefreshCoverage`（0.7 s 节流）、`_syncCoverageAccumulator`（仅**全量 `_sourcePoints`** 增量入桶；重力/配置变化或 load/clear 时 reset 重新入桶；poses 每次 set）；`loadSnapshot` 保留输入重置桶并（若启用）强制重算；`clear/beginLivePreview` 重置输入+结果；`appendLivePreviewPoints` 末尾节流刷新；`dispose` 无需额外。
+- TaskController `_readTrajectory`：`CoveragePose(position: sourceToViewer(p.position), time: p.time)` 全部 poses；最新非空 `gravityWorld` → `sourceToViewer(g)`；无重力→null；`updateCoverageInputs`。Post `_loadTrajectory` 同规则（旧 12 列→null 仍传 poses → `available=false`+原因）；开启热力时 `updateCoverageInputs` 后 `refreshCoverageNow()` 避免 0.7 s 旧结果；关闭清结果。
+- 叠加层：`ViewerCoverageOverlayPainter(controller, repaint: merge(controller, sceneRepaint, camera))`；`paint`：仅 enabled+result.available；每 cell 四角 center±axisU·half±axisV·half → `projectToScreen`；`CoveragePalette.solidArgb` + fill alpha 0.20 / stroke 0.72（含 alpha 构造）；无 `%`；`IgnorePointer(CustomPaint key capture-coverage-overlay)` 仅在 enabled 时插入 `PointCloudViewer` Stack（场景 CustomPaint 之后、选区预览之前）；不改点云/相机/数据。`CoveragePalette` 提供四态 ARGB/中文标签/含义（UI 图例共用）。
+- 分析性能（真实 272,580 点 + 205 poses JIT）：34–76 ms；分析器 100k/300 poses 测试 46–149 ms；`maxCells` 12000 未触发（673）。屏幕叠加层渲染按 cells（673）O(n)。
+
+### 20.6 UI 分析条与页面接线
+- `lib/ui/viewer_analysis_bar.dart`：`ViewerAnalysisBar(controller, onReturnToDeviceView?, compact=false)`；`ListenableBuilder(controller)`；左卡片（Focus 开关+状态/清除/退出；Coverage 开关+四态图例/`无法判断：原因`/`局部覆盖评估 · 非完成率`/R 说明（完整版）；`回到设备视角` 条件显示）；键与文案见 `docs/evidence/0.25/README.md` §4；Wrap+maxWidth 420/430 防溢出。
+- Live：全屏左下（`left/right 10, bottom 8`，隐藏于任何全屏浮层）；窗口化 viewer card 左下（`left 8, bottom 8, right 172` 给工具 rail；`compact` 由宿主决定? live 用默认完整版，页面约束 maxWidth 420）；仅 liveMapping；`onReturnToDeviceView: () => task.setFollowPose(true)`；全屏无浮层 SnackBar 改顶部居中（避免覆盖/吞点击分析条）；窗口化 SnackBar 不变。
+- Post：`_buildAnalysisBar` 置于 canvas Stack 内 `Positioned(left:12+insets.left, right:12+insets.right, bottom:60+insets.bottom)` → `Align(bottomLeft)` → `ConstrainedBox(maxWidth 430)` → `ViewerAnalysisBar(compact: !_isFullscreen)`（窗口模式紧凑，全屏完整）；仅在 `hasData && _panel == null` 显示（与工具一起让位）；`onReturnToDeviceView` 省略→controller 默认恢复；回看工具行/面板/重载等不变。
+- 显示设置：枚举自动新增第 4 芯片 `相机距离`；`viewer_settings_page.dart` 无改动；默认/恢复默认=距离着色。窗口化/全屏/post 芯片一致。
+
+### 20.7 验证、限制（详见证据）
+- 测试 **335 全过**（最终 00:46）；analyze clean；format 85 文件 0 变更；native 两 ABI 构建成功；最终 APK 干净重打包（1m41s，无 zip 空洞；134,634,306 B）。真实回放两轮：标定轮 205 tracked / 全部带重力 / 272,580 点 / 736 匹配 / 69.6 ms；**最终干净 APK 轮 207 tracked / 全部带重力 / 279,110 点 / 742 匹配 / 171.0 ms**；最终 live 热力 78/325/39/263（R≈7.2 m）、Focus 295 点；截图 00–13b（`docs/evidence/0.25/`）。
+- 限制：仅 Android 模拟器；真机 vivo 锁屏未测；iOS/Web/桌面未运行；设备前向 +X 是针对本 Mid-360/IMU 安装方向实测校准（可配 `forwardAxisBody`），无 UI 配置入口/偏移校准入口；pose 相机无近裁剪（后方点正交镜像参与）；热力在设备水平视角侧视成线（Orbit 俯视最佳）；cov v1 非真实完成率、无目标模型/逐点观测/入射角、阈值需再校准；回看窗口 compact 隐藏 R 说明；Focus 半径仅 API（初始 0.6 m），未加 UI 半径控件；无 golden/帧率曲线；Dart MCP/热重载未使用（Flutter CLI 构建与测试）。旧 0.24 裁剪/截断为历史行为，0.25 已撤销。

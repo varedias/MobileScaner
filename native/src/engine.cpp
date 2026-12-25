@@ -102,7 +102,12 @@ struct Engine::Impl {
         bool bootstrap=map->allocatedSize()==0;
         if(!bootstrap){activeEngine=this;double solve=0;filter.update_iterated_dyn_share_modified(0.001,solve);activeEngine=nullptr;}
         auto s=filter.get_x();out.position=s.pos;out.orientation=Eigen::Quaterniond(s.rot.toRotationMatrix());out.effective=effective;
-        if(!s.pos.allFinite()||!out.orientation.coeffs().allFinite()){failed=true;out.status="滤波状态异常，请重新开始";return out;}
+        // s.grav is the estimated gravity acceleration in the world frame (added to the
+        // world-rotated specific force in get_f), i.e. pointing down, magnitude ~9.81 m/s^2.
+        out.gravityWorld=Eigen::Vector3d(s.grav[0],s.grav[1],s.grav[2]);
+        const bool stateFinite=s.pos.allFinite()&&out.orientation.coeffs().allFinite();
+        out.gravityValid=stateFinite&&out.gravityWorld.allFinite();
+        if(!stateFinite){failed=true;out.status="滤波状态异常，请重新开始";return out;}
         if(!bootstrap&&effective<10){out.status="匹配不足：当前仅 IMU 预测";return out;}
         Points world;world.reserve(body.size());
         for(const auto& p:body){auto w=transform(p,s);world.push_back(w);out.world.push_back({w.x,w.y,w.z,w.intensity});}

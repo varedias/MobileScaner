@@ -103,7 +103,13 @@ const ViewerDensity kViewerDefaultDensity = ViewerDensity.ultra;
 enum ViewerColorMode {
   distance('距离着色'),
   height('高度着色'),
-  flat('单色');
+  flat('单色'),
+
+  /// 0.25: dynamic colour from the **current camera world position**
+  /// (`d = ‖P − C‖`, bright yellow → blue → dark blue, continuous ramp with
+  /// dynamic P10/P90 anchors). Separate from [distance] (static origin/radial
+  /// Capture colouring), which keeps its original meaning.
+  cameraDistance('相机距离');
 
   const ViewerColorMode(this.label);
 
@@ -321,5 +327,20 @@ ViewerLegend viewerLegendFor({
         text: '单色 · #FFFFFF',
         colors: kFlatLegendColors,
       );
+    case ViewerColorMode.cameraDistance:
+      return const ViewerLegend(
+        text: '相机距离 · 近亮黄 → 蓝 → 远暗蓝',
+        colors: kCameraDistanceLegendColors,
+        lowLabel: '近',
+        highLabel: '远',
+      );
   }
 }
+
+/// Camera-distance mode legend stops (bright yellow → blue → dark blue),
+/// matching `CameraDistanceColors` in `viewer_color_pipeline.dart`.
+const List<int> kCameraDistanceLegendColors = <int>[
+  0xFFFFE84D,
+  0xFF2F7BFF,
+  0xFF0B1F5C,
+];

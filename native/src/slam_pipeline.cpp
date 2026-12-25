@@ -96,7 +96,7 @@ bool SlamPipeline::start(const std::string& archivePath,const std::string& traje
             archiveFile_.flush();
             trajectory_.open(trajectoryPath,std::ios::trunc);
             trajectory_.imbue(std::locale::classic());
-            trajectory_<<std::setprecision(16)<<"scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms\n";
+            trajectory_<<std::setprecision(16)<<"scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms,gx_mps2,gy_mps2,gz_mps2\n";
             trajectory_.flush();
             if(!archiveFile_||!trajectory_)throw std::runtime_error("Cannot create project map or trajectory");
         }
@@ -188,7 +188,7 @@ void SlamPipeline::processLoop(std::unique_ptr<SlamEngine> engine){
         if(batch.empty())continue;
         try{
             auto value=engine->process(scan,batch);
-            if(!value.position.allFinite()||!value.orientation.coeffs().allFinite()||!std::isfinite(value.milliseconds)||!std::isfinite(value.scanEnd))throw std::runtime_error("Non-finite SLAM result");
+            if(!value.position.allFinite()||!value.orientation.coeffs().allFinite()||!std::isfinite(value.milliseconds)||!std::isfinite(value.scanEnd)||(value.gravityValid&&!value.gravityWorld.allFinite()))throw std::runtime_error("Non-finite SLAM result");
             for(const auto& p:value.world)if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||!std::isfinite(p.intensity))throw std::runtime_error("Non-finite preview point");
             const bool replace=value.cloudUpdate==SlamResult::CloudUpdate::Replace;
             const size_t count=value.world.size();
@@ -196,9 +196,12 @@ void SlamPipeline::processLoop(std::unique_ptr<SlamEngine> engine){
             if(trajectory_.is_open()){
                 const auto& p=value.position;
                 const auto& q=value.orientation;
+                // World-frame gravity for this row; 0,0,0 when the engine has no valid world yet.
+                const Eigen::Vector3d g=value.gravityValid?value.gravityWorld:Eigen::Vector3d::Zero();
                 trajectory_<<value.scanEnd<<','<<int(value.tracked)<<','<<p.x()<<','<<p.y()<<','<<p.z()
                     <<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<','<<value.imuGaps
-                    <<','<<value.effective<<','<<value.milliseconds<<'\n';
+                    <<','<<value.effective<<','<<value.milliseconds
+                    <<','<<g.x()<<','<<g.y()<<','<<g.z()<<'\n';
                 trajectory_.flush();
                 if(!trajectory_)throw std::runtime_error("Cannot write trajectory");
             }

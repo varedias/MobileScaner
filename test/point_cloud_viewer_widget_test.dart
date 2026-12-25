@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/viewer/coverage_analyzer.dart';
+import 'package:pointtrail_flutter/viewer/coverage_overlay_painter.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/scene_painter.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
@@ -506,6 +508,96 @@ void main() {
       );
       c.dispose();
       await tester.binding.setSurfaceSize(null);
+    },
+  );
+
+  testWidgets(
+    '0.25 Focus Mode canvas tap: picks nearest point via existing picking (no host onTap), shows dynamic focus buffer without changing point count; turning Focus off restores host tap; coverage overlay is a separate layer that can be toggled without touching the cloud',
+    (tester) async {
+      var hostTaps = 0;
+      final c = await _pumpViewer(tester, onTap: () => hostTaps++);
+      try {
+        final beforeCount = c.renderedPointCount;
+        expect(beforeCount, 12);
+        // Pick a rendered point whose projection is well inside the viewport.
+        Offset? target;
+        var best = double.infinity;
+        for (final p in c.renderedPoints) {
+          final s = c.projectToScreen(p.position);
+          if (s == null) continue;
+          final d = (s - const Offset(180, 400)).distance;
+          if (d < best) {
+            best = d;
+            target = s;
+          }
+        }
+        expect(target, isNotNull);
+        expect(best, lessThan(150));
+
+        // Focus Mode ON: tap selects focus; host onTap is NOT called.
+        c.setFocusMode(true);
+        await tester.pump();
+        await tester.tapAt(target!);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(c.focusModeEnabled, isTrue);
+        expect(c.focusHasSelection, isTrue);
+        expect(c.focusState.selectedCount, greaterThanOrEqualTo(1));
+        expect(
+          hostTaps,
+          0,
+          reason: 'Focus tap must not trigger host overlay dismiss',
+        );
+        expect(
+          c.renderedPointCount,
+          beforeCount,
+          reason: 'Focus highlights/dims but never filters points',
+        );
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        expect(
+          _scenePainter(tester).lastVertexCount,
+          greaterThanOrEqualTo(12 * 6),
+        );
+        // No polygon selection is created by Focus.
+        expect(c.hasSelection, isFalse);
+
+        // Exit Focus Mode: normal host tap works again; buffer gone.
+        c.setFocusMode(false);
+        await tester.pump();
+        expect(c.debugDynamicColorBuffer, isNull);
+        await tester.tapAt(target);
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(hostTaps, 1, reason: 'original host tap behaviour restored');
+        expect(c.focusHasSelection, isFalse);
+
+        // Coverage overlay: toggled layer above the scene, drawn only when
+        // enabled; all points remain rendered and the cloud painter is intact.
+        c.updateCoverageInputs(
+          poses: <CoveragePose>[
+            CoveragePose(position: vm.Vector3(4, 1.4, 0), time: 0),
+            CoveragePose(position: vm.Vector3(4, 1.2, 0.2), time: 1),
+          ],
+          gravityViewer: vm.Vector3(0, -9.81, 0),
+        );
+        c.setCoverageEnabled(true);
+        await tester.pump();
+        expect(c.coverageResult, isNotNull);
+        expect(c.coverageResult!.available, isTrue);
+        expect(_key('capture-coverage-overlay'), findsOneWidget);
+        final overlayPaint = tester.widget<CustomPaint>(
+          _key('capture-coverage-overlay'),
+        );
+        expect(overlayPaint.painter, isA<ViewerCoverageOverlayPainter>());
+        expect(c.renderedPointCount, beforeCount);
+        expect(c.displayPointCount, 12);
+        expect(_key('capture-scene'), findsOneWidget);
+        expect(_scenePainter(tester), isNotNull);
+        c.setCoverageEnabled(false);
+        await tester.pump();
+        expect(_key('capture-coverage-overlay'), findsNothing);
+        expect(c.renderedPointCount, beforeCount);
+      } finally {
+        await _unmount(tester, c);
+      }
     },
   );
 }

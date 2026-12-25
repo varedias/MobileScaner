@@ -88,6 +88,14 @@ void main() {
       expect(ViewerColorMode.distance.label, '距离着色');
       expect(ViewerColorMode.height.label, '高度着色');
       expect(ViewerColorMode.flat.label, '单色');
+      // v0.25：第四种着色「相机距离」（枚举顺序保持不变的前三种在前）。
+      expect(ViewerColorMode.cameraDistance.label, '相机距离');
+      expect(ViewerColorMode.values, <ViewerColorMode>[
+        ViewerColorMode.distance,
+        ViewerColorMode.height,
+        ViewerColorMode.flat,
+        ViewerColorMode.cameraDistance,
+      ]);
       expect(ViewerBackground.black.label, '纯黑');
       expect(ViewerBackground.deepBlue.label, '深蓝');
       expect(ViewerDensity.sparse.chipLabel, '稀疏 0.40m');
@@ -300,6 +308,41 @@ void main() {
             ),
             findsWidgets,
           );
+          // v0.25 着色：四个芯片（距离 / 高度 / 单色 / 相机距离），默认仍选距离着色；
+          // 新芯片由枚举自动生成，两种布局都有、显示浮窗仍无工具按钮。
+          for (final mode in const <String>[
+            'distance',
+            'height',
+            'flat',
+            'cameraDistance',
+          ]) {
+            expect(
+              find.byKey(ValueKey<String>('viewer-color-$mode')),
+              findsOneWidget,
+              reason: 'viewer-color-$mode',
+            );
+          }
+          expect(find.text('相机距离'), findsOneWidget);
+          expect(
+            tester
+                .widget<PtChoiceChip>(
+                  find.byKey(const ValueKey<String>('viewer-color-distance')),
+                )
+                .selected,
+            isTrue,
+            reason: '默认仍为距离着色',
+          );
+          expect(
+            tester
+                .widget<PtChoiceChip>(
+                  find.byKey(
+                    const ValueKey<String>('viewer-color-cameraDistance'),
+                  ),
+                )
+                .selected,
+            isFalse,
+          );
+          expect(find.textContaining('%'), findsNothing, reason: '无百分比');
           // 默认密度：超密 0.08m 选中，其它三档未选中；四档仍只有 4 个。
           expect(
             tester
@@ -395,6 +438,22 @@ void main() {
           await _tapPanelChip(tester, 'viewer-color-height');
           expect(c.settings.colorMode, ViewerColorMode.height);
           expect(c.perspective, isTrue, reason: '切着色不应丢失透视投影状态');
+          // v0.25：切到第四种「相机距离」→ 立即生效（两种布局都含该芯片），
+          // 透视投影 / 密度等其它状态保持。
+          await _tapPanelChip(tester, 'viewer-color-cameraDistance');
+          expect(c.settings.colorMode, ViewerColorMode.cameraDistance);
+          expect(c.perspective, isTrue, reason: '切到相机距离不应丢失透视投影状态');
+          expect(c.settings.density, ViewerDensity.sparse);
+          expect(
+            tester
+                .widget<PtChoiceChip>(
+                  find.byKey(
+                    const ValueKey<String>('viewer-color-cameraDistance'),
+                  ),
+                )
+                .selected,
+            isTrue,
+          );
           await _tapPanelChip(tester, 'viewer-bg-deepBlue');
           expect(c.settings.background, ViewerBackground.deepBlue);
           expect(c.perspective, isTrue, reason: '切背景不应丢失透视投影状态');

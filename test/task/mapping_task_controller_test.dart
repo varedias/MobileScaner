@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 import 'package:pointtrail_flutter/acquisition/capture_acquisition.dart';
@@ -117,7 +118,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.24.0');
+      expect(task.version, '0.25.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -905,6 +906,10 @@ void main() {
           reason: 'first tracked pose turns on the local follow view',
         );
         expect(task.followPose, isTrue);
+        // Old 12-column CSV (no gravity) → legacy position-follow fallback,
+        // never a fabricated device pose camera.
+        expect(viewer.poseCameraActive, isFalse);
+        expect(viewer.hasDevicePose, isFalse);
         expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
         expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
         expect(
@@ -1050,6 +1055,126 @@ void main() {
         expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
         expect(viewer.pivotSource, vm.Vector3(4, 5, 6));
         await task.stopTask();
+      },
+    );
+
+    test(
+      'v0.25: new 15-column CSV (attitude + gravity) drives the device pose camera & feeds coverage inputs; all preview points remain rendered',
+      () async {
+        buildTask(
+          snapshotInterval: const Duration(seconds: 30),
+          previewInterval: const Duration(milliseconds: 5),
+        );
+        final t = task;
+        await t.bootstrap();
+        bridge.previewChunks.add(
+          PreviewChunk(
+            session: 7,
+            sequence: 1,
+            count: 3,
+            revision: 0,
+            begin: 0,
+            total: 3,
+            bytes: _previewBytes(<List<double>>[
+              <double>[0, 0, 0],
+              <double>[60, 0, 0],
+              <double>[0, 60, 0],
+            ]),
+          ),
+        );
+        await t.startReplay(pcapPath);
+        await _waitFor(
+          () => t.phase == TaskPhase.capturing && viewer.displayPointCount == 3,
+          reason: 'preview cloud shown',
+        );
+        expect(viewer.poseCameraActive, isFalse);
+
+        // yaw +90° about world Z → source forward +Y → viewer forward (0,0,−1);
+        // gravity world (0,0,−9.81) → viewer up +Y; pose source (4,0,1) →
+        // viewer camera position (4,1,0).
+        final csv = File('${cacheDir.path}/L_20261224_140831_H_trajectory.csv');
+        csv.writeAsStringSync(
+          'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms,gx_mps2,gy_mps2,gz_mps2\n'
+          '1.0,1,4,0,1,0,0,0.7071068,0.7071068,0,1,1,0,0,-9.81\n'
+          '1.1,1,4.5,0,1,0,0,0.7071068,0.7071068,0,1,1,0,0,-9.81\n',
+        );
+        await _waitFor(
+          () => viewer.poseCameraActive,
+          reason: 'gravity+attitude rows activate the device pose camera',
+        );
+        expect(t.followPose, isTrue);
+        expect(viewer.hasDevicePose, isTrue);
+        final pose = viewer.deviceCameraPose!;
+        expect(pose.forward.x, closeTo(0, 1e-5));
+        expect(pose.forward.y, closeTo(0, 1e-5));
+        expect(pose.forward.z, closeTo(-1, 1e-5));
+        expect(pose.forward.dot(pose.up), closeTo(0, 1e-6));
+        // Camera at the tracked pose (smoothed toward 4.5 m; first pose snaps).
+        expect(pose.position.x, greaterThanOrEqualTo(4.0));
+        expect(pose.position.x, lessThanOrEqualTo(4.5));
+        expect(pose.position.y, closeTo(1.0, 1e-6));
+        expect(pose.position.z, closeTo(0, 1e-6));
+        expect(viewer.pivotSource.x, closeTo(pose.position.x, 1e-6));
+        // Local range bounds = standard 5 m (15 m half extent at 3×); no cull.
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(viewer.renderedPointCount, viewer.displayPointCount);
+        expect(viewer.renderedPointCount, 3);
+        expect(viewer.sourcePointCount, 3);
+
+        // Coverage inputs were fed from the same trajectory + gravity.
+        viewer.setCoverageEnabled(true);
+        final result = viewer.coverageResult!;
+        expect(
+          result.available,
+          isTrue,
+          reason: 'gravity + ≥2 tracked poses + source points → assessment',
+        );
+        expect(result.totalPointCount, 3);
+        expect(result.upViewer, isNotNull);
+        // viewer up = +Y from gravity (0,-9.81,0) in viewer axes.
+        expect(result.upViewer!.x, closeTo(0, 1e-6));
+        expect(result.upViewer!.y, closeTo(1, 1e-6));
+        expect(result.upViewer!.z, closeTo(0, 1e-6));
+        expect(result.cells, isNotEmpty);
+        expect(
+          result.sufficientCount +
+              result.weakCount +
+              result.noEvidenceCount +
+              result.unknownCount,
+          result.cells.length,
+        );
+        // Coverage overlay does not filter/replace the point cloud.
+        expect(viewer.displayPointCount, 3);
+        expect(viewer.renderedPointCount, 3);
+        expect(viewer.sourcePointCount, 3);
+        viewer.setCoverageEnabled(false);
+
+        // Manual camera drag leaves follow; task flag syncs; stale pose kept
+        // for 回到设备视角. (Zero-delta gesture update = handoff only.)
+        expect(t.followPose, isTrue);
+        viewer.onScaleStart(
+          ScaleStartDetails(
+            focalPoint: const Offset(300, 200),
+            localFocalPoint: const Offset(300, 200),
+            pointerCount: 1,
+          ),
+        );
+        viewer.onScaleUpdate(
+          ScaleUpdateDetails(
+            focalPoint: const Offset(300, 200),
+            localFocalPoint: const Offset(300, 200),
+            scale: 1.0,
+            pointerCount: 1,
+          ),
+        );
+        expect(t.followPose, isFalse);
+        expect(viewer.poseCameraActive, isFalse);
+        expect(viewer.hasDevicePose, isTrue);
+        viewer.onScaleEnd(ScaleEndDetails());
+        t.setFollowPose(true);
+        expect(t.followPose, isTrue);
+        expect(viewer.poseCameraActive, isTrue);
+        await t.stopTask();
       },
     );
   });

@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include <Eigen/Geometry>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -12,6 +13,10 @@ struct SlamResult {
     std::string status="等待 IMU 初始化";
     Eigen::Vector3d position=Eigen::Vector3d::Zero();
     Eigen::Quaterniond orientation=Eigen::Quaterniond::Identity();
+    // Gravity acceleration in the same world frame as position/orientation and the preview
+    // points, in m/s^2, pointing down (e.g. (0,0,-9.81) for a z-up world). Not viewer axes.
+    Eigen::Vector3d gravityWorld=Eigen::Vector3d::Zero();
+    bool gravityValid=false;
     std::vector<Vertex> world; // Newly registered points, not the full historical map.
     CloudUpdate cloudUpdate=CloudUpdate::Append;
     size_t mapPoints=0,effective=0,imuGaps=0;

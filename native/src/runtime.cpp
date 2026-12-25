@@ -158,6 +158,13 @@ std::string Runtime::status() const{
 }
 std::string Runtime::telemetryJson() const{
     auto stats=pipeline_.stats();auto r=stats.latest;uint64_t crcWarnings;bool stalled;
+    // Orientation (x,y,z,w) and world-frame gravity (m/s^2, pointing down) of the latest
+    // result. Before the first result SlamPipeline::resetOutput holds a default-constructed
+    // SlamResult, so orientation is the identity and gravity is zero / invalid.
+    const bool gravityValid=r->gravityValid&&r->gravityWorld.allFinite();
+    const Eigen::Vector3d gravity=gravityValid?r->gravityWorld:Eigen::Vector3d::Zero();
+    Eigen::Quaterniond orientation=r->orientation;
+    if(!orientation.coeffs().allFinite())orientation=Eigen::Quaterniond::Identity();
     std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(16);
     {std::lock_guard<std::mutex> lock(inputMutex_);
         crcWarnings=crcWarnings_;
@@ -177,6 +184,9 @@ std::string Runtime::telemetryJson() const{
        <<",\"recordedPackets\":"<<recorder_.written<<",\"recordingDropped\":"<<recorder_.dropped
        <<",\"recordingFailed\":"<<(recorder_.failed?"true":"false")
        <<",\"scanSeconds\":"<<r->scanEnd<<",\"position\":["<<r->position.x()<<','<<r->position.y()<<','<<r->position.z()<<']'
+       <<",\"orientation\":["<<orientation.x()<<','<<orientation.y()<<','<<orientation.z()<<','<<orientation.w()<<']'
+       <<",\"gravityWorld\":["<<gravity.x()<<','<<gravity.y()<<','<<gravity.z()<<']'
+       <<",\"gravityValid\":"<<(gravityValid?"true":"false")
        <<",\"crcWarnings\":"<<crcWarnings<<",\"imuGaps\":"<<stats.imuGaps<<",\"totalPoints\":"<<preview()->pointCount
        <<",\"engineId\":"<<quoted(preview()->engineId)<<",\"running\":"<<(stats.running?"true":"false")
        <<",\"tracked\":"<<(r->tracked?"true":"false")<<",\"stalled\":"<<(stalled?"true":"false")

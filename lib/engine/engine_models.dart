@@ -104,7 +104,7 @@ class MappingBootstrap {
       cacheDir: _string(json['cacheDir']).trim(),
       filesDir: _string(json['filesDir']).trim(),
       externalFilesDir: _string(json['externalFilesDir']).trim(),
-      version: _string(json['version'], '0.24.0').trim(),
+      version: _string(json['version'], '0.25.0').trim(),
       build: _int(json['build']),
       defaultPointPort: _int(json['defaultPointPort'], 56311),
       defaultImuPort: _int(json['defaultImuPort'], 56411),
@@ -145,6 +145,9 @@ class MappingTelemetry {
     this.imuSilenceMs = 0,
     this.session = 0,
     this.position = const <double>[0, 0, 0],
+    this.orientation = const <double>[],
+    this.gravityWorld = const <double>[],
+    this.gravityValid = false,
   });
 
   static const MappingTelemetry idle = MappingTelemetry();
@@ -190,6 +193,29 @@ class MappingTelemetry {
   final int session;
   final List<double> position;
 
+  /// 0.25: body(IMU) → world attitude `[qx,qy,qz,qw]` from the latest SLAM
+  /// result; empty when the native bridge is old / has no result yet.
+  final List<double> orientation;
+
+  /// 0.25: world-frame gravity acceleration `[gx,gy,gz]` (m/s², pointing down);
+  /// zero/empty when unavailable. Never assume a fixed axis for old data.
+  final List<double> gravityWorld;
+  final bool gravityValid;
+
+  /// True when this telemetry snapshot carries a usable 4-component attitude
+  /// and valid world gravity.
+  bool get hasPoseAttitudeAndGravity {
+    if (!tracked || !gravityValid) return false;
+    if (orientation.length < 4 || gravityWorld.length < 3) return false;
+    for (final v in orientation) {
+      if (!v.isFinite) return false;
+    }
+    for (final v in gravityWorld) {
+      if (!v.isFinite) return false;
+    }
+    return true;
+  }
+
   bool get hasPoints => totalPoints > 0;
   bool get hasError => error.trim().isNotEmpty;
   bool get isReceivingData => pointSilenceMs < 3000 && imuSilenceMs < 3000;
@@ -203,6 +229,26 @@ class MappingTelemetry {
         position.add(_double(value));
       }
     }
+    List<double> doubles(Object? raw) {
+      final out = <double>[];
+      if (raw is List) {
+        for (final value in raw) {
+          out.add(_double(value));
+        }
+      }
+      return out;
+    }
+
+    final gravityRaw = doubles(json['gravityWorld']);
+    final gravityValidRaw = json['gravityValid'];
+    final gravityValid = gravityValidRaw is bool
+        ? gravityValidRaw
+        : (gravityRaw.length == 3 &&
+              gravityRaw.every((v) => v.isFinite) &&
+              gravityRaw[0] * gravityRaw[0] +
+                      gravityRaw[1] * gravityRaw[1] +
+                      gravityRaw[2] * gravityRaw[2] >
+                  0.25);
     return MappingTelemetry(
       running: _bool(json['running']),
       tracked: _bool(json['tracked']),
@@ -234,6 +280,9 @@ class MappingTelemetry {
       imuSilenceMs: _int(json['imuSilenceMs']),
       session: _int(json['session']),
       position: List<double>.unmodifiable(position),
+      orientation: List<double>.unmodifiable(doubles(json['orientation'])),
+      gravityWorld: List<double>.unmodifiable(gravityRaw),
+      gravityValid: gravityValid,
     );
   }
 }

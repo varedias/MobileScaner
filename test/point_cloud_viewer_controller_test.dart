@@ -5,7 +5,11 @@ import 'dart:typed_data';
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/viewer/coverage_analyzer.dart';
+import 'package:pointtrail_flutter/viewer/dynamic_cloud_figure.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_color_pipeline.dart';
+import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
@@ -1207,7 +1211,7 @@ void main() {
       );
 
       test(
-        'follow ranges 室内 1m / 标准 5m / 室外 10m: bounds, ring radius, axis length, local-sphere render cull and global fallback; display/source counts stay full; choice persists while follow is off',
+        'follow ranges 室内 1m / 标准 5m / 室外 10m: bounds, ring radius, axis length, NO render cull (all active points/full trajectory) and global fallback; display/source counts stay full; choice persists while follow is off',
         () async {
           final c = PointCloudViewerController(parser: FakePcdParser());
           addTearDown(c.dispose);
@@ -1234,18 +1238,15 @@ void main() {
             figures,
           ).whereType<Line3D>().firstWhere((l) => l.color == Colors.red);
 
-          // Standard 5 m: points within 5 m of (4,1,0) in viewer coords → 8 of 12.
+          // Standard 5 m: range is zoom + ring only. 0.25 removed the 0.24
+          // local-sphere render cull — all 12 display points always render.
           expect(c.followRangeMeters, 5.0);
           expect(
             c.renderedPointCount,
-            8,
-            reason: 'local-sphere render cull at 5 m around the pose',
-          );
-          expect(
-            c.displayPointCount,
             12,
-            reason: 'display set unchanged: local cull is render-only',
+            reason: 'follow range must not cull/hide any display point',
           );
+          expect(c.displayPointCount, 12);
           expect(c.sourcePointCount, 12);
           var figures = c.buildFigures();
           expect(ringOf(figures), hasLength(40));
@@ -1266,20 +1267,18 @@ void main() {
             reason: 'follow axis length = 0.8 × range',
           );
           expect((axis5.a - vm.Vector3(4, 1, 0)).length, closeTo(0.0, 1e-9));
-          // All rendered points are inside the 5 m sphere (far ones culled).
+          // Far points (distance > range) are still rendered — point data is
+          // never removed because of distance/range.
           expect(
-            c.renderedPoints.every((p) {
-              final d = p.position - vm.Vector3(4, 1, 0);
-              return d.length <= 5.0001;
-            }),
+            c.renderedPoints.any(
+              (p) => (p.position - vm.Vector3(4, 1, 0)).length > 5.0,
+            ),
             isTrue,
+            reason: 'points beyond the 5 m ring must still participate',
           );
 
           // 室内 1 m: bounds ±3 (1 m radius at 3×), ring radius 1, axis 0.8 m.
-          // Render cull keeps a 3.5 m minimum local context sphere (the 1 m
-          // window actually spans ~2 m half-height, so culling at 1 m was
-          // almost empty) → 6 of the 12 fake points are painted.
-          expect(kViewerFollowMinRenderRadiusMeters, 3.5);
+          // Range only changes zoom/ring; all 12 points remain rendered.
           c.setFollowRange(ViewerFollowRange.indoor);
           expect(c.followRange, ViewerFollowRange.indoor);
           expect(c.followRangeMeters, 1.0);
@@ -1288,21 +1287,10 @@ void main() {
           expect(c.userScale, 3.0);
           expect(
             c.renderedPointCount,
-            6,
-            reason: 'indoor keeps a 3.5 m local context sphere',
-          );
-          expect(
-            c.renderedPoints.every((p) {
-              final d = p.position - vm.Vector3(4, 1, 0);
-              return d.length <= 3.5001;
-            }),
-            isTrue,
-          );
-          expect(
-            c.displayPointCount,
             12,
-            reason: 'display/source sets stay complete (render-only cull)',
+            reason: 'indoor 1 m is zoom/ring only — no render cull',
           );
+          expect(c.displayPointCount, 12);
           figures = c.buildFigures();
           final ring1 = ringOf(figures).first;
           expect(
@@ -1345,12 +1333,12 @@ void main() {
             reason: 'range change re-applies default camera, pose stays pivot',
           );
 
-          // 坐标轴 off hides ring + axes, but the local render cull still applies.
+          // 坐标轴 off hides ring + axes; all 12 points still render.
           c.setFollowRange(ViewerFollowRange.standard);
           c.setShowAxes(false);
           figures = c.buildFigures();
           expect(ringOf(figures), isEmpty);
-          expect(c.renderedPointCount, 8);
+          expect(c.renderedPointCount, 12);
           c.setShowAxes(true);
 
           // 全局 (follow OFF): every active point is rendered again, pivot
@@ -1377,8 +1365,8 @@ void main() {
           expect(c.sceneBounds.max.x, closeTo(3.0, 1e-9));
           expect(
             c.renderedPointCount,
-            6,
-            reason: 'indoor 3.5 m context sphere applies again on ON',
+            12,
+            reason: 'all active points render again in indoor follow too',
           );
           expect(c.followRange, ViewerFollowRange.indoor);
 
@@ -1387,6 +1375,566 @@ void main() {
           expect(c.pivotSource, vm.Vector3(4, 0, 1));
           expect(c.renderedPointCount, 12);
           expect(c.sceneBounds.max.x, closeTo(30.0, 1e-9));
+        },
+      );
+    },
+  );
+  group(
+    'PointCloudViewerController — 0.25 device pose camera / camera distance / Focus / Coverage',
+    () {
+      ViewerDevicePose poseAt(
+        vm.Vector3 source, {
+        vm.Quaternion? q,
+        double t = 0,
+      }) => ViewerDevicePose(
+        position: source,
+        orientation: q ?? vm.Quaternion.identity(),
+        gravityWorld: vm.Vector3(0, 0, -9.81),
+        timestamp: t,
+      );
+
+      test(
+        'device pose camera: pivot = device pose (not cloud centre), horizontal forward from quaternion, all points render, pose updates follow, legacy position update cannot override',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          c.setFollowEnabled(true);
+          // yaw +90° about world z: device faces world +Y → viewer (0,0,-1).
+          final qYaw90 = vm.Quaternion.axisAngle(
+            vm.Vector3(0, 0, 1),
+            math.pi / 2,
+          );
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw90, t: 0));
+          expect(c.poseCameraActive, isTrue);
+          expect(c.hasDevicePose, isTrue);
+          expect(c.followActive, isTrue);
+          // Camera position = device pose (viewer: source (4,0,1) → (4,1,0)).
+          expect(c.followPoseSource, isNotNull);
+          expect(c.followPoseSource!.x, closeTo(4, 1e-6));
+          expect(c.followPoseSource!.y, closeTo(0, 1e-6));
+          expect(c.followPoseSource!.z, closeTo(1, 1e-6));
+          final pose = c.deviceCameraPose!;
+          expect(pose.position.x, closeTo(4, 1e-6));
+          expect(pose.position.y, closeTo(1, 1e-6));
+          expect(pose.position.z, closeTo(0, 1e-6));
+          expect(pose.forward.x, closeTo(0, 1e-6));
+          expect(pose.forward.y, closeTo(0, 1e-6));
+          expect(pose.forward.z, closeTo(-1, 1e-6));
+          expect(pose.up.y, closeTo(1, 1e-6));
+          expect(pose.forward.dot(pose.up), closeTo(0, 1e-9));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          // 0.25: no cull — all 12 display points participate in the pose camera.
+          expect(c.renderedPointCount, 12);
+          expect(c.displayPointCount, 12);
+          expect(c.sourcePointCount, 12);
+
+          // Pose-camera projection: right=+X(viewer), up=+Y, forward=−Z; with
+          // painter's scale (modelScale 1/30, viewScale 270, userScale 3 → 27
+          // logical px/m) viewer point (7,2,0) is 3 m right / 1 m up of the camera.
+          c.camera.viewScale = 270;
+          c.camera.modelScale = 1 / 30;
+          final p6 = c.projectToScreen(vm.Vector3(7, 2, 0))!;
+          expect(p6.dx, closeTo(600 + 27 * 3, 1e-6));
+          expect(p6.dy, closeTo(270 - 27 * 1, 1e-6));
+          final p8 = c.projectToScreen(vm.Vector3(9, 3, 0))!;
+          expect(p8.dx, closeTo(600 + 27 * 5, 1e-6));
+          expect(p8.dy, closeTo(270 - 27 * 2, 1e-6));
+
+          // Feed more samples moving the device to source (5,1,2) → camera follows.
+          for (var i = 1; i <= 12; i++) {
+            c.updateDevicePose(
+              poseAt(vm.Vector3(5, 1, 2), q: qYaw90, t: i * 0.1),
+            );
+          }
+          expect(c.poseCameraActive, isTrue);
+          expect(c.followPoseSource!.x, closeTo(5, 0.03));
+          expect(c.followPoseSource!.y, closeTo(1, 0.03));
+          expect(c.followPoseSource!.z, closeTo(2, 0.03));
+          expect(c.deviceCameraPose!.forward.z, closeTo(-1, 1e-6));
+          // Moving/turning changes the camera, never the data.
+          expect(c.renderedPointCount, 12);
+          expect(c.sourcePointCount, 12);
+
+          // Legacy position-only update must not override the pose-driven camera.
+          c.updateLivePose(vm.Vector3(99, 99, 99));
+          expect(c.poseCameraActive, isTrue);
+          expect(c.followPoseSource!.x, closeTo(5, 0.03));
+
+          // A second pose camera test: attitude from quaternion with gravity
+          // tilted in world → up = −gravity (no z-up assumption) & forward ⟂ up.
+          final c2 = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c2.dispose);
+          await c2.loadSnapshot('/fake/a.pcd');
+          c2.setFollowEnabled(true);
+          c2.updateDevicePose(
+            ViewerDevicePose(
+              position: vm.Vector3(0, 0, 0),
+              orientation: vm.Quaternion.identity(),
+              gravityWorld: vm.Vector3(3, 0, -9.0),
+              timestamp: 0,
+            ),
+          );
+          final tilted = c2.deviceCameraPose!;
+          // source gravity (3,0,-9) → viewer (3,-9,0); up = -normalise → (−3,9,0)/√90.
+          expect(tilted.up.x, closeTo(-3 / math.sqrt(90), 1e-6));
+          expect(tilted.up.y, closeTo(9 / math.sqrt(90), 1e-6));
+          expect(tilted.up.z, closeTo(0, 1e-6));
+          expect(tilted.forward.dot(tilted.up), closeTo(0, 1e-9));
+          expect(tilted.forward.length, closeTo(1, 1e-9));
+        },
+      );
+
+      test(
+        'manual drag in device-follow exits to orbit with same view/pivot (handoff), returns via setFollowEnabled(true); resetDevicePose returns global free view',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          final reported = <bool>[];
+          c.onFollowEnabledChanged = reported.add;
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          c.setFollowEnabled(true);
+          final qYaw = vm.Quaternion.axisAngle(vm.Vector3(0, 0, 1), -0.6);
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 0));
+          final beforeForward = vm.Vector3.copy(c.deviceCameraPose!.forward);
+          final beforePivotSource = c.followPoseSource!;
+          expect(c.poseCameraActive, isTrue);
+
+          // Single-finger drag → exits pose follow & hands off to orbit camera.
+          c.onScaleStart(
+            ScaleStartDetails(
+              focalPoint: const Offset(300, 270),
+              localFocalPoint: const Offset(300, 270),
+              pointerCount: 1,
+            ),
+          );
+          // Zero-delta update exits follow & hands off without also rotating;
+          // (a real drag additionally rotates the new orbit view by its delta).
+          c.onScaleUpdate(
+            ScaleUpdateDetails(
+              focalPoint: const Offset(300, 270),
+              localFocalPoint: const Offset(300, 270),
+              scale: 1.0,
+              pointerCount: 1,
+            ),
+          );
+          expect(c.followEnabled, isFalse);
+          expect(c.poseCameraActive, isFalse);
+          expect(
+            c.hasDevicePose,
+            isTrue,
+            reason: 'pose is remembered for 回到设备视角',
+          );
+          expect(reported, <bool>[false]);
+          expect(c.followPoseSource!.x, closeTo(beforePivotSource.x, 1e-6));
+          expect(c.followPoseSource!.y, closeTo(beforePivotSource.y, 1e-6));
+          expect(c.followPoseSource!.z, closeTo(beforePivotSource.z, 1e-6));
+          // Orbit handoff reproduces the same view direction & keeps local scale.
+          final orbitForward = ViewerPoseTracker.orbitViewForward(
+            rotationXDeg: c.rotationX,
+            rotationYDeg: c.rotationY,
+            rotationZDeg: c.rotationZ,
+          );
+          expect((orbitForward - beforeForward).length, lessThan(2e-3));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          expect(c.renderedPointCount, 12);
+          c.onScaleEnd(ScaleEndDetails());
+          await _flush();
+
+          // Explicit ON returns to the device camera (default camera, pose pivot).
+          c.setFollowEnabled(true);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.deviceCameraPose!.forward.z, closeTo(beforeForward.z, 1e-6));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+
+          // resetDevicePose drops pose/follow → original global orbit view.
+          c.resetDevicePose();
+          expect(c.hasDevicePose, isFalse);
+          expect(c.followEnabled, isFalse);
+          expect(c.poseCameraActive, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(c.pivotSource, vm.Vector3.zero());
+          expect(
+            c.sceneBounds.max.x,
+            closeTo(12.0, 1e-9),
+          ); // default cloud global
+          expect(c.rotationX, kViewerInitialRotationX);
+          expect(c.renderedPointCount, 12);
+        },
+      );
+
+      test(
+        'post initial pose: activatePostDevicePose snaps to pose camera; invalid/old sample returns false and leaves free view',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/a.pcd');
+          expect(c.followEnabled, isFalse);
+          expect(c.poseCameraActive, isFalse);
+          final qYaw = vm.Quaternion.axisAngle(
+            vm.Vector3(0, 0, 1),
+            math.pi / 2,
+          );
+          expect(
+            c.activatePostDevicePose(
+              ViewerDevicePose(
+                position: vm.Vector3(4, 0, 1),
+                orientation: null,
+                gravityWorld: vm.Vector3(0, 0, -9.81),
+                timestamp: 1,
+              ),
+            ),
+            isFalse,
+          );
+          expect(c.poseCameraActive, isFalse);
+          expect(c.followEnabled, isFalse);
+          expect(c.pivotSource, vm.Vector3.zero());
+          expect(
+            c.activatePostDevicePose(
+              poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 2),
+            ),
+            isTrue,
+          );
+          expect(c.poseCameraActive, isTrue);
+          expect(c.followEnabled, isTrue);
+          expect(c.followPoseSource!.x, closeTo(4, 1e-6));
+          expect(c.followPoseSource!.z, closeTo(1, 1e-6));
+          expect(c.deviceCameraPose!.forward.z, closeTo(-1, 1e-6));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.renderedPointCount, 12);
+        },
+      );
+
+      test(
+        'camera distance colour mode: dynamic P10/P90 ramp from the real camera position, all points stay opaque & rendered, colours update when the camera moves, static modes untouched',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          c.setFollowEnabled(true);
+          c.updateDevicePose(
+            poseAt(vm.Vector3(4, 0, 1), t: 0),
+          ); // camera viewer (4,1,0)
+          expect(
+            c.settings.colorMode,
+            ViewerColorMode.distance,
+            reason: 'new mode must not change the default',
+          );
+          c.setColorMode(ViewerColorMode.cameraDistance);
+          expect(c.settings.colorMode, ViewerColorMode.cameraDistance);
+          expect(c.legend!.text, contains('相机距离'));
+          expect(c.legend!.colors, kCameraDistanceLegendColors);
+          var buffer = c.debugDynamicColorBuffer!;
+          expect(buffer, hasLength(12));
+          expect(c.renderedPointCount, 12);
+          expect(c.displayPointCount, 12);
+          expect(c.sourcePointCount, 12);
+          // All colours opaque; near point (index 3: 0.5 m) bright yellow; far
+          // point (index 11: 8.72 m) dark blue.
+          for (final argb in buffer) {
+            expect(
+              (argb >> 24) & 0xFF,
+              0xFF,
+              reason: 'distance colouring must never make points transparent',
+            );
+          }
+          int u32(int v) => v & 0xFFFFFFFF;
+          expect(u32(buffer[3]), CameraDistanceColors.nearArgb);
+          expect(u32(buffer[11]), CameraDistanceColors.farArgb);
+          // Continuous ramp ordering: near has more red & less blue than far.
+          final rNear = (buffer[3] >>> 16) & 0xFF;
+          final rFar = (buffer[11] >>> 16) & 0xFF;
+          final bNear = buffer[3] & 0xFF;
+          final bFar = buffer[11] & 0xFF;
+          expect(rNear, greaterThan(rFar));
+          expect(bFar, greaterThan(bNear));
+          final firstBuffer = Int32List.fromList(buffer);
+
+          // Move the camera to the far side of the cloud (source (11,0,1)).
+          for (var i = 1; i <= 16; i++) {
+            c.updateDevicePose(poseAt(vm.Vector3(11, 0, 1), t: i * 0.1));
+          }
+          buffer = c.debugDynamicColorBuffer!;
+          expect(buffer, hasLength(12));
+          expect(
+            buffer,
+            isNot(equals(firstBuffer)),
+            reason: 'colours must be recalculated when the camera moves',
+          );
+          for (final argb in buffer) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          // Now index 11 (7 m from new camera? actually close) is near-ish while
+          // index 3 is far; the roles must invert vs. the first camera.
+          final r3After = (buffer[3] >>> 16) & 0xFF;
+          final r11After = (buffer[11] >>> 16) & 0xFF;
+          expect(r11After, greaterThan(r3After));
+
+          // Static modes keep their original colours/meaning (no dynamic buffer).
+          c.setColorMode(ViewerColorMode.flat);
+          expect(c.debugDynamicColorBuffer, isNull);
+          expect(
+            c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+            isTrue,
+          );
+          c.setColorMode(ViewerColorMode.height);
+          expect(c.debugDynamicColorBuffer, isNull);
+          expect(c.legend!.text, startsWith('Z 高度'));
+          c.setColorMode(ViewerColorMode.distance);
+          expect(c.debugDynamicColorBuffer, isNull);
+          expect(c.legend!.text, startsWith('距离着色'));
+        },
+      );
+
+      test(
+        'focus mode: tap picking via existing _findNearestPoint, world-sphere highlight + dim, all points remain rendered, re-pick/clear/exit restore; independent from polygon selection',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          c.setFollowEnabled(true);
+          final qYaw = vm.Quaternion.axisAngle(
+            vm.Vector3(0, 0, 1),
+            math.pi / 2,
+          );
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 0));
+          c.camera.viewScale = 270;
+          c.camera.modelScale = 1 / 30;
+          expect(c.focusModeEnabled, isFalse);
+          expect(c.focusHasSelection, isFalse);
+
+          // Enable focus mode; no highlight until a tap.
+          c.setFocusMode(true);
+          expect(c.focusModeEnabled, isTrue);
+          expect(c.focusState.hasSelection, isFalse);
+          expect(
+            c.debugDynamicColorBuffer,
+            isNotNull,
+            reason: 'focus modulation uses the render-layer buffer',
+          );
+          expect(c.renderedPointCount, 12);
+
+          // Tap exactly on point index 6 (viewer (7,2,0)) → screen (681,243).
+          expect(c.focusAt(const Offset(681, 243)), isTrue);
+          expect(c.focusHasSelection, isTrue);
+          expect(c.focusState.centerViewer!.x, closeTo(7, 1e-6));
+          expect(c.focusState.centerViewer!.y, closeTo(2, 1e-6));
+          expect(c.focusState.centerViewer!.z, closeTo(0, 1e-6));
+          expect(c.focusState.radiusMeters, 0.6);
+          expect(c.focusState.selectedCount, greaterThanOrEqualTo(1));
+          expect(
+            c.hasSelection,
+            isFalse,
+            reason: 'Focus must not use the polygon-selection filter',
+          );
+          expect(c.selectedCount, 0);
+          expect(
+            c.renderedPointCount,
+            12,
+            reason: 'Focus never removes points from the render list',
+          );
+          expect(c.displayPointCount, 12);
+          expect(c.sourcePointCount, 12);
+          final buf = c.debugDynamicColorBuffer!;
+          expect(buf, hasLength(12));
+          for (final argb in buf) {
+            expect(
+              (argb >> 24) & 0xFF,
+              0xFF,
+              reason: 'non-focused points stay opaque (dimmed, not hidden)',
+            );
+          }
+          // Point 6 is inside → highlighted (not dimmed). Point 0 is far outside.
+          final base6 = c.renderedPoints[6].color!.toARGB32();
+          final base0 = c.renderedPoints[0].color!.toARGB32();
+          int u32(int v) => v & 0xFFFFFFFF;
+          final focusedExpected = FocusColorModulator.apply(
+            base6,
+            focused: true,
+          );
+          final dimExpected = FocusColorModulator.apply(base0, focused: false);
+          expect(u32(buf[6]), focusedExpected);
+          expect(u32(buf[0]), dimExpected);
+          expect(u32(buf[6]), isNot(u32(buf[0])));
+          // Build figures uses the dynamic cloud figure while focus is active.
+          expect(
+            _innerFigures(c.buildFigures()).first,
+            isA<DynamicPointCloud3D>(),
+          );
+
+          // Re-pick point index 3 (viewer (4,0.5,0) → screen (600,283.5)).
+          expect(c.focusAt(const Offset(600, 283)), isTrue);
+          expect(c.focusState.centerViewer!.x, closeTo(4, 1e-6));
+          expect(c.focusState.centerViewer!.y, closeTo(0.5, 1e-6));
+          // Radius adjustable: larger radius selects >= points.
+          final smallCount = c.focusState.selectedCount;
+          c.setFocusRadius(2.5);
+          expect(c.focusState.radiusMeters, 2.5);
+          expect(c.focusState.selectedCount, greaterThanOrEqualTo(smallCount));
+          expect(c.renderedPointCount, 12);
+
+          // Miss → no change; message emitted.
+          final centerBefore = c.focusState.centerViewer!;
+          expect(c.focusAt(const Offset(50, 50)), isFalse);
+          expect(c.focusState.centerViewer, centerBefore);
+
+          // Clear keeps Focus Mode enabled, removes highlight (all base colours).
+          c.clearFocus();
+          expect(c.focusModeEnabled, isTrue);
+          expect(c.focusHasSelection, isFalse);
+          expect(c.focusState.selectedCount, 0);
+          expect(c.renderedPointCount, 12);
+          final cleared = c.debugDynamicColorBuffer!;
+          expect(cleared, hasLength(12));
+          for (var i = 0; i < 12; i++) {
+            expect(
+              cleared[i] & 0xFFFFFFFF,
+              c.renderedPoints[i].color!.toARGB32(),
+              reason: 'cleared focus restores base colours exactly',
+            );
+          }
+
+          // Exit Focus Mode restores the original static colour path.
+          c.setFocusMode(false);
+          expect(c.focusModeEnabled, isFalse);
+          expect(c.focusHasSelection, isFalse);
+          expect(c.debugDynamicColorBuffer, isNull);
+          expect(_innerFigures(c.buildFigures()).first, isA<Group3D>());
+          expect(c.renderedPointCount, 12);
+        },
+      );
+
+      test(
+        'camera distance + focus compose: focus highlights/dims the dynamic colours, all opaque; turning focus off keeps camera-distance colours',
+        () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          c.setFollowEnabled(true);
+          final qYaw = vm.Quaternion.axisAngle(
+            vm.Vector3(0, 0, 1),
+            math.pi / 2,
+          );
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 0));
+          c.camera.viewScale = 270;
+          c.camera.modelScale = 1 / 30;
+          c.setColorMode(ViewerColorMode.cameraDistance);
+          final base = c.debugDynamicColorBuffer!;
+          c.setFocusMode(true);
+          expect(c.focusAt(const Offset(681, 243)), isTrue);
+          final focused = c.debugDynamicColorBuffer!;
+          for (final argb in focused) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          expect(focused[6], isNot(base[6]));
+          expect(focused[0], isNot(base[0]));
+          expect(c.renderedPointCount, 12);
+          c.setFocusMode(false);
+          final after = c.debugDynamicColorBuffer!;
+          expect(after, hasLength(12));
+          expect(after[6], base[6]);
+          expect(after[0], base[0]);
+          expect(c.settings.colorMode, ViewerColorMode.cameraDistance);
+        },
+      );
+
+      test(
+        'coverage integration: uses full raw source (not display density), updates on inputs, unavailable without gravity, overlay layer never changes points/colours; old inputs null → grey',
+        () async {
+          // Two raw points in the same 0.08 m voxel → display 1, source 2.
+          final parser = FakePcdParser(
+            points: <Point3D>[
+              Point3D(vm.Vector3(1, 0, 0), width: 1.2, color: null),
+              Point3D(vm.Vector3(1.01, 0, 0), width: 1.2, color: null),
+            ],
+          );
+          final c = PointCloudViewerController(parser: parser);
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/coverage.pcd');
+          expect(c.sourcePointCount, 2);
+          expect(
+            c.displayPointCount,
+            1,
+            reason: 'ultra voxel merges the 1 cm pair',
+          );
+          final poses = <CoveragePose>[
+            CoveragePose(position: vm.Vector3(1, 1.6, 0), time: 0),
+            CoveragePose(position: vm.Vector3(1, 1.2, 0.1), time: 1),
+          ];
+          // gravity down = viewer (0,-9.81,0) → up = +Y.
+          final gravity = vm.Vector3(0, -9.81, 0);
+          c.updateCoverageInputs(poses: poses, gravityViewer: gravity);
+          expect(c.coverageEnabled, isFalse);
+          expect(c.coverageResult, isNull);
+          c.setCoverageEnabled(true);
+          expect(c.coverageEnabled, isTrue);
+          var result = c.coverageResult!;
+          expect(result.available, isTrue);
+          expect(
+            result.totalPointCount,
+            2,
+            reason: 'coverage uses full raw source, not the display subset',
+          );
+          expect(result.cells, isNotEmpty);
+          expect(
+            result.sufficientCount +
+                result.weakCount +
+                result.noEvidenceCount +
+                result.unknownCount,
+            result.cells.length,
+          );
+          expect(result.cellMeters, 1.0);
+          expect(result.evaluationRangeMeters, greaterThanOrEqualTo(3.0));
+          expect(result.baselineHeight.isFinite, isTrue);
+          // Coverage never changes data/colours (static distance mode here).
+          expect(c.renderedPointCount, 1);
+          expect(c.displayPointCount, 1);
+          expect(c.sourcePointCount, 2);
+          expect(c.debugDynamicColorBuffer, isNull);
+          // Recompute manually is idempotent for same inputs.
+          final firstCounts = result.totalPointCount;
+          c.refreshCoverageNow();
+          result = c.coverageResult!;
+          expect(result.totalPointCount, firstCounts);
+
+          // Disable hides/clears result; re-enable recomputes.
+          c.setCoverageEnabled(false);
+          expect(c.coverageEnabled, isFalse);
+          expect(c.coverageResult, isNull);
+          c.setCoverageEnabled(true);
+          expect(c.coverageResult, isNotNull);
+          expect(c.coverageResult!.available, isTrue);
+
+          // Old data without gravity → unavailable/grey reason; never fabricated.
+          c.updateCoverageInputs(poses: poses, gravityViewer: null);
+          c.refreshCoverageNow();
+          result = c.coverageResult!;
+          expect(result.available, isFalse);
+          expect(result.reason, isNotEmpty);
+          expect(result.cells, isEmpty);
+          expect(result.sufficientCount, 0);
+          expect(result.weakCount, 0);
+          expect(result.noEvidenceCount, 0);
+          expect(result.unknownCount, 0);
+
+          // Gravity restored → available again; coverage still does not touch
+          // point data (source/display/rendered counts unchanged).
+          c.updateCoverageInputs(poses: poses, gravityViewer: gravity);
+          c.refreshCoverageNow();
+          expect(c.coverageResult!.available, isTrue);
+          expect(c.sourcePointCount, 2);
+          expect(c.displayPointCount, 1);
+          expect(c.renderedPointCount, 1);
+          c.setCoverageEnabled(false);
         },
       );
     },

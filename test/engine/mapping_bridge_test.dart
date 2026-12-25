@@ -45,7 +45,7 @@ void main() {
         'cacheDir': '/cache',
         'filesDir': '/files',
         'externalFilesDir': '/ext',
-        'version': '0.24.0',
+        'version': '0.25.0',
         'build': 25,
         'defaultPointPort': 56311,
         'defaultImuPort': 56411,
@@ -57,7 +57,7 @@ void main() {
     expect(data.engineId, 'fasterlio');
     expect(data.cacheDir, '/cache');
     expect(data.externalFilesDir, '/ext');
-    expect(data.version, '0.24.0');
+    expect(data.version, '0.25.0');
     expect(data.build, 25);
     expect(data.defaultPointPort, 56311);
     expect(data.defaultImuPort, 56411);
@@ -333,5 +333,54 @@ void main() {
     expect(telemetry.matches, 0);
     expect(telemetry.position, isEmpty);
     expect(MappingTelemetry.fromJson(null).totalPoints, 0);
+    // Old native telemetry (before 0.25) has no attitude/gravity keys.
+    expect(telemetry.orientation, isEmpty);
+    expect(telemetry.gravityWorld, isEmpty);
+    expect(telemetry.gravityValid, isFalse);
+    expect(telemetry.hasPoseAttitudeAndGravity, isFalse);
+  });
+
+  test('0.25 telemetry decodes orientation + gravityWorld + gravityValid', () {
+    final t = MappingTelemetry.fromJson(<String, dynamic>{
+      'running': true,
+      'tracked': true,
+      'position': <double>[1.5, -2.0, 0.25],
+      'orientation': <double>[0.0, 0.0, 0.3826834, 0.9238795],
+      'gravityWorld': <double>[0.0, 0.0, -9.81],
+      'gravityValid': true,
+      'totalPoints': 100,
+    });
+    expect(t.tracked, isTrue);
+    expect(t.position, <double>[1.5, -2.0, 0.25]);
+    expect(t.orientation, hasLength(4));
+    expect(t.orientation[2], closeTo(0.3826834, 1e-9));
+    expect(t.orientation[3], closeTo(0.9238795, 1e-9));
+    expect(t.gravityWorld, <double>[0.0, 0.0, -9.81]);
+    expect(t.gravityValid, isTrue);
+    expect(t.hasPoseAttitudeAndGravity, isTrue);
+
+    // gravityValid=false / non-finite / short arrays are rejected safely.
+    final invalid = MappingTelemetry.fromJson(<String, dynamic>{
+      'tracked': true,
+      'orientation': <double>[0, 0, 0, 1],
+      'gravityWorld': <double>[0, 0, 0],
+      'gravityValid': false,
+    });
+    expect(invalid.gravityValid, isFalse);
+    expect(invalid.hasPoseAttitudeAndGravity, isFalse);
+    final nonFinite = MappingTelemetry.fromJson(<String, dynamic>{
+      'tracked': true,
+      'orientation': <double>[0, 0, 0, 1],
+      'gravityWorld': <double>[0, 0, -9.81],
+      'gravityValid': true,
+    });
+    expect(nonFinite.hasPoseAttitudeAndGravity, isTrue);
+    final untracked = MappingTelemetry.fromJson(<String, dynamic>{
+      'tracked': false,
+      'orientation': <double>[0, 0, 0, 1],
+      'gravityWorld': <double>[0, 0, -9.81],
+      'gravityValid': true,
+    });
+    expect(untracked.hasPoseAttitudeAndGravity, isFalse);
   });
 }

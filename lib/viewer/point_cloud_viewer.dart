@@ -18,8 +18,15 @@ import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
+import 'coverage_analyzer.dart';
+import 'coverage_overlay_painter.dart';
+import 'dynamic_cloud_figure.dart';
+import 'focus_manager.dart';
 import 'scene_painter.dart';
 import 'pcd_file_parser.dart';
+import 'viewer_color_pipeline.dart';
+import 'viewer_color_preference.dart';
+import 'viewer_pose.dart';
 import 'viewer_settings.dart';
 
 /// Initial camera of Capture's PCD viewer.
@@ -76,15 +83,6 @@ const double kViewerFollowSceneHalfExtent =
 /// pose while following (cyan, semi-transparent; shown when axes are enabled).
 const int kViewerFollowRingSegments = 40;
 
-/// Smallest local render neighbourhood while following. The visible window at
-/// 3.0× is ~2 × range tall (and wider horizontally), so culling literally at the
-/// 室内 1 m ring radius left the indoor view almost empty (only the handful of
-/// points within 1 m of the pose). Keep at least a 3.5 m local context sphere:
-/// indoor still zooms to the 1 m ring/window but shows the nearby surfaces
-/// around it; standard 5 m / outdoor 10 m are unaffected (their sphere is the
-/// range itself).
-const double kViewerFollowMinRenderRadiusMeters = 3.5;
-
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
 const Duration kViewerInteractionRestoreDelay = Duration(milliseconds: 180);
@@ -96,9 +94,17 @@ const Duration kViewerInteractionRestoreDelay = Duration(milliseconds: 180);
 /// ([TrailHomePage]) listens to it for the HUD legend and display-settings
 /// overlay; the [PointCloudViewer] widget renders it and forwards gestures.
 class PointCloudViewerController extends ChangeNotifier {
-  PointCloudViewerController({PcdFileParser? parser, ViewerSettings? settings})
-    : _parser = parser ?? PcdFileParser(),
-      _settings = settings ?? ViewerSettings.defaults {
+  PointCloudViewerController({
+    PcdFileParser? parser,
+    ViewerSettings? settings,
+    ViewerPoseTrackerConfig? poseConfig,
+    ViewerColorPreference? colorPreference,
+    ViewerFocusManager? focusManager,
+  }) : _parser = parser ?? PcdFileParser(),
+       _settings = settings ?? ViewerSettings.defaults,
+       _poseTracker = ViewerPoseTracker(config: poseConfig),
+       _colorPreference = colorPreference ?? const ViewerColorPreference(),
+       _focus = focusManager ?? ViewerFocusManager() {
     _camera = DiTreDiController(
       rotationX: kViewerInitialRotationX,
       rotationY: kViewerInitialRotationY,
@@ -107,10 +113,61 @@ class PointCloudViewerController extends ChangeNotifier {
       minUserScale: 0.05,
       maxUserScale: 260,
     );
+    _camera.addListener(_onCameraChanged);
+    _restoreSavedColorMode();
   }
 
   final PcdFileParser _parser;
   ViewerSettings _settings;
+  final ViewerPoseTracker _poseTracker;
+  final ViewerColorPreference _colorPreference;
+  final ViewerFocusManager _focus;
+  final CameraDistanceColorMapper _cameraDistanceColors =
+      CameraDistanceColorMapper();
+
+  /// 0.25 device-pose camera state (viewer axes). Non-null once a valid
+  /// tracked pose with attitude + gravity has been seen (held through
+  /// temporarily incomplete samples).
+  ViewerCameraPose? _devicePoseCamera;
+
+  /// Host callback when the user's manual camera gesture leaves device-follow
+  /// mode (live TaskController updates its `followPose` state / UI toggle).
+  void Function(bool enabled)? onFollowEnabledChanged;
+
+  /// Reused render-layer ARGB colour buffer for dynamic colour modes
+  /// (camera distance / Focus). One int per active point; original point data
+  /// is never touched.
+  Int32List? _dynamicColorBuffer;
+  final List<double> _anchorSample = <double>[];
+  bool _colorModeChosenByUser = false;
+
+  // 0.25 Coverage Heatmap state (independent overlay layer; never modifies
+  // points/colours). Inputs are full raw source points + tracked trajectory
+  // poses + world gravity, all in viewer axes.
+  final CoverageAccumulator _coverage = CoverageAccumulator();
+  CoverageResult? _coverageResult;
+  bool _coverageEnabled = false;
+  List<CoveragePose> _coveragePoses = const <CoveragePose>[];
+  vm.Vector3? _gravityViewer;
+  int _coverageBinnedPointCount = 0;
+  DateTime? _lastCoverageAt;
+
+  /// Viewer default coverage config. Calibrated on the real 0.25 replay
+  /// (272,580 source points / 205 tracked poses / one continuous 23 s walk
+  /// out-and-back): the analyzer default of 2 global time-gap "passes" gave
+  /// 0 sufficient / 387 weak because a continuous walk is one pass, so the
+  /// viewer uses `sufficientPassCount: 1`. Density, near-range, local-support
+  /// and multi-pass thresholds remain active evidence criteria (the library
+  /// default stays 2 for callers that want repeated-pass evidence).
+  CoverageConfig _coverageConfig = const CoverageConfig(sufficientPassCount: 1);
+  bool _coveragePointsValid = false;
+  vm.Vector3? _coverageGravityApplied;
+  static const Duration coverageMinInterval = Duration(milliseconds: 700);
+
+  /// Free-orbit distance-colour camera rig: the eye sits this fraction of the
+  /// scene spread behind the pivot along the orbit viewing direction. Gives a
+  /// real, non-pivot camera position for distance colouring in free view.
+  static const double orbitCameraDistanceFactor = 0.75;
 
   late final DiTreDiController _camera;
   late final DiTreDiConfig _viewerConfig = DiTreDiConfig(
@@ -192,15 +249,6 @@ class PointCloudViewerController extends ChangeNotifier {
   /// (switch in 显示设置 / `setPerspective`).
   bool _perspective = false;
 
-  /// Cache for the local rendered subset while following (see
-  /// [_renderPointsForPaint]); keyed by active list identity, pivot & range.
-  List<Point3D>? _followPaintPoints;
-  List<Point3D>? _followPaintSource;
-  double _followPaintPivotX = double.nan;
-  double _followPaintPivotY = double.nan;
-  double _followPaintPivotZ = double.nan;
-  double _followPaintRange = double.nan;
-
   /// ALL source points in PCD/world coordinates available for density sampling:
   /// every parsed point of a loaded PCD, or the cumulative registered points of
   /// the live preview stream. Old points are retained here for the whole task
@@ -242,6 +290,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
   double _scaleStartUserScale = 1.0;
   Offset _lastFocalPoint = Offset.zero;
+  bool _poseGestureExited = false;
   Timer? _interactionRestoreTimer;
 
   // ---------------------------------------------------------------------------
@@ -292,10 +341,60 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get followEnabled => _followEnabled;
 
   /// True when following is actually applied: preference on AND a tracked pose
-  /// has been received. At default 3× zoom the visible short-side radius is
-  /// [kViewerFollowRangeMeters] (≈5 m); pivot = current pose.
+  /// has been received (device pose or legacy position-only follow).
   bool get _followActive => _followEnabled && _followSource != null;
   bool get followActive => _followActive;
+
+  /// 0.25: true while the camera is driven by the device attitude+gravity pose
+  /// (device-follow mode + a valid pose). When false, the existing orbit/Euler
+  /// camera is used (global / free observation, or legacy position-follow when
+  /// old data has no attitude+gravity).
+  bool get poseCameraActive => _followEnabled && _devicePoseCamera != null;
+  bool get hasDevicePose => _devicePoseCamera != null;
+
+  /// Latest smoothed device camera pose (viewer axes); null when no valid
+  /// attitude+gravity pose has been received yet.
+  ViewerCameraPose? get deviceCameraPose => _devicePoseCamera;
+
+  /// Current camera world position used by the camera-distance colour mode
+  /// (viewer axes):
+  ///  * device-follow mode → the device camera position (pose);
+  ///  * free/orbit mode → a real orbit-rig eye behind the pivot along the
+  ///    viewing direction (never the pivot itself).
+  vm.Vector3 get cameraWorldPositionViewer {
+    if (poseCameraActive) return _devicePoseCamera!.position;
+    final spread = _sceneBounds.max.x - _sceneBounds.min.x;
+    final spreadY = _sceneBounds.max.y - _sceneBounds.min.y;
+    final spreadZ = _sceneBounds.max.z - _sceneBounds.min.z;
+    final maxSpread = math.max(spread, math.max(spreadY, spreadZ));
+    final orbitDistance = math.max(3.0, maxSpread * orbitCameraDistanceFactor);
+    return ViewerPoseTracker.orbitEyePosition(
+      pivot: _pivotCenter,
+      rotationXDeg: _camera.rotationX,
+      rotationYDeg: _camera.rotationY,
+      rotationZDeg: _camera.rotationZ,
+      orbitDistanceMeters: orbitDistance,
+    );
+  }
+
+  /// Same camera position in source/PCD world coords.
+  vm.Vector3 get cameraWorldPositionSource =>
+      viewerToSource(cameraWorldPositionViewer);
+
+  /// Focus Mode state (independent of polygon selection/filtering).
+  ViewerFocusState get focusState => _focus.state;
+  bool get focusModeEnabled => _focus.enabled;
+  bool get focusHasSelection => _focus.hasSelection;
+
+  bool get _usesDynamicColors =>
+      _focus.enabled || _settings.colorMode == ViewerColorMode.cameraDistance;
+
+  /// Reused render-layer colour buffer (ARGB per active point) for dynamic
+  /// colour modes; null for the original static colour modes.
+  @visibleForTesting
+  Int32List? get debugDynamicColorBuffer => _dynamicColorBuffer == null
+      ? null
+      : Int32List.fromList(_dynamicColorBuffer!);
 
   /// Latest tracked pose from which the follow view is computed (world/PCD
   /// coordinates), or null before the first tracked pose / after [clear].
@@ -317,17 +416,15 @@ class PointCloudViewerController extends ChangeNotifier {
   /// it grows with the scanned area (old occupied voxels stay represented).
   int get displayPointCount => _displayPoints.length;
 
-  /// Points actually painted in the current render pass: the display set, the
-  /// selection subset when a polygon filter is active, downsampled while
-  /// interacting, and — while following — culled to the local sphere of
-  /// radius [followRangeMeters] around the current pose (the ring boundary).
-  int get renderedPointCount => _renderPointsForPaint().length;
+  /// Points in the current render list: the display set, the selection subset
+  /// when a polygon filter is active, downsampled only during a camera gesture
+  /// (existing interaction LOD, restored after 180 ms). Following / range
+  /// modes never remove points — all active points participate in rendering
+  /// (0.25: 0.24's local-sphere render cull was removed).
+  int get renderedPointCount => _activePoints.length;
 
-  /// Unmodifiable current render list (useful for tests / embedding). While
-  /// following this is the local rendered subset; use [renderedPoints] only
-  /// for painting diagnostics — [displayPointCount] / source counts stay full.
-  List<Point3D> get renderedPoints =>
-      List<Point3D>.unmodifiable(_renderPointsForPaint());
+  /// Unmodifiable current render list (useful for tests / embedding).
+  List<Point3D> get renderedPoints => List<Point3D>.unmodifiable(_activePoints);
 
   int get selectedCount => _selectedIndices?.length ?? 0;
   bool get hasSelection => _selectedIndices != null;
@@ -452,7 +549,12 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _isLoading = false;
     _refreshActive();
+    // New map data: clear the coverage accumulator's point bins (keep the
+    // trajectory/gravity inputs so a live final PCD can be reassessed; post
+    // callers set inputs after loading).
+    _resetCoverageState(clearInputs: false);
     _safeNotify(scene: true);
+    if (_coverageEnabled) _maybeRefreshCoverage(force: true);
     return true;
   }
 
@@ -471,6 +573,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _activeVoxelKeys.clear();
     _trajectory.clear();
     _followSource = null;
+    _poseTracker.reset();
+    _devicePoseCamera = null;
+    _focus.reset();
+    _dynamicColorBuffer = null;
+    _cameraDistanceColors.reset();
     _displayPoints = <Point3D>[];
     _distancePoints = <Point3D>[];
     _heightPoints = <Point3D>[];
@@ -489,6 +596,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
     _clearSelectionState();
+    _resetCoverageState();
     _applyDefaultCamera();
     _safeNotify(scene: true);
   }
@@ -512,6 +620,14 @@ class PointCloudViewerController extends ChangeNotifier {
     _activeVoxelKeys.clear();
     _displayPoints = <Point3D>[];
     _activePoints = <Point3D>[];
+    // New native session/revision: the old device pose (world frame may have
+    // been replaced) is no longer valid; the next tracked pose re-establishes
+    // the pose camera. Focus references/dynamic colours reset too.
+    _poseTracker.reset();
+    _devicePoseCamera = null;
+    _focus.reset();
+    _dynamicColorBuffer = null;
+    _cameraDistanceColors.reset();
     _minDistance = 0;
     _maxDistance = 0;
     _zMin = 0;
@@ -529,6 +645,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildColorLists();
     _rebuildSceneBounds();
     _refreshActive();
+    _resetCoverageState();
     _safeNotify(scene: true);
   }
 
@@ -584,6 +701,9 @@ class PointCloudViewerController extends ChangeNotifier {
       _refreshActive();
       _safeNotify(scene: true);
     }
+    // New raw points may change coverage evidence. Throttled (0.7 s) inside;
+    // full source points are accumulated, never the voxel display subset.
+    _maybeRefreshCoverage();
   }
 
   /// Replaces the displayed trajectory from native/SLAM world coordinates
@@ -623,29 +743,130 @@ class PointCloudViewerController extends ChangeNotifier {
   /// predictable; pinch-zoom and rotate remain free afterwards.
   void setFollowEnabled(bool enabled) {
     if (_disposed || enabled == _followEnabled) return;
+    final wasPose = poseCameraActive;
     _followEnabled = enabled;
     _interactionRestoreTimer?.cancel();
     _interactionRestoreTimer = null;
     _isInteracting = false;
     _applyDefaultCamera();
-    _pivotCenter = (enabled && _followSource != null)
-        ? _toViewerAxes(_followSource!)
-        : vm.Vector3.zero();
-    _rebuildSceneBounds();
-    _refreshActive();
+    if (enabled) {
+      if (_devicePoseCamera != null) {
+        // Device-pose camera (0.25): real device position + attitude/gravity.
+        _pivotCenter = _devicePoseCamera!.position;
+        _followSource = viewerToSource(_pivotCenter);
+      } else {
+        // Legacy position-only fallback (old data / no gravity yet).
+        _pivotCenter = _followSource != null
+            ? _toViewerAxes(_followSource!)
+            : vm.Vector3.zero();
+      }
+      _rebuildSceneBounds();
+      _refreshActive();
+    } else if (wasPose) {
+      // Explicitly switching to free/global view: existing global overview
+      // (pivot origin, default orbit camera, whole-map bounds).
+      _pivotCenter = vm.Vector3.zero();
+      _rebuildSceneBounds();
+      _refreshActive();
+    } else {
+      // Legacy path (0.23/0.24 semantics): OFF → pivot origin / global bounds;
+      // ON → latest source pose. (Pose-camera OFF/ON is handled above.)
+      _pivotCenter = (enabled && _followSource != null)
+          ? _toViewerAxes(_followSource!)
+          : vm.Vector3.zero();
+      _rebuildSceneBounds();
+      _refreshActive();
+    }
+    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
-  /// Feeds the latest tracked pose (SLAM world/PCD coordinates: x, y, z metres)
-  /// from the host. The pose is stored even while follow is off, so turning
-  /// follow on later immediately centres on the newest pose. While following,
-  /// each changed pose moves the pivot/scene centre to the new pose; the local
-  /// 5 m window and the user's rotation / pinch-zoom are preserved.
+  /// Drops the current device pose / pose-camera state and returns to the
+  /// original free global orbit view (pivot origin, default camera, global
+  /// bounds). Used by the post viewer when a reloaded map has no valid
+  /// attitude+gravity sidecar so a previous pose camera cannot leak into the
+  /// new map. Coverage inputs/overlay visibility are left untouched.
+  void resetDevicePose() {
+    if (_disposed) return;
+    _poseTracker.reset();
+    _devicePoseCamera = null;
+    _followSource = null;
+    _followEnabled = false;
+    _applyDefaultCamera();
+    _pivotCenter = vm.Vector3.zero();
+    _rebuildSceneBounds();
+    _refreshActive();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// Feeds the latest **full device pose** (0.25: position + attitude + world
+  /// gravity + scan time, source/PCD world coords) from the host. Drives the
+  /// device-follow camera when follow is ON; while OFF the latest pose is kept
+  /// so "回到设备视角" can use it immediately. Smoothing, attitude→heading and
+  /// movement fallback live in [ViewerPoseTracker].
+  void updateDevicePose(ViewerDevicePose sample) {
+    if (_disposed) return;
+    final wasPose = poseCameraActive;
+    final cam = _poseTracker.update(sample);
+    if (cam == null) return;
+    _devicePoseCamera = cam;
+    _followSource = viewerToSource(cam.position);
+    if (!_followEnabled) {
+      // Keep the pose for later; free orbit view is unchanged. Notify so UI
+      // ("回到设备视角") can appear as soon as a valid pose exists.
+      if (!wasPose) _safeNotify();
+      return;
+    }
+    if (!wasPose) {
+      _applyDefaultCamera();
+      _pivotCenter = cam.position;
+      _rebuildSceneBounds();
+    } else {
+      _pivotCenter = cam.position;
+      // Local follow bounds only depend on the selected range; rebuilding is
+      // cheap and keeps rigs consistent.
+      _rebuildSceneBounds();
+    }
+    _refreshActive();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// Post-viewer initial device camera: snap to the last valid pose (no
+  /// smoothing) and enter device-follow view. Returns false when the recording
+  /// has no usable attitude+gravity (old sidecar) — caller keeps the original
+  /// free view.
+  bool activatePostDevicePose(ViewerDevicePose sample) {
+    if (_disposed) return false;
+    final cam = _poseTracker.snap(sample);
+    if (cam == null) return false;
+    _devicePoseCamera = cam;
+    _followSource = viewerToSource(cam.position);
+    _followEnabled = true;
+    _applyDefaultCamera();
+    _pivotCenter = cam.position;
+    _rebuildSceneBounds();
+    _refreshActive();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+    return true;
+  }
+
+  /// Legacy position-only follow (0.23/0.24; used when a recording/old data
+  /// has no attitude+gravity). Kept for backward compatibility and as fallback
+  /// before the first full device pose arrives. When the device-pose camera is
+  /// active this must not override its pose-driven pivot/heading.
   void updateLivePose(vm.Vector3 sourcePose) {
     if (_disposed) return;
     if (!sourcePose.x.isFinite ||
         !sourcePose.y.isFinite ||
         !sourcePose.z.isFinite) {
+      return;
+    }
+    if (poseCameraActive) {
+      // Pose camera drives the pivot/heading; a legacy position-only update
+      // must not override it (the pose tracker/trajectory own the camera).
       return;
     }
     final previous = _followSource;
@@ -657,24 +878,197 @@ class PointCloudViewerController extends ChangeNotifier {
     _pivotCenter = _toViewerAxes(_followSource!);
     _rebuildSceneBounds();
     _refreshActive();
+    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
-  /// Switches the follow range mode (室内 1m / 标准 5m / 室外 10m). When a
-  /// pose is being followed, the camera returns to Capture's default view and
-  /// the pivot stays on the current pose: visible short-side radius and the
-  /// local rendered sphere/ring become exactly the chosen range (1 / 5 / 10 m
-  /// at 3.0×). When follow is OFF the choice is stored for the next ON.
+  /// Switches the follow range mode (室内 1m / 标准 5m / 室外 10m). Range is
+  /// only a **zoom scale + reference ring**; it never culls points. When a
+  /// pose is being followed the camera returns to its default view around the
+  /// current pose at the chosen scale. When follow is OFF the choice is stored
+  /// for the next ON.
   void setFollowRange(ViewerFollowRange range) {
     if (_disposed || range == _followRange) return;
     _followRange = range;
     if (_followActive) {
       _applyDefaultCamera();
-      _pivotCenter = _toViewerAxes(_followSource!);
+      _pivotCenter = poseCameraActive
+          ? _devicePoseCamera!.position
+          : _toViewerAxes(_followSource!);
       _rebuildSceneBounds();
       _refreshActive();
+      _refreshDynamicColors();
       _safeNotify(scene: true);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 0.25 Focus Mode (independent from polygon selection/filtering)
+  // ---------------------------------------------------------------------------
+
+  /// Enables/disables Focus Mode. Turning OFF clears the highlight and restores
+  /// the normal colours; no points are ever removed.
+  void setFocusMode(bool enabled) {
+    if (_disposed) return;
+    if (_focus.enabled == enabled) return;
+    _focus.setEnabled(enabled);
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// Picks the nearest point at [localPosition] using the existing CPU point
+  /// picking (`_findNearestPoint`) and centres a world-space Focus sphere on
+  /// it. Returns true when a point was hit; re-selecting is just another tap.
+  bool focusAt(Offset localPosition) {
+    if (_disposed) return false;
+    final picked = _findNearestPoint(localPosition);
+    if (picked == null) {
+      _emit('未命中点云，请点击更靠近点云的位置');
+      return false;
+    }
+    _focus.setEnabled(true);
+    _focus.select(picked, _activePositions());
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+    return true;
+  }
+
+  /// Clears the focus neighbourhood but keeps Focus Mode enabled for re-pick.
+  void clearFocus() {
+    if (_disposed || !_focus.hasSelection) return;
+    _focus.clear();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// Adjusts the world-space Focus neighbourhood radius (default 0.6 m).
+  void setFocusRadius(double radiusMeters) {
+    if (_disposed || !radiusMeters.isFinite || radiusMeters <= 0) return;
+    _focus.setRadius(radiusMeters);
+    _focus.recount(_activePositions());
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  Iterable<vm.Vector3> _activePositions() sync* {
+    for (final p in _activePoints) {
+      yield p.position;
+    }
+  }
+
+  /// Configurable device-centre offset (source/world metres; default zero =
+  /// IMU origin approximation). Resets smoothing so the new offset applies
+  /// cleanly to the next valid pose.
+  void setDevicePositionOffsetSource(vm.Vector3 offsetSource) {
+    if (_disposed) return;
+    _poseTracker.updateConfig(
+      _poseTracker.config.copyWith(devicePositionOffsetSource: offsetSource),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 0.25 Coverage Heatmap (independent analysis + overlay layer)
+  // ---------------------------------------------------------------------------
+
+  bool get coverageEnabled => _coverageEnabled;
+
+  /// Latest local coverage evidence assessment; null when disabled / not yet
+  /// computed. Unavailable results (missing gravity/trajectory) are returned
+  /// with `available == false` and a Chinese reason (UI shows grey legend).
+  CoverageResult? get coverageResult => _coverageResult;
+  CoverageConfig get coverageConfig => _coverageConfig;
+
+  /// Enables/disables the heatmap overlay layer. Enabling computes/refreshes
+  /// the local evidence assessment; disabling only hides it (points and their
+  /// colours are untouched either way).
+  void setCoverageEnabled(bool enabled) {
+    if (_disposed || enabled == _coverageEnabled) return;
+    _coverageEnabled = enabled;
+    if (enabled) {
+      refreshCoverageNow();
+    } else {
+      _coverageResult = null;
+      _lastCoverageAt = null;
+      _safeNotify();
+    }
+  }
+
+  void setCoverageConfig(CoverageConfig config) {
+    if (_disposed) return;
+    _coverageConfig = config;
+    _coveragePointsValid = false;
+    if (_coverageEnabled) refreshCoverageNow();
+  }
+
+  /// Supplies tracked trajectory poses (viewer coords, seconds) and world
+  /// gravity (viewer coords, down) for coverage assessment. Old recordings
+  /// without gravity simply pass null → grey "无法判断". Independent of the
+  /// trajectory overlay / pose camera.
+  void updateCoverageInputs({
+    required List<CoveragePose> poses,
+    vm.Vector3? gravityViewer,
+  }) {
+    if (_disposed) return;
+    _coveragePoses = List<CoveragePose>.unmodifiable(poses);
+    _gravityViewer = gravityViewer;
+    _maybeRefreshCoverage();
+  }
+
+  /// Recomputes coverage immediately from the full source points accumulated
+  /// so far + the latest trajectory poses/gravity (synchronous, tests/post).
+  void refreshCoverageNow() {
+    if (_disposed || !_coverageEnabled) return;
+    _syncCoverageAccumulator();
+    _coverageResult = _coverage.analyze();
+    _lastCoverageAt = DateTime.now();
+    _safeNotify();
+  }
+
+  void _maybeRefreshCoverage({bool force = false}) {
+    if (_disposed || !_coverageEnabled) return;
+    final now = DateTime.now();
+    final last = _lastCoverageAt;
+    if (force || last == null || now.difference(last) >= coverageMinInterval) {
+      refreshCoverageNow();
+    }
+  }
+
+  void _resetCoverageState({bool clearInputs = true}) {
+    if (clearInputs) {
+      _coveragePoses = const <CoveragePose>[];
+      _gravityViewer = null;
+    }
+    _coverage.reset(gravityViewer: _gravityViewer, config: _coverageConfig);
+    _coverageResult = null;
+    _coverageBinnedPointCount = 0;
+    _coverageGravityApplied = null;
+    _coveragePointsValid = false;
+    _lastCoverageAt = null;
+  }
+
+  void _syncCoverageAccumulator() {
+    final g = _gravityViewer;
+    final applied = _coverageGravityApplied;
+    final gravityChanged =
+        (g == null) != (applied == null) ||
+        (g != null && applied != null && (g - applied).length > 1e-6);
+    if (!_coveragePointsValid ||
+        gravityChanged ||
+        _coverageBinnedPointCount > _sourcePoints.length) {
+      _coverage.reset(gravityViewer: g, config: _coverageConfig);
+      _coverageBinnedPointCount = 0;
+      _coverageGravityApplied = g == null ? null : vm.Vector3.copy(g);
+      _coveragePointsValid = true;
+    }
+    final total = _sourcePoints.length;
+    if (_coverageBinnedPointCount < total) {
+      // Full raw source points (never the voxel-density display subset).
+      _coverage.addPoints(
+        _sourcePoints.skip(_coverageBinnedPointCount).map((p) => p.position),
+      );
+      _coverageBinnedPointCount = total;
+    }
+    _coverage.setPoses(_coveragePoses);
   }
 
   // ---------------------------------------------------------------------------
@@ -705,15 +1099,20 @@ class PointCloudViewerController extends ChangeNotifier {
       _rebuildColorLists();
     }
     _refreshActive();
+    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
   void setColorMode(ViewerColorMode mode) {
     if (mode == _settings.colorMode) return;
+    _colorModeChosenByUser = true;
     _settings = _settings.copyWith(colorMode: mode);
     // v0.24: only the active colour list is kept built; rebuild for the new mode.
+    // v0.25: `cameraDistance` has no static list (render-layer dynamic buffer).
     _rebuildColorLists();
     _refreshActive();
+    _refreshDynamicColors();
+    unawaited(_colorPreference.save(mode));
     _safeNotify(scene: true);
   }
 
@@ -746,6 +1145,7 @@ class PointCloudViewerController extends ChangeNotifier {
       }
     }
     _refreshActive();
+    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -764,6 +1164,7 @@ class PointCloudViewerController extends ChangeNotifier {
   Future<void> restoreDefaults() async {
     _settings = ViewerSettings.defaults;
     _perspective = false;
+    _colorModeChosenByUser = true;
     _clearSelectionState();
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
@@ -771,6 +1172,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _rebuildSceneBounds();
     _refreshActive();
+    _refreshDynamicColors();
+    unawaited(_colorPreference.save(ViewerColorMode.distance));
     _safeNotify(scene: true);
     _emit('已恢复默认显示设置');
   }
@@ -851,6 +1254,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _enterInteractionMode();
     _scaleStartUserScale = _camera.userScale;
     _lastFocalPoint = details.localFocalPoint;
+    _poseGestureExited = false;
   }
 
   void onScaleUpdate(ScaleUpdateDetails details) {
@@ -864,6 +1268,20 @@ class PointCloudViewerController extends ChangeNotifier {
     final currentFocal = details.localFocalPoint;
     final delta = currentFocal - _lastFocalPoint;
     _lastFocalPoint = currentFocal;
+
+    if (poseCameraActive && !_poseGestureExited) {
+      if (details.pointerCount > 1) {
+        // Two-finger pinch zoom while following: zoom only; the device pose
+        // keeps driving position/heading. (Panning is for free view.)
+        _camera.update(userScale: _scaleStartUserScale * details.scale);
+        return;
+      }
+      // Single-finger drag in device-follow mode: hand off to the existing
+      // orbit camera at the same pose/orientation/scale, then apply the drag
+      // as a normal orbit rotation (no view jump).
+      _poseGestureExited = true;
+      _exitPoseFollowForGesture();
+    }
 
     if (details.pointerCount > 1) {
       _camera.update(
@@ -889,6 +1307,7 @@ class PointCloudViewerController extends ChangeNotifier {
       _finishSelection();
       return;
     }
+    _poseGestureExited = false;
     _scheduleInteractionRestore();
   }
 
@@ -1057,6 +1476,13 @@ class PointCloudViewerController extends ChangeNotifier {
         }, growable: false);
         _distancePoints = <Point3D>[];
         _heightPoints = <Point3D>[];
+      case ViewerColorMode.cameraDistance:
+        // Dynamic render-layer colour: no static list / no per-point Point3D
+        // objects; active points come from _displayPoints and colour comes from
+        // the reused ARGB buffer built in _refreshDynamicColors().
+        _distancePoints = <Point3D>[];
+        _heightPoints = <Point3D>[];
+        _flatPoints = <Point3D>[];
     }
     _minDistance = minDistance;
     _maxDistance = maxDistance;
@@ -1072,6 +1498,9 @@ class PointCloudViewerController extends ChangeNotifier {
         return _heightPoints;
       case ViewerColorMode.flat:
         return _flatPoints;
+      case ViewerColorMode.cameraDistance:
+        // Positions/widths only; colour is supplied by the dynamic buffer.
+        return _displayPoints;
     }
   }
 
@@ -1091,6 +1520,8 @@ class PointCloudViewerController extends ChangeNotifier {
 
   void _refreshActive() {
     _activePoints = _currentRenderPoints();
+    if (_focus.enabled) _focus.recount(_activePositions());
+    _refreshDynamicColors();
   }
 
   void _enterInteractionMode() {
@@ -1109,6 +1540,154 @@ class PointCloudViewerController extends ChangeNotifier {
       _refreshActive();
       _safeNotify(scene: true);
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 0.25 dynamic colours / camera rig / pose-camera handoff
+  // ---------------------------------------------------------------------------
+
+  /// Rebuilds the reused ARGB buffer for dynamic colour modes (camera distance
+  /// and/or Focus). Runs on camera/pose/focus/data changes only; never mutates
+  /// point positions, source data or point colours. One int per active point;
+  /// no temporary per-point objects are allocated.
+  void _refreshDynamicColors() {
+    if (_disposed) return;
+    if (!_usesDynamicColors || _activePoints.isEmpty) {
+      _dynamicColorBuffer = null;
+      _cameraDistanceColors.reset();
+      return;
+    }
+    final active = _activePoints;
+    final n = active.length;
+    var buf = _dynamicColorBuffer;
+    if (buf == null || buf.length != n) {
+      buf = Int32List(n);
+      _dynamicColorBuffer = buf;
+    }
+    final camera = cameraWorldPositionViewer;
+    final useCameraDistance =
+        _settings.colorMode == ViewerColorMode.cameraDistance;
+    final focus = _focus.state;
+    final focusActive = focus.enabled && focus.hasSelection;
+    final fc = focus.centerViewer;
+    final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
+
+    if (useCameraDistance) {
+      // Dynamic anchors from the current camera→point distance distribution
+      // (sample at most ~4096 points; P10/P90; EMA-smoothed in the mapper).
+      _anchorSample.clear();
+      final stride = math.max(1, (n / 4096).ceil());
+      for (var i = 0; i < n; i += stride) {
+        final p = active[i].position;
+        final dx = p.x - camera.x;
+        final dy = p.y - camera.y;
+        final dz = p.z - camera.z;
+        _anchorSample.add(math.sqrt(dx * dx + dy * dy + dz * dz));
+      }
+      _cameraDistanceColors.updateAnchorsFromSample(_anchorSample);
+    }
+
+    for (var i = 0; i < n; i++) {
+      final point = active[i];
+      final p = point.position;
+      int color;
+      if (useCameraDistance) {
+        final dx = p.x - camera.x;
+        final dy = p.y - camera.y;
+        final dz = p.z - camera.z;
+        final d = math.sqrt(dx * dx + dy * dy + dz * dz);
+        color = _cameraDistanceColors.colorFor(d);
+      } else {
+        color = point.color?.toARGB32() ?? 0xFFFFFFFF;
+      }
+      if (focusActive && fc != null) {
+        final dx = p.x - fc.x;
+        final dy = p.y - fc.y;
+        final dz = p.z - fc.z;
+        final inside = dx * dx + dy * dy + dz * dz <= fr2;
+        color = FocusColorModulator.apply(color, focused: inside);
+      }
+      buf[i] = color;
+    }
+  }
+
+  Future<void> _restoreSavedColorMode() async {
+    final saved = await _colorPreference.load();
+    if (_disposed || saved == null || _colorModeChosenByUser) return;
+    // Only apply a saved choice over the untouched default; an explicit
+    // constructor setting (tests / custom host) wins.
+    if (_settings.colorMode != ViewerColorMode.distance) return;
+    if (saved == _settings.colorMode) return;
+    _settings = _settings.copyWith(colorMode: saved);
+    _rebuildColorLists();
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
+
+  void _onCameraChanged() {
+    // Orbit/pose camera moved (gesture, pinch, 适配, handoff): for dynamic
+    // colour modes the distance from the camera position changed → rebuild the
+    // colour buffer before the painter repaints. Static modes do nothing.
+    if (_usesDynamicColors) _refreshDynamicColors();
+  }
+
+  /// Pose-camera projection matrix (0.25). Vertices arrive pivot-relative
+  /// (pivot == device camera position). Returns null unless device-follow with
+  /// a valid pose; `_buildProjectionMatrix` / the painter then use the original
+  /// orbit/Euler path unchanged.
+  ///
+  /// screen = translation + S(scale,−scale,−scale) · P? · Basis · q
+  /// where Basis rows = right / up / −forward (camera x=right, y=up, z=back);
+  /// orthographic by default; the optional perspective term matches the
+  /// existing pseudo-perspective style. No near-plane clipping: every display
+  /// point keeps participating (0.25 data-completeness requirement).
+  vm.Matrix4? buildPoseCameraMatrix() {
+    if (!poseCameraActive) return null;
+    final pose = _devicePoseCamera!;
+    final scale = _camera.scale;
+    final m = vm.Matrix4.identity();
+    m.translateByDouble(_camera.translation.dx, _camera.translation.dy, 0, 1);
+    m.multiply(vm.Matrix4.diagonal3Values(scale, -scale, -scale));
+    if (_perspective) {
+      final p = vm.Matrix4.identity()..setEntry(3, 2, -0.001);
+      m.multiply(p);
+    }
+    final basis = vm.Matrix4.identity();
+    basis.setRow(0, vm.Vector4(pose.right.x, pose.right.y, pose.right.z, 0));
+    basis.setRow(1, vm.Vector4(pose.up.x, pose.up.y, pose.up.z, 0));
+    basis.setRow(
+      2,
+      vm.Vector4(-pose.forward.x, -pose.forward.y, -pose.forward.z, 0),
+    );
+    m.multiply(basis);
+    return m;
+  }
+
+  /// Seamless handoff when the user drags the camera in device-follow mode:
+  /// switch to the existing orbit camera with the same orientation/pivot/local
+  /// scale so the view does not jump; subsequent drags rotate around the pose.
+  void _handoffPoseToOrbit(ViewerCameraPose pose) {
+    final euler = orbitEulerFromCameraPose(pose);
+    _camera.update(
+      rotationX: euler.rotationX,
+      rotationY: euler.rotationY,
+      rotationZ: euler.rotationZ,
+      translation: Offset.zero,
+    );
+    _pivotCenter = pose.position;
+    _followSource = viewerToSource(pose.position);
+    // Keep _sceneBounds as-is (the local follow scale) so zoom stays stable.
+    _refreshActive();
+    _refreshDynamicColors();
+  }
+
+  void _exitPoseFollowForGesture() {
+    if (!poseCameraActive) return;
+    final pose = _devicePoseCamera!;
+    _followEnabled = false;
+    _handoffPoseToOrbit(pose);
+    onFollowEnabledChanged?.call(false);
+    _safeNotify(scene: true);
   }
 
   void _applyDefaultCamera() {
@@ -1187,97 +1766,63 @@ class PointCloudViewerController extends ChangeNotifier {
 
   /// Builds the ditredi figures: the active points first, then (when
   /// `showAxes`) Capture's RGB axes + amber pivot marker on top, all translated
-  /// by `-pivot`.
-  /// Active points to actually paint. While following, only points inside the
-  /// local sphere around the current pose are rendered — radius
-  /// `max(followRangeMeters, kViewerFollowMinRenderRadiusMeters)` — so far /
-  /// overlapping surfaces no longer show through the near ones (clearer
-  /// boundaries) and close-up rendering stays light. Standard 5 m / outdoor
-  /// 10 m use their range as the sphere; indoor 1 m keeps a 3.5 m context
-  /// sphere because the 1 m window shows ~2 m half-height (culling at exactly
-  /// 1 m left the view almost empty). The full display/source sets are
-  /// untouched; follow OFF (全局) renders every active point. Cached until the
-  /// active list, pivot or selected range changes.
-  List<Point3D> _renderPointsForPaint() {
-    if (!_followActive || _activePoints.isEmpty) return _activePoints;
-    final range = followRangeMeters;
-    final pivot = _pivotCenter;
-    if (!identical(_followPaintSource, _activePoints) ||
-        _followPaintPivotX != pivot.x ||
-        _followPaintPivotY != pivot.y ||
-        _followPaintPivotZ != pivot.z ||
-        _followPaintRange != range) {
-      final cullRadius = math.max(range, kViewerFollowMinRenderRadiusMeters);
-      final r2 = cullRadius * cullRadius * 1.0001;
-      final culled = <Point3D>[];
-      for (final point in _activePoints) {
-        final pos = point.position;
-        final dx = pos.x - pivot.x;
-        final dy = pos.y - pivot.y;
-        final dz = pos.z - pivot.z;
-        if (dx * dx + dy * dy + dz * dz <= r2) culled.add(point);
-      }
-      _followPaintSource = _activePoints;
-      _followPaintPoints = culled;
-      _followPaintPivotX = pivot.x;
-      _followPaintPivotY = pivot.y;
-      _followPaintPivotZ = pivot.z;
-      _followPaintRange = range;
-    }
-    return _followPaintPoints!;
-  }
-
+  /// by `-pivot`. All active points are always included (0.25: no local cull;
+  /// only the existing voxel display density and the temporary gesture LOD
+  /// shape `_activePoints`).
   List<Model3D> buildFigures() {
     if (_displayPoints.isEmpty) return <Model3D>[];
 
-    final renderPoints = _renderPointsForPaint();
     final center = _pivotCenter;
-    final figures = <Model3D>[Group3D(renderPoints)];
+    final Model3D cloud = _usesDynamicColors
+        ? (DynamicPointCloud3D(
+                points: _activePoints,
+                colorProvider: () => _dynamicColorBuffer,
+              )
+              as Model3D)
+        : (Group3D(_activePoints) as Model3D);
+    final figures = <Model3D>[cloud];
     if (_followActive && _settings.showAxes) {
-      // Reference ring around the current pose (viewer horizontal plane: x / z;
-      // y = pose height). Its radius is the current follow range (室内 1 m /
-      // 标准 5 m / 室外 10 m) — the boundary of the local rendered sphere.
-      // Drawn under the trajectory/axes and tied to the 坐标轴 switch.
+      // Reference ring around the current pose; its radius is the current
+      // follow range (室内 1 m / 标准 5 m / 室外 10 m). It is only a scale
+      // reference — points outside it are still drawn in 0.25. With a device
+      // pose camera the ring lies in the **gravity-horizontal plane** (using
+      // pose right/forward); the legacy position-follow uses viewer XZ.
       const ringColor = Color(0x6600E5FF);
       final radius = followRangeMeters;
       const segments = kViewerFollowRingSegments;
+      final pose = poseCameraActive ? _devicePoseCamera : null;
+      vm.Vector3 ringPoint(double a) {
+        if (pose != null) {
+          final ca = math.cos(a) * radius;
+          final sa = math.sin(a) * radius;
+          return vm.Vector3(
+            center.x + pose.right.x * ca + pose.forward.x * sa,
+            center.y + pose.right.y * ca + pose.forward.y * sa,
+            center.z + pose.right.z * ca + pose.forward.z * sa,
+          );
+        }
+        return vm.Vector3(
+          center.x + math.cos(a) * radius,
+          center.y,
+          center.z + math.sin(a) * radius,
+        );
+      }
+
       for (var i = 0; i < segments; i++) {
         final a0 = i * 2 * math.pi / segments;
         final a1 = (i + 1) * 2 * math.pi / segments;
         figures.add(
-          Line3D(
-            vm.Vector3(
-              center.x + math.cos(a0) * radius,
-              center.y,
-              center.z + math.sin(a0) * radius,
-            ),
-            vm.Vector3(
-              center.x + math.cos(a1) * radius,
-              center.y,
-              center.z + math.sin(a1) * radius,
-            ),
-            color: ringColor,
-            width: 1.4,
-          ),
+          Line3D(ringPoint(a0), ringPoint(a1), color: ringColor, width: 1.4),
         );
       }
     }
     if (_settings.showTrajectory && _trajectory.length >= 2) {
       // Trajectory overlay (the original PointTrail algorithm showed a path).
       // Warm gold polyline + a brighter marker at the newest pose; drawn under
-      // the axes/pivot so it does not hide orientation cues.
-      // While following, only local path segments (within ~1.15 × range of the
-      // current pose) are drawn: the far history would otherwise cross the
-      // tight indoor window as long distracting lines. Global shows the full
-      // trajectory; the newest-pose marker is always drawn.
+      // the axes/pivot so it does not hide orientation cues. 0.25: the full
+      // trajectory is always drawn — the 0.24 local truncation was removed.
       const pathColor = Color(0xFFFFB300);
-      final localPathCutoff = _followActive ? followRangeMeters * 1.15 : null;
       for (var i = 1; i < _trajectory.length; i++) {
-        if (localPathCutoff != null) {
-          final da = (_trajectory[i - 1] - center).length;
-          final db = (_trajectory[i] - center).length;
-          if (da > localPathCutoff && db > localPathCutoff) continue;
-        }
         figures.add(
           Line3D(
             vm.Vector3.copy(_trajectory[i - 1]),
@@ -1480,6 +2025,8 @@ class PointCloudViewerController extends ChangeNotifier {
 
   vm.Matrix4? _buildProjectionMatrix() {
     if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
+    final poseMatrix = buildPoseCameraMatrix();
+    if (poseMatrix != null) return poseMatrix;
 
     final matrix = vm.Matrix4.identity();
     if (_perspective) {
@@ -1594,6 +2141,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _disposed = true;
     _loadSeq++;
     _interactionRestoreTimer?.cancel();
+    _camera.removeListener(_onCameraChanged);
     _camera.dispose();
     _messages.close();
     _sceneNotifier.dispose();
@@ -1638,6 +2186,7 @@ class PointCloudViewer extends StatefulWidget {
 
 class _PointCloudViewerState extends State<PointCloudViewer> {
   late final PointCloudScenePainter _scenePainter;
+  late final ViewerCoverageOverlayPainter _coveragePainter;
   PointCloudViewerController get _c => widget.controller;
 
   @override
@@ -1656,7 +2205,18 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
       figuresBuilder: controller.buildFigures,
       boundsBuilder: () => controller.sceneBounds,
       perspectiveBuilder: () => controller.perspective,
+      matrixOverrideBuilder: () => controller.buildPoseCameraMatrix(),
       repaint: Listenable.merge(<Listenable>[
+        controller.sceneRepaint,
+        controller.camera,
+      ]),
+    );
+    // Independent coverage overlay layer: repaint on controller/coverage
+    // changes and camera/scene changes. Draws only while coverageEnabled.
+    _coveragePainter = ViewerCoverageOverlayPainter(
+      controller: controller,
+      repaint: Listenable.merge(<Listenable>[
+        controller,
         controller.sceneRepaint,
         controller.camera,
       ]),
@@ -1699,19 +2259,33 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                 container: true,
                 label:
                     '点云视图：单指拖动旋转，双指平移缩放，双击设置旋转中心'
-                    '${c.selectionModeEnabled ? '，当前处于自由选区模式' : ''}',
+                    '${c.selectionModeEnabled ? '，当前处于自由选区模式' : ''}'
+                    '${c.focusModeEnabled ? '，当前处于聚焦模式：轻点选择关注区域' : ''}',
                 child: GestureDetector(
                   key: const ValueKey<String>('capture-viewer-canvas'),
                   behavior: HitTestBehavior.opaque,
-                  onTap: widget.onTap,
+                  // 0.25 Focus Mode: while enabled a single tap picks the focus
+                  // neighbourhood at the tapped position (double-tap pivot is
+                  // disabled then, so the tap resolves immediately). Otherwise
+                  // keep the original host onTap behaviour.
+                  onTapUp: (details) {
+                    if (c.focusModeEnabled) {
+                      c.focusAt(details.localPosition);
+                    } else {
+                      widget.onTap?.call();
+                    }
+                  },
                   onDoubleTapDown:
-                      // Disabled while selection drawing is active, or while the
-                      // host wants taps to dismiss an overlay (onTap != null).
-                      // Without a double-tap recogniser host taps resolve
-                      // immediately instead of waiting for Flutter's timeout.
+                      // Disabled while selection drawing is active, while the
+                      // host wants taps to dismiss an overlay (onTap != null),
+                      // during Focus Mode, or while the device-pose camera owns
+                      // the view. Without a double-tap recogniser single taps
+                      // resolve immediately instead of waiting for the timeout.
                       (widget.onTap != null ||
                           c.selectionModeEnabled ||
-                          c.isSelectingRegion)
+                          c.isSelectingRegion ||
+                          c.focusModeEnabled ||
+                          c.poseCameraActive)
                       ? null
                       : (details) => c.pickPivotAt(details.localPosition),
                   onScaleStart: c.onScaleStart,
@@ -1730,6 +2304,19 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                           child: const SizedBox.expand(),
                         ),
                       ),
+                      // 0.25 independent heatmap overlay layer (draws nothing
+                      // unless coverageEnabled; points stay fully visible
+                      // underneath through the low-alpha cells).
+                      if (c.coverageEnabled)
+                        IgnorePointer(
+                          child: CustomPaint(
+                            key: const ValueKey<String>(
+                              'capture-coverage-overlay',
+                            ),
+                            painter: _coveragePainter,
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
                       if (selecting)
                         IgnorePointer(
                           child: CustomPaint(

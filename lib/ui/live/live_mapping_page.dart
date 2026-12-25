@@ -9,6 +9,7 @@ import '../../task/mapping_task_controller.dart';
 import '../../task/task_phase.dart';
 import '../../theme.dart';
 import '../../viewer/point_cloud_viewer.dart';
+import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
 import 'live_control_panel.dart';
@@ -338,9 +339,17 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       final railW = _infoWidthFor(w);
       return EdgeInsets.fromLTRB(10 + panelW + 12, 0, 10 + railW + 12, 12);
     }
+    if (_overlay == null && _fullscreenActive) {
+      // v0.25: the shared analysis toolbar lives bottom-left over the canvas
+      // (聚焦 / 热力 / 回到设备视角 + status/legend cards). Float fullscreen
+      // toasts near the top centre instead — below the 控制 / 退出全屏 row and
+      // left of the right info corner — so they never cover the toolbar.
+      final bottom = math.max(60.0, h - 84.0);
+      return EdgeInsets.fromLTRB(206, 0, 220, bottom);
+    }
     if (_overlay != null || _fullscreenActive) {
-      // Right-docked overlays / fullscreen corner chrome: float transient toasts
-      // over the bottom-left canvas only, never over a panel's actions.
+      // Right-docked / fullscreen overlays (analysis toolbar hidden): float
+      // transient toasts over the bottom-left canvas, never over a panel's actions.
       final right = math.min(438.0, math.max(180.0, w - 240.0));
       return EdgeInsets.fromLTRB(14, 0, right, 12);
     }
@@ -543,6 +552,26 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                   right: 10,
                   child: _buildRightInfoCorner(size.width),
                 ),
+                // Shared analysis toolbar — bottom-left over the canvas for
+                // live-mapping tasks only. Hidden while any fullscreen overlay
+                // (控制 / 状态 / 显示 / result) is open (this branch only runs
+                // when no overlay is open); shown again after closing.
+                if (_task.mode == CaptureOutputMode.liveMapping)
+                  Positioned(
+                    left: 10,
+                    right: 10,
+                    bottom: 8,
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 430),
+                        child: ViewerAnalysisBar(
+                          controller: _task.viewer,
+                          onReturnToDeviceView: () => _task.setFollowPose(true),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -593,6 +622,11 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     // result) or while a task is running (settings/adapt remain reachable).
     // Hidden for archive results / failures without any cloud.
     final showRail = viewer.hasData || task.isActive;
+    // Shared analysis bar (聚焦 / 热力 / 回到设备视角): live-mapping tasks only
+    // (real capture + replay); hidden for 保存录包 archive and idle.
+    final showAnalysis =
+        task.mode == CaptureOutputMode.liveMapping &&
+        task.phase != TaskPhase.idle;
     return Container(
       key: const ValueKey<String>('live-viewer-card'),
       decoration: BoxDecoration(
@@ -621,6 +655,25 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
               child: _ViewerRail(
                 onFit: viewer.resetView,
                 onDisplay: _openDisplay,
+              ),
+            ),
+          // Analysis toolbar — bottom-left inside the viewer card. Reserve the
+          // bottom-right strip for the 适配 / 显示 rail (172 logical px incl.
+          // 1.3× text) so the two never collide; the bar wraps internally.
+          if (showAnalysis)
+            Positioned(
+              left: 8,
+              right: 172,
+              bottom: 8,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: ViewerAnalysisBar(
+                    controller: viewer,
+                    onReturnToDeviceView: () => _task.setFollowPose(true),
+                  ),
+                ),
               ),
             ),
         ],

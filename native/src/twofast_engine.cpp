@@ -17,6 +17,7 @@ constexpr size_t maxRegistrationPoints = 1000;
 constexpr size_t maxMapCells = 120000;
 constexpr double maxImuExtrapolation = 0.010;
 constexpr double timeTolerance = 1e-9;
+constexpr double gravity = 9.81; // m/s^2; the map world is leveled to +UnitZ (see registerScan)
 
 int64_t nanos(double seconds) {
     return std::llround(seconds * 1e9);
@@ -48,7 +49,7 @@ LidarOdometryParams odometryOptions() {
     options.feature_voxel_size = mapVoxel;
     options.max_associations_per_type = 600;
     options.num_threads = 1;
-    options.g = 9.81;
+    options.g = gravity;
     options.calib_px = mid360.translation.x();
     options.calib_py = mid360.translation.y();
     options.calib_pz = mid360.translation.z();
@@ -89,6 +90,9 @@ struct TwoFastEngine::Impl final : LidarOdometryPublisher {
     double previousScanEnd = -1;
     std::vector<Pointd> features, dense;
     bool newOdomFrame = true;
+    // True once the first map pose was leveled to +UnitZ: the map world then has +Z up,
+    // so world gravity is (0,0,-9.81). Never reset; the world frame stays leveled.
+    bool worldLeveled = false;
 
     void publishTransform(int64_t time, const ::Vec3& position, const ::Vec3& rotation) override {
         poseTime = time;
@@ -185,6 +189,7 @@ struct TwoFastEngine::Impl final : LidarOdometryPublisher {
             if (initialAcceleration.norm() > 1e-6) {
                 const auto level = Eigen::Quaterniond::FromTwoVectors(initialAcceleration, ::Vec3::UnitZ());
                 pose.block<3,4>(0,0) = (level.toRotationMatrix()*pose.block<3,4>(0,0)).eval();
+                worldLeveled = true;
             }
             result.status = "2Fast-2Lamaa · GP 地图初始化";
         } else {
@@ -238,6 +243,13 @@ SlamResult TwoFastEngine::process(const Scan& scan, const ImuBatch& imu) {
     result.mapPoints = impl_->map.cellCount();
     result.position = impl_->outputPose.block<3,1>(0,3);
     result.orientation = Eigen::Quaterniond(impl_->outputPose.block<3,3>(0,0)).normalized();
+    // registerScan levels the map world so that the initial acceleration maps to +UnitZ;
+    // gravity is therefore straight down (-Z) in that world. Before the first leveled map
+    // pose exists there is no valid world, so gravity stays invalid.
+    if (impl_->worldLeveled) {
+        result.gravityWorld = Eigen::Vector3d(0.0, 0.0, -gravity);
+        result.gravityValid = true;
+    }
     result.milliseconds = (monotonicSeconds()-start)*1000.0;
     return result;
 }

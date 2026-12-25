@@ -8,6 +8,11 @@ and caches were left out. `CMakeLists.txt` and `cmake/PointTrailCeres.cmake` are
 byte-identical as well, so `native/...`, `third_party/...` and `cmake/...` resolve
 relative to the source dir exactly as before.
 
+Since the copy, only `native/src` (and `native/include/slam_engine.h`) has been edited
+for the Flutter app: `runtime.cpp`/`jni.cpp` gained the ingest path in 0.24, and the
+gravity/orientation output described below was added in 0.25. `CMakeLists.txt`,
+`cmake/`, `native/vendor/` and `third_party/` are still untouched originals.
+
 Contents:
 
 | CMake target | Sources |
@@ -33,8 +38,8 @@ The original project pinned NDK **28.2.13676358**; this machine only has NDK
 **No C/C++ source changes were required to compile with NDK 27.** The C++ tree was
 built from source for `arm64-v8a` and `x86_64` with `-DANDROID_STL=c++_shared`,
 `-DPOINTTRAIL_BUILD_TESTS=OFF`, `-std=c++17`; it produced `libpointtrail_jni.so` and
-`libc++_shared.so` for both ABIs with all 15 `Java_com_pointtrail_android_NativeBridge_*`
-entry points exported. Only warnings came from vendored code (Livox SDK / rapidjson /
+`libc++_shared.so` for both ABIs with all 17 `Java_com_pointtrail_android_NativeBridge_*`
+entry points exported (15 original + `ingest` / `startIngest` added in 0.24). Only warnings came from vendored code (Livox SDK / rapidjson /
 spdlog diagnostic pragmas, `-Wnon-c-typedef-for-linkage`; a few `std::move` /
 extraneous-parentheses warnings); there were no errors and no undefined symbols
 (`-Wl,--no-undefined` is in effect). The original `-Wl,-z,max-page-size=16384` link
@@ -46,6 +51,32 @@ Remaining difference vs. the original build: only the NDK/toolchain version (r27
 r28) and the Flutter Gradle wrapper around CMake; the native sources and CMake
 scripts are the original ones. NDK 28 was not available, so a build with it was not
 compared.
+
+## Gravity & orientation output (v0.25)
+
+`SlamResult` (`native/include/slam_engine.h`) carries two extra fields, filled by every engine:
+
+- `Eigen::Vector3d gravityWorld` — gravity **acceleration** in the same world frame as
+  `position` / `orientation` / preview points, in m/s², pointing **down** (for a level
+  z-up world ≈ `(0, 0, -9.81)`; not transformed into viewer axes).
+- `bool gravityValid` — false until the engine has a real gravity/world state.
+
+| Engine | Source | Notes |
+| --- | --- | --- |
+| `fastlio2` (`engine.cpp`) | `state_ikfom::grav` (S2 manifold, world frame; `get_f` adds it to `rot*(acc-ba)`) | set after `filter.get_x()` on every result that has filter state; invalid on early returns before the filter state exists |
+| `fasterlio` | delegates to `fastlio::Engine::process` | inherited unchanged |
+| `smallpointlio` (`smallpoint_engine.cpp`) | `estimator.kf.x.gravity` (world-frame ESKF state; `velocity += rotation*acceleration + gravity`) | invalid until initialized (first 200 IMU samples); then `allFinite()` |
+| `twofast2lamaa` (`twofast_engine.cpp`) | constant `(0,0,-9.81)` once `worldLeveled` | `registerScan` levels the map with `Quaterniond::FromTwoVectors(initialAcceleration, UnitZ())`, so the world is +Z-up; invalid before that |
+
+Telemetry JSON (`Runtime::telemetryJson`) adds three keys next to `position`; all existing
+keys are unchanged: `"orientation":[qx,qy,qz,qw]` (identity `[0,0,0,1]` before the first
+result), `"gravityWorld":[gx,gy,gz]` (zeros when invalid), `"gravityValid":true|false`.
+
+Trajectory CSV (`slam_pipeline.cpp`) appends `gx_mps2,gy_mps2,gz_mps2` after the original
+12 columns: `scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms,gx_mps2,gy_mps2,gz_mps2`.
+Rows write `0,0,0` when gravity is invalid. Old 12-column CSVs remain valid input for Dart.
+The pipeline's non-finite guard rejects a result only when `gravityValid` is true and
+`gravityWorld` is non-finite; invalid gravity does not reject a result.
 
 ## Build
 

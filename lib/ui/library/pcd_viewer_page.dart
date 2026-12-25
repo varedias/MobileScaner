@@ -3,14 +3,18 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
+import '../../viewer/coverage_analyzer.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
 import '../../viewer/trajectory.dart';
+import '../../viewer/viewer_pose.dart';
 import '../files/capture_style.dart';
 import '../map_tools_panel.dart';
+import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
 
@@ -51,11 +55,25 @@ enum _ViewerPanel { display, mapTools }
 ///    新轨迹到达后概览与统计自动刷新；
 ///  * **轨迹叠加（v0.20）**：PCD 解析完成后读取同目录侧车
 ///    `<base>_trajectory.csv`（[trajectorySidecarPathForPcd] +
-///    [TrajectoryCsv.readFile]）；有效点 ≥ 2 时 `setTrajectory`，由共享
+///    [TrajectoryCsv.readPosesFile]）；有效点 ≥ 2 时 `setTrajectory`，由共享
 ///    [PointCloudViewer] 自动绘制暖金色轨迹折线 + 最新位姿标记（本页不画
 ///    图例 / 不做距离标签）；无侧车或点不足则无轨迹（旧 PCD 不受影响）。
 ///    轨迹不阻塞首帧，随全屏切换 / 适配 / 设置 / 选区保留，重试 / 重新加载
 ///    时按侧车重新读取；
+///  * **设备位姿视角（v0.25）**：新 15 列侧车（姿态 q + 重力 g）里有完整
+///    设备位姿（[TrajectoryCsv.lastDevicePose]）时，加载后
+///    `activatePostDevicePose` 把相机定格在末位姿（朝向由姿态 / 重力决定，
+///    默认视角 + 标准 5m 跟随范围，局部场景边界 ±15）；之后单指拖动会交还
+///    轨道相机（不跳变），左下分析条出现 `回到设备视角`；旧 12 列侧车 /
+///    无侧车 / 无效位姿 → 不激活，保持原来 3.0× 全局自由视角（不伪造
+///    位姿 / 重力）。重新加载时按新侧车重新判定，旧位姿不会泄漏到无位姿
+///    地图（`resetDevicePose`）；详见 [_loadTrajectory]；
+///  * **分析工具条（v0.25）**：[ViewerAnalysisBar] 常驻左下角（右下四工具
+///    上方）：`聚焦`（点亮关注区域高亮，不筛选点云）/ `热力`（覆盖热力图 +
+///    `证据充分 / 覆盖不足 / 无有效点 / 无法判断` 计数，旧数据灰色
+///    `无法判断：…`，无百分比）/ `回到设备视角`；轨迹位姿 → `CoveragePose`
+///    （viewer 坐标 / 秒）+ 最新重力 → `updateCoverageInputs` 在
+///    [_loadTrajectory] 中喂给控制器；无轨迹 → 空输入 + null 重力；
 ///  * 加载 / 失败 / 空点云状态用浅色占位（无长说明），失败可重试；
 ///  * 页面自建控制器（测试可注入 [controller]），不触碰实时任务的查看器。
 class PcdViewerPage extends StatefulWidget {
@@ -123,13 +141,13 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   // 加载 / 提示
   // ---------------------------------------------------------------------------
 
-  /// 加载（或重新加载）[PcdViewerPage.filePath]，随后读取轨迹侧车。
+  /// 加载（或重新加载）[PcdViewerPage.filePath]，随后读取轨迹侧车 +
+  /// 设备位姿 + 覆盖分析输入（v0.25）。
   ///
   /// 顺序：先 `loadSnapshot`（PCD 解析完成即通知首帧，画布 / 概览不必等
-  /// CSV）→ 再读同目录的 `<base>_trajectory.csv`（小文件快读）→ 有效点
-  /// ≥ 2 时 `setTrajectory`，否则 `clearTrajectory`（无侧车 / 旧 PCD 不受
-  /// 影响；重试 / 重新加载时按当前侧车更新）。过期请求（seq 变化 / 已销毁）
-  /// 直接丢弃。失败信息由控制器 `lastError` 暴露。
+  /// CSV）→ 再读同目录的 `<base>_trajectory.csv`（小文件快读，见
+  /// [_loadTrajectory]）。过期请求（seq 变化 / 已销毁）直接丢弃。失败信息
+  /// 由控制器 `lastError` 暴露。
   Future<void> _load() async {
     final seq = ++_loadSeq;
     if (_loadCompleted && mounted) {
@@ -137,19 +155,84 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
     await _viewer.loadSnapshot(widget.filePath);
     if (!mounted || seq != _loadSeq) return;
-    // PCD 已可显示；轨迹侧车 best-effort（readFile 缺失 / 读取失败返回空）。
-    final trajectory = await TrajectoryCsv.readFile(
+    await _loadTrajectory(seq);
+    if (!mounted || seq != _loadSeq) return;
+    setState(() => _loadCompleted = true);
+  }
+
+  /// 轨迹侧车 → 轨迹折线 / 设备位姿相机 / 覆盖分析输入（v0.25）。
+  ///
+  /// * `readPosesFile` 读完整位姿（位置 + 可选姿态 + 可选重力）；tracked
+  ///   位置 ≥ 2 → `setTrajectory`（≥2 才画暖金线；无侧车 / 点不足 / 加载失败
+  ///   → `clearTrajectory`，旧行为不变）；
+  /// * 覆盖分析输入（独立于折线 / 位姿相机）：全部 tracked 位姿 →
+  ///   `CoveragePose(position: sourceToViewer(p.position), time: p.time)`；
+  ///   最新非空 `gravityWorld` → `gravityViewer = sourceToViewer(g)`，旧 12 列
+  ///   侧车 / 无重力 → `null`（热力图显示「无法判断」）。即使没有完整设备
+  ///   位姿也会喂入（旧地图可给出「无法判断」原因）；
+  /// * 设备位姿相机：仅当点云已显示且存在完整设备位姿（最新一个姿态 + 重力
+  ///   都有效的 tracked 行，`TrajectoryCsv.lastDevicePose`）→
+  ///   `activatePostDevicePose`（末位姿 + 姿态 / 重力朝向 + 默认视角与标准
+  ///   5m 跟随范围）。旧 12 列侧车 / 无侧车 / 无效位姿 → 不激活，保持全局
+  ///   自由视角（不伪造重力 / 位姿）；
+  /// * **重新加载**：从带位姿的新侧车地图重载到旧侧车 / 无侧车 / 无有效位姿
+  ///   的地图时，控制器仍保留上一张地图的位姿相机 → `resetDevicePose()`
+  ///   回到全局自由视角，旧位姿 / 旧「回到设备视角」不泄漏；首次加载旧地图
+  ///   时控制器本来就没有位姿，无需重置。
+  /// * 重新加载时 `loadSnapshot` 先按旧输入强制算过一次覆盖；输入更新后若
+  ///   热力图开启，立即 `refreshCoverageNow()` 按新点云 + 新位姿重算
+  ///   （`updateCoverageInputs` 有 0.7s 节流，不能只等它）。
+  Future<void> _loadTrajectory(int seq) async {
+    final poses = await TrajectoryCsv.readPosesFile(
       trajectorySidecarPathForPcd(widget.filePath),
     );
     if (!mounted || seq != _loadSeq) return;
-    // 仅当点云已成功显示且轨迹有效点 ≥ 2 时才叠加轨迹；无侧车 / 点不足 /
-    // 加载失败 → 清除（旧 PCD 与失败重试不受影响，空点云也不挂孤立轨迹）。
-    if (_viewer.hasData && trajectory.length >= 2) {
-      _viewer.setTrajectory(trajectory);
+    final positions = <vm.Vector3>[for (final p in poses) p.position];
+    final loaded = _viewer.hasData && positions.length >= 2;
+    if (loaded) {
+      _viewer.setTrajectory(positions);
     } else {
       _viewer.clearTrajectory();
     }
-    setState(() => _loadCompleted = true);
+    // 覆盖分析输入：全部 tracked 位姿（viewer 坐标 / 秒）+ 最新有效重力。
+    vm.Vector3? gravityViewer;
+    for (var i = poses.length - 1; i >= 0; i--) {
+      final g = poses[i].gravityWorld;
+      if (g != null) {
+        gravityViewer = sourceToViewer(g);
+        break;
+      }
+    }
+    _viewer.updateCoverageInputs(
+      poses: <CoveragePose>[
+        for (final p in poses)
+          CoveragePose(position: sourceToViewer(p.position), time: p.time),
+      ],
+      gravityViewer: loaded ? gravityViewer : null,
+    );
+    // 设备位姿相机：最新完整位姿（姿态 + 重力）有效才激活；否则保持全局视角。
+    final last = loaded ? TrajectoryCsv.lastDevicePose(poses) : null;
+    var activated = false;
+    if (last != null && last.orientation != null && last.gravityWorld != null) {
+      activated = _viewer.activatePostDevicePose(
+        ViewerDevicePose(
+          position: last.position,
+          orientation: last.orientation,
+          gravityWorld: last.gravityWorld,
+          timestamp: last.time,
+        ),
+      );
+    }
+    // 重载到无位姿的旧地图：清掉上一张地图的设备位姿 / 跟随 / 位姿相机，
+    // 回到全局自由视角（旧位姿相机与旧「回到设备视角」不泄漏）。
+    if (!activated &&
+        (_viewer.hasDevicePose ||
+            _viewer.poseCameraActive ||
+            _viewer.followEnabled)) {
+      _viewer.resetDevicePose();
+    }
+    // 重新加载：输入刚更新，热力图若开启则立即按新数据重算（绕过 0.7s 节流）。
+    if (_viewer.coverageEnabled) _viewer.refreshCoverageNow();
   }
 
   Future<void> _readFileSize() async {
@@ -317,9 +400,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               final loading = !hasData && (c.isLoading || !_loadCompleted);
               final failed = !hasData && !loading && c.lastError != null;
               final empty = !hasData && !loading && !failed;
-              // 画布上不渲染 LegendCard；右下工具簇在数据就绪且任一浮窗关闭时
-              // 显示（窗口 / 全屏同一位置，不因全屏而隐藏）。
+              // 画布上不渲染 LegendCard；右下工具簇与左下分析条在数据就绪且
+              // 任一浮窗关闭时显示（窗口 / 全屏同一位置，不因全屏而隐藏）；
+              // 浮窗打开时一起让位，避免与右侧面板重叠。
               final showTools = hasData && _panel == null;
+              final showAnalysis = hasData && _panel == null;
 
               return Stack(
                 children: <Widget>[
@@ -395,6 +480,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                         ),
                                       ),
                               ),
+                            if (showAnalysis) _buildAnalysisBar(c, insets),
                             if (showTools) _buildTools(c, insets),
                           ],
                         ),
@@ -411,6 +497,34 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               );
             },
           ),
+        ),
+      ),
+    );
+  }
+
+  /// 左下角共享分析工具条（v0.25，[ViewerAnalysisBar]）：`聚焦` /（聚焦时
+  /// `清除` + `退出` + 状态说明）/ `热力`（覆盖热力图 + 图例：4 类计数或旧数据
+  /// `无法判断：…`）/ `回到设备视角`（仅当有完整设备位姿且已因手动拖动离开
+  /// 位姿跟随）。放在右下四工具行的**上方**（bottom = 60），与工具不重叠；
+  /// 宽限制 430，窄屏 / 1.3× 由组件内部 [Wrap] 自行换行；浮窗打开时与工具
+  /// 一起让位。不传 `onReturnToDeviceView` → 组件内部调用
+  /// `controller.setFollowEnabled(true)` 回到设备位姿视角。
+  /// 聚焦 / 热力只影响高亮 / 叠加层，从不修改点云 / 不重载 / 不重新解析；
+  /// 聚焦模式下轻点画布由 [PointCloudViewer] 转发 `controller.focusAt`。
+  Widget _buildAnalysisBar(PointCloudViewerController c, EdgeInsets insets) {
+    return Positioned(
+      left: 12 + insets.left,
+      right: 12 + insets.right,
+      bottom: 60 + insets.bottom,
+      child: Align(
+        alignment: Alignment.bottomLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 430),
+          // 窗口模式画布较矮（800×360 + 1.3× 时仅 ~237 高），用紧凑分析条
+          // （更小内边距 / 字号，省略 R 说明但保留全部按钮、状态与图例行），
+          // 保证「热力图例 + 聚焦状态」同时展开时仍完全落在画布内、不压工具；
+          // 全屏空间充足，用完整版（含 `R≈… · …m 网格` 说明）。
+          child: ViewerAnalysisBar(controller: c, compact: !_isFullscreen),
         ),
       ),
     );

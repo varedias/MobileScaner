@@ -41,9 +41,11 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     required vm.Aabb3 Function() boundsBuilder,
     required Listenable repaint,
     bool Function()? perspectiveBuilder,
+    vm.Matrix4? Function()? matrixOverrideBuilder,
   }) : _figuresBuilder = figuresBuilder,
        _boundsBuilder = boundsBuilder,
        _usePerspective = perspectiveBuilder ?? (() => config.perspective),
+       _matrixOverrideBuilder = matrixOverrideBuilder,
        super(repaint: repaint) {
     scenePainterCreations++;
   }
@@ -59,6 +61,11 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
   /// Live projection getter: true = perspective, false = orthographic (0.24
   /// default). Read on every paint so toggling 透视投影 only needs a repaint.
   final bool Function() _usePerspective;
+
+  /// 0.25: optional full-matrix override for the device-pose camera. Returns
+  /// null when no device pose camera is active → the original orbit/Euler
+  /// matrix path below is used unchanged.
+  final vm.Matrix4? Function()? _matrixOverrideBuilder;
 
   final List<Model3D> Function() _figuresBuilder;
   final vm.Aabb3 Function() _boundsBuilder;
@@ -115,16 +122,29 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     final scale = camera.scale;
 
     _matrix.setIdentity();
-    if (_usePerspective()) _matrix.setEntry(3, 2, -0.001);
-    _matrix
-      ..translateByDouble(camera.translation.dx, camera.translation.dy, 0, 1.0)
-      ..translateByDouble(-dx * scale, dy * scale, dz * scale, 1.0)
-      ..scaleByDouble(scale, -scale, -scale, 1.0)
-      ..translateByDouble(dx, dy, dz, 1.0)
-      ..rotateX(rotationX)
-      ..rotateY(rotationY)
-      ..rotateZ(rotationZ)
-      ..translateByDouble(-dx, -dy, -dz, 1.0);
+    final override = _matrixOverrideBuilder?.call();
+    if (override != null) {
+      // 0.25 device-pose camera: camera basis (right/up/−forward) around the
+      // device position; pivot-relative vertices arrive already translated by
+      // -pivot (pivot == device pose position). No orbit Euler involved.
+      _matrix.setFrom(override);
+    } else {
+      if (_usePerspective()) _matrix.setEntry(3, 2, -0.001);
+      _matrix
+        ..translateByDouble(
+          camera.translation.dx,
+          camera.translation.dy,
+          0,
+          1.0,
+        )
+        ..translateByDouble(-dx * scale, dy * scale, dz * scale, 1.0)
+        ..scaleByDouble(scale, -scale, -scale, 1.0)
+        ..translateByDouble(dx, dy, dz, 1.0)
+        ..rotateX(rotationX)
+        ..rotateY(rotationY)
+        ..rotateZ(rotationZ)
+        ..translateByDouble(-dx, -dy, -dz, 1.0);
+    }
 
     var verticesCount = 0;
     for (final figure in figures) {

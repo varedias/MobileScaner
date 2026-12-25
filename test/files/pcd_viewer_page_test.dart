@@ -141,6 +141,60 @@ File _writeTrajectorySidecar(
   return file;
 }
 
+/// 0.25 新 15 列侧车的一行：位置 (x,y,z) + 姿态四元数 q（默认单位）+
+/// 重力 g（默认世界 z 向下 (0, 0, -9.81) → viewer up = (0, 1, 0)）。
+List<double> _poseRow(
+  double x,
+  double y,
+  double z, {
+  List<double>? q,
+  List<double>? gravity,
+}) => <double>[
+  x,
+  y,
+  z,
+  ...(q ?? const <double>[0, 0, 0, 1]),
+  ...(gravity ?? const <double>[0, 0, -9.81]),
+];
+
+/// 写 0.25 的 15 列轨迹侧车（`...processing_ms,gx_mps2,gy_mps2,gz_mps2`）：
+/// tracked=1 行带完整姿态 + 重力，[untrackedRows] 行 tracked=0（带 9,9,9 位置，
+/// 应被解析器忽略）。旧的 12 列侧车由 [_writeTrajectorySidecar] 生成。
+File _writePoseSidecar(
+  Directory dir,
+  String pcdName, {
+  required List<List<double>> poses,
+  int untrackedRows = 1,
+}) {
+  final base = pcdName.toLowerCase().endsWith('.pcd')
+      ? pcdName.substring(0, pcdName.length - 4)
+      : pcdName;
+  final file = File(
+    '${dir.path}${Platform.pathSeparator}${base}_trajectory.csv',
+  );
+  final buffer = StringBuffer(
+    'scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms,'
+    'gx_mps2,gy_mps2,gz_mps2\n',
+  );
+  var t = 0.0;
+  String row(int tracked, List<double> p) {
+    final line =
+        '${t.toStringAsFixed(1)},$tracked,${p[0]},${p[1]},${p[2]},'
+        '${p[3]},${p[4]},${p[5]},${p[6]},0,10,2.5,${p[7]},${p[8]},${p[9]}\n';
+    t += 1.0;
+    return line;
+  }
+
+  for (var i = 0; i < untrackedRows; i++) {
+    buffer.write(row(0, const <double>[9, 9, 9, 0, 0, 0, 1, 0, 0, -9.81]));
+  }
+  for (final p in poses) {
+    buffer.write(row(1, p));
+  }
+  file.writeAsStringSync(buffer.toString());
+  return file;
+}
+
 /// 轮询真实 IO + 重建，直到 [condition] 成立（最多约 3 秒）。
 Future<bool> _waitFor(WidgetTester tester, bool Function() condition) async {
   for (var i = 0; i < 200; i++) {
@@ -285,7 +339,7 @@ Offset? _nearestNonOriginScreen(PointCloudViewerController controller) {
 
 /// 在画布上以靠近中心的投影点为目标，单指画一个闭合矩形选区并抬手
 /// （驱动控制器的 `_finishSelection` 自动筛选）。矩形落在左 / 中安全区，
-/// 避开右下工具与底部 SnackBar。
+/// 避开右下工具、左下分析条（bottom 60 起）与底部 SnackBar。
 Future<void> _drawSelectionRect(
   WidgetTester tester,
   PointCloudViewerController controller,
@@ -299,7 +353,7 @@ Future<void> _drawSelectionRect(
       .clamp(canvas.left + half + 12, canvas.right - half - 12)
       .toDouble();
   final cy = target.dy
-      .clamp(canvas.top + half + 12, canvas.bottom - half - 70)
+      .clamp(canvas.top + half + 12, canvas.bottom - half - 110)
       .toDouble();
   final corners = <Offset>[
     Offset(cx - half, cy - half),
@@ -479,6 +533,48 @@ void main() {
           .first,
     );
     expect(fitMaterial.color, const Color(0xFFFFFFFF));
+
+    // v0.25 左下角分析条：聚焦 / 热力；无「回到设备视角」（无侧车 / 无位姿）；
+    // 位于右下四工具行上方，不与工具重叠，不显示百分比。
+    expect(
+      find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-return-device-view')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-focus-status')),
+      findsNothing,
+    );
+    final analysisRect = tester.getRect(
+      find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+    );
+    expect(analysisRect.left, greaterThanOrEqualTo(0));
+    expect(analysisRect.right, lessThanOrEqualTo(800));
+    expect(analysisRect.bottom, lessThanOrEqualTo(360));
+    for (final key in toolKeys) {
+      final toolRect = tester.getRect(find.byKey(ValueKey<String>(key)));
+      expect(
+        analysisRect.bottom,
+        lessThanOrEqualTo(toolRect.top),
+        reason: '分析条不应与 $key 重叠',
+      );
+    }
+    expect(find.textContaining('%'), findsNothing);
 
     // 黑色画布在白色概览卡下方。
     final viewer = tester.widget<PointCloudViewer>(
@@ -766,15 +862,17 @@ void main() {
     expect(controller.rotationY, kViewerInitialRotationY);
     expect(controller.translation, Offset.zero);
 
-    // v0.19：默认恢复为距离着色（彩虹）；可选 距离着色 / 高度着色 / 单色。
+    // v0.19：默认仍为距离着色（彩虹）；v0.25 新增第 4 种「相机距离」
+    // （顺序：distance, height, flat, cameraDistance）。
     expect(controller.settings.colorMode, ViewerColorMode.distance);
     expect(ViewerColorMode.values, <ViewerColorMode>[
       ViewerColorMode.distance,
       ViewerColorMode.height,
       ViewerColorMode.flat,
+      ViewerColorMode.cameraDistance,
     ]);
 
-    // 打开面板：三个着色选项都在，默认选中距离着色。
+    // 打开面板：四个着色选项都在，默认选中距离着色。
     await _openOverlay(tester);
     expect(
       find.byKey(const ValueKey<String>('viewer-color-distance')),
@@ -787,6 +885,20 @@ void main() {
     expect(
       find.byKey(const ValueKey<String>('viewer-color-flat')),
       findsOneWidget,
+    );
+    // v0.25：显示浮窗由枚举自动生成第 4 个芯片「相机距离」；默认选中距离着色。
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
+      findsOneWidget,
+    );
+    expect(find.text('相机距离'), findsOneWidget);
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-color-distance')),
+          )
+          .selected,
+      isTrue,
     );
     expect(find.text('距离着色'), findsOneWidget);
 
@@ -822,6 +934,33 @@ void main() {
           )
           .data,
       '高度着色',
+    );
+    // v0.25「相机距离」：切换立即生效；概览事实 = 相机距离；不出现图例 /
+    // 百分比；显示浮窗仍不含工具按钮（不改变地图工具归属）。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.cameraDistance);
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(find.byKey(_legendKey), findsNothing, reason: '图例仍保持移除');
+    expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
+    expect(find.textContaining('%'), findsNothing, reason: '无百分比');
+    expect(find.byKey(_mapToolsKey), findsNothing);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey<String>('pcd-viewer-fact-color')),
+          )
+          .data,
+      '相机距离',
     );
     await tester.tap(
       find.byKey(const ValueKey<String>('viewer-color-distance')),
@@ -1275,6 +1414,63 @@ void main() {
         expect(rect.left, greaterThan(340), reason: '$key left @1.3x');
         expect(rect.top, greaterThan(230), reason: '$key top @1.3x');
       }
+      // v0.25：1.3× 全屏下左下分析条也在（聚焦 / 热力），位于工具行上方；
+      // 展开「热力（无侧车 → 无法判断）」+ 聚焦状态卡后仍不溢出、不重叠。
+      final analysisFinder = find.byKey(
+        const ValueKey<String>('viewer-analysis-bar'),
+      );
+      expect(analysisFinder, findsOneWidget);
+      final toolTop = tester.getRect(find.byKey(_fitKey)).top;
+      final a0 = tester.getRect(analysisFinder);
+      expect(a0.left, greaterThanOrEqualTo(0));
+      expect(a0.right, lessThanOrEqualTo(800));
+      expect(a0.bottom, lessThanOrEqualTo(toolTop));
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-status')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('%'), findsNothing);
+      final a1 = tester.getRect(analysisFinder);
+      expect(a1.left, greaterThanOrEqualTo(0), reason: '分析条 left @1.3x');
+      expect(a1.right, lessThanOrEqualTo(800), reason: '分析条 right @1.3x');
+      expect(a1.top, greaterThanOrEqualTo(0), reason: '分析条 top @1.3x');
+      expect(
+        a1.bottom,
+        lessThanOrEqualTo(toolTop),
+        reason: '加高后分析条仍不与工具重叠 @1.3x',
+      );
+      expect(tester.takeException(), isNull);
+      // 收起分析叠层（退出聚焦 + 关热力），恢复后续断言。
+      await tester.tap(find.byKey(const ValueKey<String>('viewer-focus-exit')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-status')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsNothing,
+      );
       expect(find.byKey(_legendKey), findsNothing);
       expect(tester.takeException(), isNull);
 
@@ -1512,7 +1708,8 @@ void main() {
     expect(find.byKey(_overviewKey), findsNothing);
     expect(find.byKey(_legendKey), findsNothing);
 
-    // 三个着色选项齐全（距离着色默认）；全屏下切换着色立即生效。
+    // 四个着色选项齐全（距离着色默认；v0.25 新增「相机距离」）；
+    // 全屏下切换着色立即生效。
     expect(
       find.byKey(const ValueKey<String>('viewer-color-distance')),
       findsOneWidget,
@@ -1525,9 +1722,23 @@ void main() {
       find.byKey(const ValueKey<String>('viewer-color-flat')),
       findsOneWidget,
     );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
+      findsOneWidget,
+    );
+    expect(find.text('相机距离'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('viewer-color-height')));
     await tester.pump(const Duration(milliseconds: 80));
     expect(controller.settings.colorMode, ViewerColorMode.height);
+    await tester.tap(find.byKey(const ValueKey<String>('viewer-color-flat')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.flat);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(controller.settings.colorMode, ViewerColorMode.cameraDistance);
+    // 切回单色，供后续「全屏下改的着色保留 / 概览事实 = 单色」断言。
     await tester.tap(find.byKey(const ValueKey<String>('viewer-color-flat')));
     await tester.pump(const Duration(milliseconds: 80));
     expect(controller.settings.colorMode, ViewerColorMode.flat);
@@ -1898,7 +2109,7 @@ void main() {
   );
 
   testWidgets(
-    '无轨迹侧车：hasTrajectory=false、无「轨迹」事实、不画轨迹；距离着色 / 三选项 / 全屏 / 右下工具等旧行为不变',
+    '无轨迹侧车：hasTrajectory=false、无「轨迹」事实、不画轨迹；距离着色 / 四选项 / 全屏 / 右下工具等旧行为不变',
     (tester) async {
       final file = _writePcd(sandbox, 'plain.pcd', points: 5);
       final controller = _CountingViewerController();
@@ -1958,7 +2169,7 @@ void main() {
         '原始: 5 · 显示: 5',
       );
 
-      // 三个着色选项仍在（距离着色默认）；关闭面板。
+      // 四个着色选项仍在（距离着色默认；v0.25 新增「相机距离」）；关闭面板。
       await _openOverlay(tester);
       expect(
         find.byKey(const ValueKey<String>('viewer-color-distance')),
@@ -1970,6 +2181,10 @@ void main() {
       );
       expect(
         find.byKey(const ValueKey<String>('viewer-color-flat')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
         findsOneWidget,
       );
       // v0.21：密度 chips / 轨迹开关存在；旧点数档位（budget）控件已移除。
@@ -3644,6 +3859,862 @@ void main() {
   );
 
   testWidgets(
+    '旧 12 列侧车（无姿态 / 重力）：不激活设备位姿相机，初始仍为全局 3.0× 自由视角；分析条含聚焦 / 热力；热力 → 灰色「无法判断」（不崩溃、无百分比）；无「回到设备视角」',
+    (tester) async {
+      final file = _writePcd(sandbox, 'legacy12.pcd', points: 8);
+      _writeTrajectorySidecar(sandbox, 'legacy12.pcd');
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'legacy12.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      expect(await _waitFor(tester, () => controller.hasTrajectory), isTrue);
+      await _flushSnackBars(tester);
+      expect(controller.loads, 1);
+      expect(controller.sourcePointCount, 8);
+      expect(controller.trajectoryPointCount, 4);
+
+      // 旧侧车无姿态 / 重力：不激活位姿相机，仍为全局 3.0× 自由视角。
+      expect(controller.hasDevicePose, isFalse);
+      expect(controller.poseCameraActive, isFalse);
+      expect(controller.followEnabled, isFalse);
+      expect(controller.pivotViewer.length, 0);
+      expect(controller.pivotSource.length, closeTo(0, 1e-9));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.translation, Offset.zero);
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.rotationY, kViewerInitialRotationY);
+      // 场景边界仍是全局包围盒（不是位姿相机的 ±15 局部窗口）。
+      expect(controller.sceneBounds.max.x, lessThan(15.0));
+      expect(controller.sceneBounds.max.y, lessThan(15.0));
+      expect(controller.sceneBounds.max.z, lessThan(15.0));
+      expect(controller.followRange, ViewerFollowRange.standard);
+
+      // 分析条（左下）在：聚焦 / 热力；无「回到设备视角」；无图例 / 状态卡。
+      expect(
+        find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-status')),
+        findsNothing,
+      );
+      // 右下四工具仍在，且与左下分析条不重叠（分析条在工具行上方）。
+      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      final barRect = tester.getRect(
+        find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+      );
+      for (final key in const <String>[
+        'pcd-viewer-fit',
+        'pcd-viewer-map-tools',
+        'pcd-viewer-display',
+        'pcd-viewer-fullscreen',
+      ]) {
+        final toolRect = tester.getRect(find.byKey(ValueKey<String>(key)));
+        expect(
+          barRect.bottom,
+          lessThanOrEqualTo(toolRect.top),
+          reason: '分析条不应与 $key 重叠',
+        );
+      }
+      expect(barRect.left, greaterThanOrEqualTo(0));
+      expect(barRect.right, lessThanOrEqualTo(800));
+      expect(barRect.bottom, lessThanOrEqualTo(360));
+
+      // 热力（旧数据无重力）：灰色「无法判断：…」，四类计数不出现，无百分比。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(controller.coverageEnabled, isTrue);
+      final r = controller.coverageResult;
+      expect(r, isNotNull);
+      expect(r!.available, isFalse);
+      expect(r.reason, contains('重力'));
+      expect(r.poseCount, 4, reason: '4 个 tracked 位姿仍喂给覆盖分析');
+      expect(r.cells, isEmpty);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+            )
+            .data,
+        '无法判断：${r.reason}',
+      );
+      for (final rowKey in const <String>[
+        'viewer-coverage-legend-sufficient',
+        'viewer-coverage-legend-weak',
+        'viewer-coverage-legend-noEvidence',
+        'viewer-coverage-legend-unknown',
+      ]) {
+        expect(
+          find.byKey(ValueKey<String>(rowKey)),
+          findsNothing,
+          reason: rowKey,
+        );
+      }
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-note')),
+        findsNothing,
+      );
+      expect(find.textContaining('%'), findsNothing);
+      expect(tester.takeException(), isNull);
+      // 视图 / 点云 / 加载次数不变。
+      expect(controller.poseCameraActive, isFalse);
+      expect(controller.pivotViewer.length, 0);
+      expect(controller.loads, 1);
+      expect(controller.renderedPointCount, controller.displayPointCount);
+
+      // 再点热力 → 关闭，图例消失、结果清空。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(controller.coverageEnabled, isFalse);
+      expect(controller.coverageResult, isNull);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsNothing,
+      );
+
+      // 聚焦：状态卡出现（未选区域）；退出 → 状态卡消失、不筛选点云。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+      );
+      await tester.pump();
+      expect(controller.focusModeEnabled, isTrue);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-focus-status')),
+            )
+            .data,
+        '聚焦模式 · 轻点画布选择关注区域 · 0.6m',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('viewer-focus-exit')));
+      await tester.pump();
+      expect(controller.focusModeEnabled, isFalse);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-status')),
+        findsNothing,
+      );
+      expect(controller.renderedPointCount, controller.displayPointCount);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '新 15 列侧车（姿态 + 重力）：设备位姿相机激活（末位姿 / 局部 ±15 / 3.0× / 标准 5m）；分析条热力可用（4 类计数 + 图例、无百分比）；画布轻点聚焦不筛选；手动拖动后「回到设备视角」可恢复位姿跟随',
+    (tester) async {
+      final file = _writePcd(sandbox, 'posed.pcd', points: 12);
+      _writePoseSidecar(
+        sandbox,
+        'posed.pcd',
+        poses: <List<double>>[
+          _poseRow(0.2, 0.1, 0.0),
+          _poseRow(0.6, 0.2, 0.05),
+          _poseRow(1.1, 0.35, 0.1),
+          _poseRow(1.5, 0.5, 0.15),
+        ],
+        untrackedRows: 2,
+      );
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'posed.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      expect(
+        await _waitFor(
+          tester,
+          () => controller.hasTrajectory && controller.hasDevicePose,
+        ),
+        isTrue,
+      );
+      await _flushSnackBars(tester);
+      expect(controller.loads, 1);
+      expect(controller.sourcePointCount, 12);
+      expect(controller.displayPointCount, 12);
+      expect(controller.trajectoryPointCount, 4);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+
+      // 设备位姿相机：末个 tracked 完整位姿 = (1.5, 0.5, 0.15)（untracked 行被忽略）。
+      expect(controller.hasDevicePose, isTrue);
+      expect(controller.poseCameraActive, isTrue);
+      expect(controller.followEnabled, isTrue);
+      expect(controller.followRange, ViewerFollowRange.standard);
+      expect(controller.followRangeMeters, 5.0);
+      expect(controller.pivotViewer.x, closeTo(1.5, 1e-6));
+      expect(controller.pivotViewer.y, closeTo(0.15, 1e-6));
+      expect(controller.pivotViewer.z, closeTo(-0.5, 1e-6));
+      expect(controller.pivotSource.x, closeTo(1.5, 1e-6));
+      expect(controller.pivotSource.y, closeTo(0.5, 1e-6));
+      expect(controller.pivotSource.z, closeTo(0.15, 1e-6));
+      // 局部跟随窗口 ±15（5m × 3.0× 默认缩放），默认相机参数。
+      expect(controller.sceneBounds.min.x, closeTo(-15.0, 1e-6));
+      expect(controller.sceneBounds.min.y, closeTo(-15.0, 1e-6));
+      expect(controller.sceneBounds.min.z, closeTo(-15.0, 1e-6));
+      expect(controller.sceneBounds.max.x, closeTo(15.0, 1e-6));
+      expect(controller.sceneBounds.max.y, closeTo(15.0, 1e-6));
+      expect(controller.sceneBounds.max.z, closeTo(15.0, 1e-6));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.translation, Offset.zero);
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.rotationY, kViewerInitialRotationY);
+      expect(controller.settings.density, ViewerDensity.ultra);
+      expect(controller.settings.colorMode, ViewerColorMode.distance);
+      // 概览摘要仍按原始 / 显示点数；展开后轨迹 4 点、着色距离着色。
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('pcd-viewer-info')))
+            .data,
+        '原始: 12 · 显示: 12',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+      // 收起概览恢复画布尺寸（便于聚焦点选 / 拖动）。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
+      );
+      await tester.pump();
+      final canvasRect = tester.getRect(find.byType(PointCloudViewer));
+
+      // 分析条：聚焦 / 热力；位姿跟随中无「回到设备视角」；工具 4 个仍在且不重叠。
+      expect(
+        find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsNothing,
+      );
+      expect(find.byType(CapturePillButton), findsNWidgets(4));
+
+      // 热力：可用；4 类计数 = 候选格总和；涵盖全部源点 + 4 个位姿；无百分比。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(controller.coverageEnabled, isTrue);
+      final r = controller.coverageResult;
+      expect(r, isNotNull);
+      expect(r!.available, isTrue);
+      expect(r.reason, isEmpty);
+      expect(r.poseCount, 4);
+      expect(r.totalPointCount, 12);
+      expect(r.ignoredPointCount, 0);
+      expect(r.cellMeters, 1.0);
+      expect(r.evaluationRangeMeters, greaterThan(0));
+      expect(r.upViewer, isNotNull);
+      expect(r.upViewer!.x, closeTo(0, 1e-6));
+      expect(r.upViewer!.y, closeTo(1, 1e-6));
+      expect(r.upViewer!.z, closeTo(0, 1e-6));
+      expect(r.cells, isNotEmpty);
+      expect(r.candidateCellCount, r.cells.length);
+      expect(
+        r.sufficientCount + r.weakCount + r.noEvidenceCount + r.unknownCount,
+        r.candidateCellCount,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+        findsNothing,
+      );
+      final legendTexts = <String, String>{
+        'viewer-coverage-legend-sufficient': '证据充分 ${r.sufficientCount}',
+        'viewer-coverage-legend-weak': '覆盖不足 ${r.weakCount}',
+        'viewer-coverage-legend-noEvidence': '无有效点 ${r.noEvidenceCount}',
+        'viewer-coverage-legend-unknown': '无法判断 ${r.unknownCount}',
+      };
+      for (final entry in legendTexts.entries) {
+        final rowFinder = find.byKey(ValueKey<String>(entry.key));
+        expect(rowFinder, findsOneWidget, reason: entry.key);
+        expect(
+          find.descendant(of: rowFinder, matching: find.text(entry.value)),
+          findsOneWidget,
+          reason: '${entry.key} → ${entry.value}',
+        );
+      }
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-coverage-note')),
+            )
+            .data,
+        '局部覆盖评估 · 非完成率',
+      );
+      // 窗口模式使用紧凑分析条：省略 R 说明（保留 4 类计数 + 「非完成率」注记 +
+      // 全部按钮 / 状态）；R 说明只在全屏完整版显示。无百分比。
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-radius')),
+        findsNothing,
+        reason: '窗口模式紧凑分析条省略 R 说明',
+      );
+      expect(find.textContaining('%'), findsNothing);
+      // 热力只叠加：点云 / 相机 / 位姿 / 加载次数不变。
+      expect(controller.renderedPointCount, controller.displayPointCount);
+      expect(controller.poseCameraActive, isTrue);
+      expect(controller.pivotSource.x, closeTo(1.5, 1e-6));
+      expect(controller.loads, 1);
+      expect(tester.takeException(), isNull);
+
+      // 聚焦：开启 → 状态卡；轻点画布右侧的一个投影点 → 选中焦点区域；
+      // 不筛选点云（渲染点数不变）；清除 → 仍聚焦但无选区；退出 → 关闭。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+      );
+      await tester.pump();
+      expect(controller.focusModeEnabled, isTrue);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-focus-status')),
+            )
+            .data,
+        '聚焦模式 · 轻点画布选择关注区域 · 0.6m',
+      );
+      // 分析条（含状态卡 / 图例）在左下、工具在右下：找一个不在二者遮挡范围内
+      // 的投影点轻点（位姿相机下所有点在同一竖线上，不能用固定 x 判断）。
+      final barRect = tester.getRect(
+        find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+      );
+      final toolTop = tester
+          .getRect(find.byKey(const ValueKey<String>('pcd-viewer-fit')))
+          .top;
+      final barCovered = find.byKey(
+        const ValueKey<String>('viewer-analysis-bar'),
+      );
+      expect(barCovered, findsOneWidget);
+      Offset? focusTarget;
+      var bestScore = -1.0;
+      for (final p in controller.renderedPoints) {
+        final local = controller.projectToScreen(p.position);
+        if (local == null) continue;
+        final global = canvasRect.topLeft + local;
+        final underBar =
+            global.dx >= barRect.left - 8 &&
+            global.dx <= barRect.right + 8 &&
+            global.dy >= barRect.top - 8 &&
+            global.dy <= barRect.bottom + 8;
+        if (underBar) continue;
+        if (global.dy >= toolTop - 8) continue;
+        if (global.dx < canvasRect.left + 8 ||
+            global.dx > canvasRect.right - 8 ||
+            global.dy < canvasRect.top + 8 ||
+            global.dy > canvasRect.bottom - 8) {
+          continue;
+        }
+        final score = global.dx + (global.dy < barRect.top ? 40 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          focusTarget = global;
+        }
+      }
+      expect(
+        focusTarget,
+        isNotNull,
+        reason: '需要分析条 / 工具之外可点的投影点；bar=$barRect canvas=$canvasRect',
+      );
+      await tester.tapAt(focusTarget!);
+      await tester.pump();
+      expect(controller.focusModeEnabled, isTrue);
+      expect(controller.focusHasSelection, isTrue);
+      final focusCount = controller.focusState.selectedCount;
+      expect(focusCount, greaterThan(0));
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-focus-status')),
+            )
+            .data,
+        '聚焦中 · 0.6m · 已选中 $focusCount 点 · 轻点画布重新选择',
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-clear')),
+        findsOneWidget,
+      );
+      expect(controller.renderedPointCount, controller.displayPointCount);
+      expect(controller.poseCameraActive, isTrue);
+      expect(controller.loads, 1);
+      expect(tester.takeException(), isNull);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-focus-clear')),
+      );
+      await tester.pump();
+      expect(controller.focusModeEnabled, isTrue);
+      expect(controller.focusHasSelection, isFalse);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-focus-status')),
+            )
+            .data,
+        '聚焦模式 · 轻点画布选择关注区域 · 0.6m',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('viewer-focus-exit')));
+      await tester.pump();
+      expect(controller.focusModeEnabled, isFalse);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-status')),
+        findsNothing,
+      );
+
+      // 单指拖动 → 交还轨道相机（离开位姿跟随，不跳变），「回到设备视角」出现。
+      final drag = await tester.startGesture(const Offset(640, 200));
+      await drag.moveBy(const Offset(-28, 0));
+      await tester.pump(const Duration(milliseconds: 30));
+      await drag.moveBy(const Offset(-28, 8));
+      await tester.pump(const Duration(milliseconds: 30));
+      await drag.up();
+      await tester.pump();
+      expect(controller.hasDevicePose, isTrue);
+      expect(controller.followEnabled, isFalse);
+      expect(controller.poseCameraActive, isFalse);
+      expect(controller.pivotViewer.x, closeTo(1.5, 1e-6));
+      expect(controller.pivotViewer.y, closeTo(0.15, 1e-6));
+      expect(controller.pivotViewer.z, closeTo(-0.5, 1e-6));
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsOneWidget,
+      );
+      // 点「回到设备视角」→ 重新进入设备位姿相机（末位姿 / 局部 ±15 / 默认相机）。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+      );
+      await tester.pump();
+      expect(controller.followEnabled, isTrue);
+      expect(controller.poseCameraActive, isTrue);
+      expect(controller.hasDevicePose, isTrue);
+      expect(controller.pivotSource.x, closeTo(1.5, 1e-6));
+      expect(controller.pivotSource.y, closeTo(0.5, 1e-6));
+      expect(controller.pivotSource.z, closeTo(0.15, 1e-6));
+      expect(controller.sceneBounds.max.x, closeTo(15.0, 1e-6));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.translation, Offset.zero);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsNothing,
+      );
+      expect(controller.loads, 1);
+      expect(tester.takeException(), isNull);
+
+      // 关闭热力：图例消失、结果清空；相机 / 位姿保持。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(controller.coverageEnabled, isFalse);
+      expect(controller.coverageResult, isNull);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsNothing,
+      );
+      expect(controller.poseCameraActive, isTrue);
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      await _flushSnackBars(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '重新加载（新侧车 ↔ 旧侧车）：新 → 位姿相机激活、轨迹 / 热力随新数据重算；重载到旧 12 列 → resetDevicePose 回全局 3.0× 视角、旧位姿不泄漏、热力转「无法判断」；再重载新侧车 → 重新激活',
+    (tester) async {
+      final file = _writePcd(sandbox, 'posed_reload.pcd', points: 8);
+      _writePoseSidecar(
+        sandbox,
+        'posed_reload.pcd',
+        poses: <List<double>>[
+          _poseRow(0.3, 0.1, 0.0),
+          _poseRow(0.9, 0.3, 0.1),
+          _poseRow(1.4, 0.6, 0.15),
+          _poseRow(2.0, 0.8, 0.2),
+        ],
+      );
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'posed_reload.pcd',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      expect(
+        await _waitFor(
+          tester,
+          () => controller.hasTrajectory && controller.hasDevicePose,
+        ),
+        isTrue,
+      );
+      expect(controller.loads, 1);
+      expect(controller.poseCameraActive, isTrue);
+      expect(controller.pivotSource.x, closeTo(2.0, 1e-6));
+      expect(controller.pivotSource.y, closeTo(0.8, 1e-6));
+      expect(controller.pivotSource.z, closeTo(0.2, 1e-6));
+      expect(controller.trajectoryViewer.last.x, closeTo(2.0, 1e-6));
+      expect(controller.trajectoryViewer.last.z, closeTo(-0.8, 1e-6));
+
+      // 开热力（新位姿 + 重力可用）。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(controller.coverageEnabled, isTrue);
+      expect(controller.coverageResult!.available, isTrue);
+      expect(controller.coverageResult!.poseCount, 4);
+      expect(controller.coverageResult!.totalPointCount, 8);
+
+      // 磁盘改写：PCD → 10 点；侧车 → 旧 12 列（无姿态 / 重力）。
+      file.writeAsStringSync(_asciiPcd(points: 10));
+      _writeTrajectorySidecar(sandbox, 'posed_reload.pcd');
+
+      // 打开「工具」→ 分析条 / 工具一起让位；重新加载。
+      await _openMapTools(tester);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+        findsNothing,
+        reason: '浮窗打开时分析条让位',
+      );
+      expect(find.byKey(_mapToolsKey), findsNothing);
+      final reloadFinder = find.byKey(
+        const ValueKey<String>('viewer-map-reload'),
+      );
+      await tester.ensureVisible(reloadFinder);
+      await tester.pump();
+      await tester.tap(reloadFinder);
+      await tester.pump();
+      expect(controller.isLoading, isTrue);
+      final reloadedOld = await _waitFor(
+        tester,
+        () =>
+            !controller.isLoading &&
+            controller.sourcePointCount == 10 &&
+            controller.trajectoryViewer.isNotEmpty &&
+            controller.trajectoryViewer.last.z == -1.0,
+      );
+      expect(reloadedOld, isTrue, reason: '重载应读到 10 点 + 旧 12 列侧车轨迹');
+      expect(controller.loads, 2);
+      // 旧位姿相机不泄漏：回到全局自由视角（原点 pivot / 3.0× / 全局边界）。
+      expect(controller.hasDevicePose, isFalse, reason: '旧位姿应被清除');
+      expect(controller.poseCameraActive, isFalse);
+      expect(controller.followEnabled, isFalse);
+      expect(controller.pivotViewer.length, 0);
+      expect(controller.pivotSource.length, closeTo(0, 1e-9));
+      expect(controller.sceneBounds.max.x, lessThan(15.0));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.rotationX, kViewerInitialRotationX);
+      expect(controller.translation, Offset.zero);
+      // 轨迹换成旧侧车（4 tracked，末点世界 (2,1,0) → viewer (2,0,-1)）。
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      expect(controller.trajectoryViewer.last.x, closeTo(2.0, 1e-6));
+      expect(controller.trajectoryViewer.last.y, closeTo(0.0, 1e-6));
+      expect(controller.trajectoryViewer.last.z, closeTo(-1.0, 1e-6));
+      expect(_trajectoryFigures(controller).pathLines, 3);
+      // 热力仍开启但输入已更新为旧数据（无重力）→ 立即转为「无法判断」。
+      expect(controller.coverageEnabled, isTrue);
+      final oldCov = controller.coverageResult;
+      expect(oldCov, isNotNull);
+      expect(oldCov!.available, isFalse);
+      expect(oldCov.reason, contains('重力'));
+      expect(oldCov.poseCount, 4);
+      // 面板保持打开；概览 / 统计已更新（原始 10）。
+      expect(find.byKey(_overlayKey), findsOneWidget);
+      expect(find.byType(MapToolsPanel), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-info-source')),
+            )
+            .data,
+        '10',
+      );
+      expect(find.text('已重新加载'), findsOneWidget);
+      await _flushSnackBars(tester);
+      // 关闭面板（点画布左侧）→ 分析条 / 工具恢复；热力显示灰色无法判断；
+      // 无「回到设备视角」（旧地图没有设备位姿）。
+      await tester.tapAt(const Offset(100, 270));
+      await _waitOverlayClosed(tester);
+      expect(find.byKey(_mapToolsKey), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+            )
+            .data,
+        '无法判断：${oldCov.reason}',
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsNothing,
+      );
+      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.textContaining('%'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 再次改写：PCD → 8 点；新 15 列侧车（2 个 tracked 位姿，末位姿 (0.6,0.2,0.1)）。
+      file.writeAsStringSync(_asciiPcd(points: 8));
+      _writePoseSidecar(
+        sandbox,
+        'posed_reload.pcd',
+        poses: <List<double>>[_poseRow(0.1, 0.0, 0.0), _poseRow(0.6, 0.2, 0.1)],
+        untrackedRows: 1,
+      );
+      await _openMapTools(tester);
+      expect(find.byKey(_mapToolsKey), findsNothing);
+      final reloadFinder2 = find.byKey(
+        const ValueKey<String>('viewer-map-reload'),
+      );
+      await tester.ensureVisible(reloadFinder2);
+      await tester.pump();
+      await tester.tap(reloadFinder2);
+      await tester.pump();
+      final reloadedNew = await _waitFor(
+        tester,
+        () =>
+            !controller.isLoading &&
+            controller.sourcePointCount == 8 &&
+            controller.hasDevicePose &&
+            controller.trajectoryPointCount == 2,
+      );
+      expect(reloadedNew, isTrue, reason: '重载应重新激活新侧车的设备位姿相机');
+      expect(controller.loads, 3);
+      expect(controller.poseCameraActive, isTrue);
+      expect(controller.followEnabled, isTrue);
+      expect(controller.pivotSource.x, closeTo(0.6, 1e-6));
+      expect(controller.pivotSource.y, closeTo(0.2, 1e-6));
+      expect(controller.pivotSource.z, closeTo(0.1, 1e-6));
+      expect(controller.sceneBounds.max.x, closeTo(15.0, 1e-6));
+      expect(controller.sceneBounds.min.x, closeTo(-15.0, 1e-6));
+      expect(controller.userScale, kViewerDefaultUserScale);
+      expect(controller.hasTrajectory, isTrue);
+      expect(_trajectoryFigures(controller).pathLines, 1);
+      // 热力按新点云 + 新位姿立即重算：可用、2 位姿、覆盖全部 8 个源点。
+      final newCov = controller.coverageResult;
+      expect(newCov, isNotNull);
+      expect(newCov!.available, isTrue);
+      expect(newCov.poseCount, 2);
+      expect(newCov.totalPointCount, 8);
+      expect(controller.coverageEnabled, isTrue);
+      expect(find.byKey(_overlayKey), findsOneWidget);
+      expect(find.text('已重新加载'), findsOneWidget);
+      await _flushSnackBars(tester);
+
+      // 关闭面板 → 分析条显示可用图例；无「回到设备视角」（跟随中）。
+      await tester.tapAt(const Offset(100, 270));
+      await _waitOverlayClosed(tester);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-note')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-return-device-view')),
+        findsNothing,
+      );
+      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.textContaining('%'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '800×360 + 1.3× 字体（窗口模式，新位姿侧车）：分析条 + 可用热力图例 + 聚焦状态卡仍完全落在画布内、位于工具行上方、不溢出',
+    (tester) async {
+      final file = _writePcd(sandbox, 'compact_pose.pcd', points: 12);
+      _writePoseSidecar(
+        sandbox,
+        'compact_pose.pcd',
+        poses: <List<double>>[
+          _poseRow(0.2, 0.1, 0.0),
+          _poseRow(0.6, 0.2, 0.05),
+          _poseRow(1.1, 0.35, 0.1),
+          _poseRow(1.5, 0.5, 0.15),
+        ],
+      );
+      final controller = _CountingViewerController();
+      addTearDown(controller.dispose);
+      _setSurface(tester);
+      await tester.pumpWidget(
+        _wrap(
+          PcdViewerPage(
+            filePath: file.path,
+            fileName: 'compact_pose.pcd',
+            controller: controller,
+          ),
+          textScale: 1.3,
+        ),
+      );
+      await tester.pump();
+      await _waitForOutcome(tester);
+      expect(
+        await _waitFor(
+          tester,
+          () => controller.hasDevicePose && controller.hasTrajectory,
+        ),
+        isTrue,
+      );
+      await _flushSnackBars(tester);
+      expect(controller.poseCameraActive, isTrue);
+      final canvasRect = tester.getRect(find.byType(PointCloudViewer));
+      final barFinder = find.byKey(
+        const ValueKey<String>('viewer-analysis-bar'),
+      );
+      expect(barFinder, findsOneWidget);
+      final toolTop = tester.getRect(find.byKey(_fitKey)).top;
+      final bar0 = tester.getRect(barFinder);
+      expect(bar0.left, greaterThanOrEqualTo(0));
+      expect(bar0.right, lessThanOrEqualTo(800));
+      expect(
+        bar0.top,
+        greaterThanOrEqualTo(canvasRect.top),
+        reason: '初始分析条应在画布内（canvas=${canvasRect.top} bar=${bar0.top}）',
+      );
+      expect(bar0.bottom, lessThanOrEqualTo(toolTop));
+      expect(find.textContaining('%'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 可用热力图例（4 类计数 + 说明 + R 说明）+ 聚焦状态卡 → 最高状态。
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+      );
+      await tester.pump();
+      expect(controller.coverageResult, isNotNull);
+      expect(controller.coverageResult!.available, isTrue);
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('viewer-focus-status')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('%'), findsNothing);
+      final bar1 = tester.getRect(barFinder);
+      expect(bar1.left, greaterThanOrEqualTo(0));
+      expect(bar1.right, lessThanOrEqualTo(800));
+      expect(
+        bar1.top,
+        greaterThanOrEqualTo(canvasRect.top),
+        reason:
+            '最高状态分析条顶部不应被画布裁切（canvas=${canvasRect.top} bar=${bar1.top} h=${bar1.height}）',
+      );
+      expect(
+        bar1.bottom,
+        lessThanOrEqualTo(toolTop),
+        reason: '分析条不应与工具重叠（bar=${bar1.bottom} tools=$toolTop）',
+      );
+      expect(tester.takeException(), isNull);
+      // 收起叠层，恢复。
+      await tester.tap(find.byKey(const ValueKey<String>('viewer-focus-exit')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     '四工具布局：914×411 与 1280×720 + 1.3× 字体下 适配 · 工具 · 显示 · 全屏 均在右下、不溢出；工具 / 显示浮窗右侧停靠；显示浮窗滚到底（恢复默认）含透视投影行不溢出且可切透视',
     (tester) async {
       final file = _writePcd(sandbox, 'layout.pcd', points: 6);
@@ -3697,8 +4768,79 @@ void main() {
         }
         expect(tester.takeException(), isNull, reason: '四工具 @$w×$h 不应溢出');
 
-        // 工具浮窗：右侧停靠、不超出屏幕。
+        // v0.25：左下分析条 聚焦 / 热力 在屏内、位于右下工具行上方；
+        // 展开热力（无侧车 → 无法判断图例）+ 聚焦状态卡变高后仍不溢出 / 不重叠。
+        final analysisFinder = find.byKey(
+          const ValueKey<String>('viewer-analysis-bar'),
+        );
+        expect(analysisFinder, findsOneWidget);
+        final toolTop = tester
+            .getRect(find.byKey(const ValueKey<String>('pcd-viewer-fit')))
+            .top;
+        final bar0 = tester.getRect(analysisFinder);
+        expect(bar0.left, greaterThanOrEqualTo(0));
+        expect(bar0.right, lessThanOrEqualTo(w));
+        expect(bar0.bottom, lessThanOrEqualTo(toolTop), reason: '分析条在工具上方 @$w');
+        expect(
+          find.byKey(const ValueKey<String>('viewer-return-device-view')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('viewer-focus-toggle')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('viewer-focus-status')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('viewer-coverage-unavailable')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('%'), findsNothing);
+        final bar1 = tester.getRect(analysisFinder);
+        expect(bar1.left, greaterThanOrEqualTo(0), reason: '分析条 left @$w');
+        expect(bar1.right, lessThanOrEqualTo(w), reason: '分析条 right @$w');
+        expect(bar1.top, greaterThanOrEqualTo(0), reason: '分析条 top @$w');
+        expect(
+          bar1.bottom,
+          lessThanOrEqualTo(toolTop),
+          reason: '分析条加高后仍不与工具重叠 @$w×$h',
+        );
+        expect(tester.takeException(), isNull, reason: '分析条加高 @$w×$h 不溢出');
+        // 收起分析叠层（退出聚焦 + 关热力），恢复后续布局断言。
+        await tester.tap(
+          find.byKey(const ValueKey<String>('viewer-focus-exit')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('viewer-focus-status')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('viewer-coverage-legend')),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+
+        // 工具浮窗：右侧停靠、不超出屏幕；浮窗打开时分析条 / 工具一起让位。
         await _openMapTools(tester);
+        expect(
+          find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+          findsNothing,
+        );
         final toolsRect = tester.getRect(find.byKey(_overlayKey));
         expect(toolsRect.left, greaterThanOrEqualTo(w * 0.45));
         expect(toolsRect.right, lessThanOrEqualTo(w));
@@ -3712,6 +4854,11 @@ void main() {
         // 显示浮窗：同样右侧停靠、不超出屏幕；多了一行「透视投影」后
         // 仍可滚到底部（恢复默认），不溢出；滚回透视行可切换。
         await _openOverlay(tester);
+        expect(
+          find.byKey(const ValueKey<String>('viewer-analysis-bar')),
+          findsNothing,
+          reason: '显示浮窗打开时分析条让位',
+        );
         final displayRect = tester.getRect(find.byKey(_overlayKey));
         expect(displayRect.left, greaterThanOrEqualTo(w * 0.45));
         expect(displayRect.right, lessThanOrEqualTo(w));

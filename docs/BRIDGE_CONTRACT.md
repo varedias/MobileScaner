@@ -224,3 +224,37 @@ verifiable.
 - The Flutter UI must never cover the whole map with a modal barrier; the
   tool panel is an in-stack overlay so the uncovered map stays interactive,
   and a map tap (native callback `onMapTap`) closes the panel.
+
+## 0.25.0 — 重力/姿态输出（向后兼容）
+
+> 实现：`native/include/slam_engine.h`、`native/src/{engine,smallpoint_engine,twofast_engine,runtime,slam_pipeline}.cpp`、`native/README.md`。现有键/字段/顺序全部保留；旧客户端忽略新键即可。
+
+### Native telemetry（`Runtime::telemetryJson`）
+
+在 `"position":[x,y,z]` 之后新增（其余键/类型/精度行为不变）：
+
+```json
+"orientation": [qx, qy, qz, qw],
+"gravityWorld": [gx, gy, gz],
+"gravityValid": true
+```
+
+- 四元数 **body→world**（Hamilton；`q·body`），归一化/有限；仅在 tracked 有效结果上为真实姿态；无结果/无效时 `orientation=[0,0,0,1]`（identity）。
+- `gravityWorld`：世界系重力加速度（m/s²，**向下**；与 `position`、`orientation`、PCD/preview 点同一世界系；**不转 viewer 轴**）；模长约 9.81（随各引擎估计可能略偏差）。无效时 `[0,0,0]`。
+- `gravityValid`：仅当结果来自真实估计/已水平化世界且重力有限时为 `true`；**未初始化/失败/无效时为 false（绝不伪造）**。下游须先看 `gravityValid` 再看向量（不要用零向量/单位假设）。历史 telemetry 没有这三个键：Dart `MappingTelemetry` 缺省 `orientation=[]`、`gravityWorld=[]`、`gravityValid=false`、`hasPoseAttitudeAndGravity=false`。
+- 逐引擎：fastlio2/fasterlio → `state_ikfom.grav`（world，向下）；smallpointlio → `ekf.x.gravity`（world，向下；仅 initialized 后）；twofast2lamaa → 世界水平化到 +Z 后常量 `(0,0,−9.81)`（仅实际 `FromTwoVectors` 水平化后 valid）。bootstrap/first-map/匹配不足/动态起播保持等结果：只要读到了滤波器状态就给对应重力；早于任何状态的返回 invalid。
+
+### 轨迹 CSV（`native/src/slam_pipeline.cpp`）
+
+- 表头（前 12 列顺序/值不变，末尾追加 3 列）：
+
+```
+scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms,gx_mps2,gy_mps2,gz_mps2
+```
+
+- 每行末尾写 `gx_mps2,gy_mps2,gz_mps2`（世界系向下 m/s²；`gravityValid=false` 时写 `0,0,0`；数值有限性检查包含 valid 重力）。旧 12 列 CSV 不受影响、仍可读：Dart `TrajectoryCsv.parsePoses` 对旧文件解析原有 position/qx..qw，`gravityWorld=null`、`hasDevicePose=false` → 不启用设备位姿相机（保留 0.24 位置跟随/自由 Orbit）；旧 `parse/readFile` API 行为不变。
+- Dart 侧字段：`TrajectoryPose{time, position, orientation?, gravityWorld?, hasOrientation, hasGravity, hasDevicePose}`（`hasDevicePose = tracked && valid orientation && 非零有效 gravity`）；`TrajectoryCsv.parsePoses/readPosesFile/lastDevicePose`（`lib/viewer/trajectory.dart`）；viewer 侧世界→viewer 轴转换 `sourceToViewer=(x,z,−y)`，重力→`up=−normalize(sourceToViewer(g))`，不假设 z-up。
+
+### 兼容/测试
+- `test/engine/mapping_bridge_test.dart`（0.25 telemetry 解析+旧缺键默认）、`test/viewer_trajectory_test.dart`（旧 12 列/新 15 列/坏行/读文件）、`test/viewer_pose_test.dart`（重力/四元数/滑动窗口/偏移/Tilted up）、`test/task/mapping_task_controller_test.dart`（旧 CSV legacy、新 CSV→位姿相机+coverage 输入）、`test/files/pcd_viewer_page_test.dart`（新旧侧车回看/重载旧图防泄漏）。
+- 真实回放 205 tracked 行全部带重力；首行重力 `(3.877,1.463,−8.891)`（非 z-up）。原生构建：`:app:externalNativeBuildDebug --offline` 成功（arm64-v8a + x86_64）；日志 `build/native-build-0.25.log`。详见 `docs/evidence/0.25/`。

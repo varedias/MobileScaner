@@ -66,8 +66,8 @@ MappingBootstrap _bootstrap({
     cacheDir: cacheDir,
     filesDir: externalDir,
     externalFilesDir: externalDir,
-    version: '0.24.0',
-    build: 33,
+    version: '0.25.0',
+    build: 34,
   );
 }
 
@@ -1803,8 +1803,13 @@ void main() {
             final isDataPill = r.left >= 800 * 0.75 && r.top <= 60;
             // The centred `等待数据输入` canvas placeholder is content, not chrome.
             final isPlaceholderText = widget.data == '等待数据输入';
+            // v0.25 shared analysis toolbar sits bottom-left over the canvas.
+            final isAnalysisBar = r.top >= 300 && r.left >= 8 && r.right <= 470;
             expect(
-              isControlLabel || isDataPill || isPlaceholderText,
+              isControlLabel ||
+                  isDataPill ||
+                  isPlaceholderText ||
+                  isAnalysisBar,
               isTrue,
               reason: 'collapsed canvas not clean: "${widget.data}" @ $r',
             );
@@ -1831,8 +1836,9 @@ void main() {
             final isControlLabel = r.left >= 9 && r.right <= 200 && r.top <= 60;
             final isInRail = r.left >= info0.left - 0.5;
             final isPlaceholderText = widget.data == '等待数据输入';
+            final isAnalysisBar = r.top >= 300 && r.left >= 8 && r.right <= 470;
             expect(
-              isControlLabel || isInRail || isPlaceholderText,
+              isControlLabel || isInRail || isPlaceholderText || isAnalysisBar,
               isTrue,
               reason: 'expanded chrome outside 控制/rail: "${widget.data}" @ $r',
             );
@@ -2014,11 +2020,14 @@ void main() {
               final isControlLabel =
                   r.left >= 9 && r.right <= 200 && r.top <= 60;
               final isInRail = r.left >= info.left - 0.5;
+              // v0.25 analysis toolbar (bottom-left over the canvas).
+              final isAnalysisBar =
+                  r.top >= 300 && r.left >= 8 && r.right <= 470;
               expect(
-                isControlLabel || isInRail,
+                isControlLabel || isInRail || isAnalysisBar,
                 isTrue,
                 reason:
-                    'content outside 控制 / right rail: "${widget.data}" @ $r',
+                    'content outside 控制 / right rail / analysis bar: "${widget.data}" @ $r',
               );
             }
           }
@@ -2370,6 +2379,11 @@ void main() {
           // ---------- archive in fullscreen (never any cloud) ----------
           await _tapKey(tester, 'live-mode-archive');
           await _startTask(tester, h);
+          // Archive (保存录包): no analysis toolbar (live-mapping only).
+          expect(_k('viewer-analysis-bar'), findsNothing);
+          expect(_k('viewer-focus-toggle'), findsNothing);
+          expect(_k('viewer-coverage-toggle'), findsNothing);
+          expect(_k('viewer-return-device-view'), findsNothing);
           expect(_k('live-empty-placeholder'), findsOneWidget);
           expect(find.text('等待数据输入'), findsOneWidget);
           expect(find.byType(PointCloudViewer), findsNothing);
@@ -4132,6 +4146,455 @@ void main() {
         expect(_k('live-exit-fullscreen'), findsOneWidget);
       },
       fullscreen: true,
+    );
+  });
+
+  group('v0.25 — analysis toolbar (聚焦 / 热力 / 回到设备视角)', () {
+    _liveTest(
+      'analysis bar in fullscreen live: present bottom-left, no data in 控制; focus toggle → status/hint, clear disabled until pick, exit restores; coverage legacy CSV → grey 无法判断 reason, no %; bar hidden while overlays open & state retained; archive/idle absent',
+      (tester, h) async {
+        // Idle: no analysis bar.
+        expect(_k('viewer-analysis-bar'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(_k('viewer-coverage-toggle'), findsNothing);
+
+        await _startTask(tester, h);
+        await _pushTelemetry(tester, h, _telem());
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(_k('viewer-coverage-toggle'), findsOneWidget);
+        // Default: focus off, coverage off → no status/legend/return pill.
+        expect(h.viewer.focusModeEnabled, isFalse);
+        expect(h.viewer.coverageEnabled, isFalse);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(_k('viewer-focus-clear'), findsNothing);
+        expect(_k('viewer-focus-exit'), findsNothing);
+        expect(_k('viewer-coverage-legend'), findsNothing);
+        expect(
+          _k('viewer-return-device-view'),
+          findsNothing,
+          reason: 'legacy CSV: no device pose',
+        );
+        // Bar sits bottom-left over the canvas; does not cover 控制 / 退出全屏.
+        final barRect = tester.getRect(_k('viewer-analysis-bar'));
+        final exitRect = tester.getRect(_k('live-exit-fullscreen'));
+        final ctrlRect = tester.getRect(_k('live-control-button'));
+        expect(barRect.left, greaterThanOrEqualTo(8));
+        expect(barRect.bottom, lessThanOrEqualTo(360 - 7));
+        expect(barRect.top, greaterThan(exitRect.bottom + 100));
+        expect(barRect.right, lessThan(480));
+        expect(ctrlRect.top, lessThan(60));
+        expect(_k('live-overlay-control'), findsNothing);
+        // Not inside any control panel (there is none).
+        expect(
+          find.descendant(
+            of: _k('live-viewer-card'),
+            matching: _k('viewer-analysis-bar'),
+          ),
+          findsNothing,
+        );
+
+        // Focus ON → status hint + 清除(disabled) + 退出; no point filtering.
+        final renderedBefore = h.viewer.renderedPointCount;
+        final displayBefore = h.viewer.displayPointCount;
+        await _tapKey(tester, 'viewer-focus-toggle');
+        expect(h.viewer.focusModeEnabled, isTrue);
+        expect(h.viewer.focusState.enabled, isTrue);
+        expect(h.viewer.focusState.hasSelection, isFalse);
+        expect(
+          _text(tester, 'viewer-focus-status'),
+          '聚焦模式 · 轻点画布选择关注区域 · 0.6m',
+        );
+        expect(_k('viewer-focus-clear'), findsOneWidget);
+        expect(_k('viewer-focus-exit'), findsOneWidget);
+        expect(
+          h.viewer.renderedPointCount,
+          renderedBefore,
+          reason: 'focus never filters',
+        );
+        expect(h.viewer.displayPointCount, displayBefore);
+        // 清除 is disabled without a selection; tapping it changes nothing.
+        await tester.tap(_k('viewer-focus-clear'));
+        await tester.pump();
+        expect(h.viewer.focusModeEnabled, isTrue);
+        expect(h.viewer.focusState.hasSelection, isFalse);
+        // Try to pick a region by tapping the canvas (works if a point is hit).
+        var picked = false;
+        for (final p in <Offset>[
+          const Offset(400, 180),
+          const Offset(420, 170),
+          const Offset(440, 180),
+          const Offset(380, 190),
+          const Offset(300, 170),
+          const Offset(350, 150),
+          const Offset(480, 180),
+        ]) {
+          await tester.tapAt(p);
+          await tester.pump();
+          if (h.viewer.focusState.hasSelection) {
+            picked = true;
+            break;
+          }
+        }
+        if (picked) {
+          final n = h.viewer.focusState.selectedCount;
+          expect(
+            _text(tester, 'viewer-focus-status'),
+            '聚焦中 · 0.6m · 已选中 $n 点 · 轻点画布重新选择',
+          );
+          expect(h.viewer.focusModeEnabled, isTrue);
+          expect(
+            h.viewer.renderedPointCount,
+            renderedBefore,
+            reason: 'focus never filters',
+          );
+          // 清除 → highlight cleared, mode stays ON & ready to re-pick.
+          await _tapKey(tester, 'viewer-focus-clear');
+          expect(h.viewer.focusModeEnabled, isTrue);
+          expect(h.viewer.focusState.hasSelection, isFalse);
+          expect(
+            _text(tester, 'viewer-focus-status'),
+            '聚焦模式 · 轻点画布选择关注区域 · 0.6m',
+          );
+        }
+        // 退出 → focus mode off, status/clear/exit gone, colours restored.
+        await _tapKey(tester, 'viewer-focus-exit');
+        expect(h.viewer.focusModeEnabled, isFalse);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(_k('viewer-focus-clear'), findsNothing);
+        expect(_k('viewer-focus-exit'), findsNothing);
+        expect(h.viewer.renderedPointCount, renderedBefore);
+
+        // Coverage ON with legacy (no-gravity) CSV → grey 无法判断 + reason; no %.
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(h.viewer.coverageEnabled, isTrue);
+        expect(_k('viewer-coverage-legend'), findsOneWidget);
+        expect(_k('viewer-coverage-legend-sufficient'), findsNothing);
+        expect(_k('viewer-coverage-note'), findsNothing);
+        final unavailable = _text(tester, 'viewer-coverage-unavailable');
+        expect(unavailable, startsWith('无法判断：'));
+        final res = h.viewer.coverageResult;
+        expect(res, isNotNull);
+        expect(res!.available, isFalse);
+        expect(unavailable, contains(res.reason));
+        for (final element in find.byType(Text).evaluate()) {
+          final t = (element.widget as Text).data ?? '';
+          expect(
+            t.contains('%'),
+            isFalse,
+            reason: 'no percentage in analysis bar: "$t"',
+          );
+        }
+        expect(_k('viewer-return-device-view'), findsNothing);
+        // Toggle OFF → legend disappears, coverage off.
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(h.viewer.coverageEnabled, isFalse);
+        expect(_k('viewer-coverage-legend'), findsNothing);
+
+        // Re-enable both; open 控制 → bar hidden (fullscreen overlay), not in
+        // panel; state retained; close → bar returns with focus/coverage state.
+        await _tapKey(tester, 'viewer-focus-toggle');
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(_k('viewer-focus-status'), findsOneWidget);
+        expect(_k('viewer-coverage-legend'), findsOneWidget);
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_text(tester, 'overlay-title'), '控制');
+        expect(_k('live-overlay-control'), findsOneWidget);
+        expect(
+          _k('viewer-analysis-bar'),
+          findsNothing,
+          reason: 'hidden while fullscreen overlay open',
+        );
+        expect(
+          find.descendant(
+            of: _k('live-overlay-control'),
+            matching: _k('viewer-focus-toggle'),
+          ),
+          findsNothing,
+          reason: 'analysis controls live in the toolbar, never in 控制',
+        );
+        expect(
+          find.descendant(
+            of: _k('live-overlay-control'),
+            matching: _k('viewer-coverage-legend'),
+          ),
+          findsNothing,
+        );
+        // 控制 stays controls-only: no focus status / coverage legend text inside.
+        expect(
+          find.descendant(
+            of: _k('live-overlay-control'),
+            matching: find.textContaining('聚焦'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: _k('live-overlay-control'),
+            matching: find.textContaining('覆盖'),
+          ),
+          findsNothing,
+        );
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(h.viewer.focusModeEnabled, isTrue);
+        expect(h.viewer.coverageEnabled, isTrue);
+        expect(_k('viewer-focus-status'), findsOneWidget);
+        expect(_k('viewer-coverage-legend'), findsOneWidget);
+        // 状态 overlay also hides the bar; closing restores it.
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        await _tapKey(
+          tester,
+          'live-control-status',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_text(tester, 'overlay-title'), '任务状态');
+        expect(_k('viewer-analysis-bar'), findsNothing);
+        // Focus Mode is ON → canvas taps pick the focus region instead of closing
+        // overlays (PointCloudViewer routing), so close via the X here.
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        // Clean up: turn both analysis layers off (also verifies toggle-off works
+        // after coming back).
+        await _tapKey(tester, 'viewer-focus-exit');
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(h.viewer.focusModeEnabled, isFalse);
+        expect(h.viewer.coverageEnabled, isFalse);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(_k('viewer-coverage-legend'), findsNothing);
+      },
+      fullscreen: true,
+    );
+
+    _liveTest(
+      'full-pose CSV: coverage available → 4 class legend + 局部覆盖评估 · 非完成率 (no %); manual drag leaves pose-follow → task.followPose false + 回到设备视角 appears → tap → pose camera active again & pill gone',
+      (tester, h) async {
+        // 15-column full pose rows: attitude identity quat, world gravity (0,0,-9.81).
+        File(
+          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+        ).writeAsStringSync(
+          '0.5,1,0,0,0,0,0,0,1,0,50,10,0,0,-9.81\n'
+          '1.0,1,1,0,0.5,0,0,0,1,0,50,10,0,0,-9.81\n'
+          '1.5,1,3,0,2,0,0,0,1,0,50,10,0,0,-9.81\n',
+        );
+        await _beginReplay(tester, h);
+        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        for (var i = 0; i < 15 && !h.viewer.hasDevicePose; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+          await _settleIo(tester);
+        }
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.followEnabled, isTrue);
+        expect(h.viewer.hasDevicePose, isTrue);
+        expect(h.viewer.poseCameraActive, isTrue);
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(
+          _k('viewer-return-device-view'),
+          findsNothing,
+          reason: 'pose camera active',
+        );
+
+        // 热力 → available coverage → 4 class rows with counts + caption, no %.
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(h.viewer.coverageEnabled, isTrue);
+        expect(_k('viewer-coverage-legend'), findsOneWidget);
+        final r = h.viewer.coverageResult;
+        expect(r, isNotNull);
+        expect(
+          r!.available,
+          isTrue,
+          reason: 'full pose + gravity + points → available coverage',
+        );
+        expect(_k('viewer-coverage-legend-sufficient'), findsOneWidget);
+        expect(_k('viewer-coverage-legend-weak'), findsOneWidget);
+        expect(_k('viewer-coverage-legend-noEvidence'), findsOneWidget);
+        expect(_k('viewer-coverage-legend-unknown'), findsOneWidget);
+        expect(find.text('证据充分 ${r.sufficientCount}'), findsOneWidget);
+        expect(find.text('覆盖不足 ${r.weakCount}'), findsOneWidget);
+        expect(find.text('无有效点 ${r.noEvidenceCount}'), findsOneWidget);
+        expect(find.text('无法判断 ${r.unknownCount}'), findsOneWidget);
+        expect(_text(tester, 'viewer-coverage-note'), '局部覆盖评估 · 非完成率');
+        expect(_k('viewer-coverage-radius'), findsOneWidget);
+        expect(_k('viewer-coverage-unavailable'), findsNothing);
+        for (final element in find.byType(Text).evaluate()) {
+          final t = (element.widget as Text).data ?? '';
+          expect(
+            t.contains('%'),
+            isFalse,
+            reason: 'no percentage in coverage legend: "$t"',
+          );
+        }
+        // Turning 热力 off hides the legend again; back on for the drag check.
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(h.viewer.coverageEnabled, isFalse);
+        expect(_k('viewer-coverage-legend'), findsNothing);
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(_k('viewer-coverage-legend'), findsOneWidget);
+
+        // Manual drag on the canvas while pose-follow is active → follow leaves
+        // the device pose: task.followPose false, viewer followEnabled false,
+        // 回到设备视角 appears (device pose still known).
+        await tester.drag(_k('capture-viewer-canvas'), const Offset(70, 24));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(
+          h.task.followPose,
+          isFalse,
+          reason: 'drag exits pose-follow → task synced false',
+        );
+        expect(h.viewer.followEnabled, isFalse);
+        expect(h.viewer.poseCameraActive, isFalse);
+        expect(h.viewer.hasDevicePose, isTrue, reason: 'pose still known');
+        for (
+          var i = 0;
+          i < 8 && _k('viewer-return-device-view').evaluate().isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(_k('viewer-return-device-view'), findsOneWidget);
+        expect(find.text('回到设备视角'), findsOneWidget);
+        // 控制 panel follow row reflects the same state (全局), bar stays visible.
+        await _tapKey(
+          tester,
+          'live-control-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(find.text('全局'), findsWidgets);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        // Toggle 热力 off so the bar is compact for the return tap; pill stays.
+        await _tapKey(tester, 'viewer-coverage-toggle');
+        expect(_k('viewer-return-device-view'), findsOneWidget);
+        await _tapKey(tester, 'viewer-return-device-view');
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(
+          h.task.followPose,
+          isTrue,
+          reason: 'live callback → task.setFollowPose(true)',
+        );
+        expect(h.viewer.followEnabled, isTrue);
+        expect(h.viewer.poseCameraActive, isTrue);
+        expect(_k('viewer-return-device-view'), findsNothing);
+        expect(find.text('回到设备视角'), findsNothing);
+      },
+      fullscreen: true,
+    );
+
+    for (final spec in <(Size, double)>[
+      (const Size(1280, 720), 1.0),
+      (const Size(914, 411), 1.0),
+      (const Size(800, 360), 1.3),
+    ]) {
+      final size = spec.$1;
+      final textScale = spec.$2;
+      final label =
+          '${size.width.round()}×${size.height.round()}@${textScale}x';
+      _liveTest(
+        'analysis toolbar fits & stays tappable in windowed viewer at $label (focus status + coverage legend open, bottom-left, no overlap with 适配/显示 rail); archive has no bar',
+        (tester, h) async {
+          // Windowed live capture.
+          await _startTask(tester, h);
+          await _pushTelemetry(tester, h, _telem());
+          final viewerRect = tester.getRect(_k('live-viewer-card'));
+          expect(_k('viewer-analysis-bar'), findsOneWidget);
+          final bar0 = tester.getRect(_k('viewer-analysis-bar'));
+          expect(bar0.left, greaterThanOrEqualTo(viewerRect.left + 7));
+          expect(bar0.right, lessThanOrEqualTo(viewerRect.right - 170));
+          expect(bar0.bottom, lessThanOrEqualTo(viewerRect.bottom - 7));
+          // No overlap with the bottom-right 适配 / 显示 rail.
+          final rail = tester.getRect(_k('live-rail-fit'));
+          expect(
+            bar0.right,
+            lessThan(rail.left - 4),
+            reason: 'bar stays left of the 适配/显示 rail',
+          );
+          // Open focus + coverage → status card + legend card, still inside the viewer card.
+          await _tapKey(tester, 'viewer-focus-toggle');
+          await _tapKey(tester, 'viewer-coverage-toggle');
+          expect(h.viewer.focusModeEnabled, isTrue);
+          expect(h.viewer.coverageEnabled, isTrue);
+          expect(_k('viewer-focus-status'), findsOneWidget);
+          expect(_k('viewer-coverage-legend'), findsOneWidget);
+          final bar1 = tester.getRect(_k('viewer-analysis-bar'));
+          expect(bar1.left, greaterThanOrEqualTo(viewerRect.left + 7));
+          expect(bar1.right, lessThanOrEqualTo(viewerRect.right - 170));
+          expect(
+            bar1.top,
+            greaterThanOrEqualTo(viewerRect.top),
+            reason: 'expanded bar fits vertically in the windowed viewer',
+          );
+          expect(bar1.bottom, lessThanOrEqualTo(viewerRect.bottom - 7));
+          expect(_k('viewer-focus-clear'), findsOneWidget);
+          expect(_k('viewer-focus-exit'), findsOneWidget);
+          // Toggles remain tappable (exit focus, coverage off).
+          await tester.tap(_k('viewer-focus-exit'));
+          await tester.pump();
+          expect(h.viewer.focusModeEnabled, isFalse);
+          await tester.tap(_k('viewer-coverage-toggle'));
+          await tester.pump();
+          expect(h.viewer.coverageEnabled, isFalse);
+          expect(_k('viewer-analysis-bar'), findsOneWidget);
+          // Windowed has no standalone 退出全屏; 全屏 re-enter control unchanged.
+          expect(_k('live-exit-fullscreen'), findsNothing);
+          expect(_k('live-enter-fullscreen'), findsOneWidget);
+        },
+        size: size,
+        textScale: textScale,
+      );
+    }
+
+    _liveTest(
+      'analysis bar hidden for archive (windowed HUD + terminal dock) and idle; archive has no focus/coverage/return controls',
+      (tester, h) async {
+        expect(_k('viewer-analysis-bar'), findsNothing, reason: 'idle');
+        expect(_k('viewer-return-device-view'), findsNothing);
+        await _tapKey(tester, 'live-mode-archive');
+        await _startTask(tester, h);
+        expect(_k('live-hud-panel'), findsOneWidget);
+        expect(_k('viewer-analysis-bar'), findsNothing, reason: 'archive HUD');
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(_k('viewer-coverage-toggle'), findsNothing);
+        expect(_k('viewer-return-device-view'), findsNothing);
+        await _pushTelemetry(tester, h, _telem());
+        await _stopTask(tester, h);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-terminal-dock'), findsOneWidget);
+        expect(
+          _k('viewer-analysis-bar'),
+          findsNothing,
+          reason: 'archive terminal dock',
+        );
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(_k('viewer-coverage-toggle'), findsNothing);
+      },
     );
   });
 

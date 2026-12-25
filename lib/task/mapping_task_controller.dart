@@ -3,15 +3,18 @@ import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../acquisition/capture_acquisition.dart';
 import '../core/task_naming.dart';
 import '../engine/engine_models.dart';
 import '../engine/mapping_bridge.dart';
 import '../files/file_manager_service.dart';
+import '../viewer/coverage_analyzer.dart';
 import '../viewer/pcd_file_parser.dart';
 import '../viewer/point_cloud_viewer.dart';
 import '../viewer/trajectory.dart';
+import '../viewer/viewer_pose.dart';
 import 'task_phase.dart';
 
 /// Application-level state machine for one live acquisition / mapping task.
@@ -45,7 +48,17 @@ class MappingTaskController extends ChangeNotifier {
        _now = now ?? DateTime.now,
        _replaySpeed = replaySpeed,
        _ownsViewer = viewer == null,
-       _viewer = viewer ?? PointCloudViewerController(parser: PcdFileParser());
+       _viewer = viewer ?? PointCloudViewerController(parser: PcdFileParser()) {
+    // Manual camera drag leaves device-follow in the viewer; keep the task's
+    // followPose flag/UI in sync (the viewer calls this with false).
+    _viewer.onFollowEnabledChanged = _handleViewerFollowChanged;
+  }
+
+  void _handleViewerFollowChanged(bool enabled) {
+    if (_followPose == enabled) return;
+    _followPose = enabled;
+    notifyListeners();
+  }
 
   final MappingBridge _bridge;
   final CaptureAcquisition _acquisition;
@@ -155,8 +168,8 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.24.0';
-  int _build = 33;
+  String _version = '0.25.0';
+  int _build = 34;
 
   // --- import-test replay state -------------------------------------------------------------
   String? _lastReplayPath;
@@ -875,20 +888,55 @@ class MappingTaskController extends ChangeNotifier {
     if (path == null || path.isEmpty) return;
     _trajectoryReading = true;
     try {
-      final points = await TrajectoryCsv.readFile(path);
+      // 0.25: full pose rows (position + optional qx..qw + optional gravity).
+      // Old CSVs still parse — rows without attitude/gravity simply fall back
+      // to the legacy position-only follow.
+      final poses = await TrajectoryCsv.readPosesFile(path);
       if (_disposed || seq != _taskSeq) return;
-      // Latest tracked pose drives the live follow view (0.23): pivot/centre
-      // moves with the operator and the local ≈5 m window stays anchored on
-      // them. Stored even when follow is off so toggling ON catches up at once.
-      if (points.isNotEmpty) {
-        _viewer.updateLivePose(points.last);
+      final points = <vm.Vector3>[for (final pose in poses) pose.position];
+      if (poses.isNotEmpty) {
+        final last = poses.last;
+        // Raw position first: drives the legacy position-follow when no full
+        // device pose exists (and is ignored by the pose camera when active).
+        _viewer.updateLivePose(last.position);
+        if (last.hasDevicePose) {
+          _viewer.updateDevicePose(
+            ViewerDevicePose(
+              position: last.position,
+              orientation: last.orientation,
+              gravityWorld: last.gravityWorld,
+              timestamp: last.time,
+            ),
+          );
+        }
       }
-      if (points.length != _trajectoryPointCount) {
-        _trajectoryPointCount = points.length;
-        if (points.length >= 2) {
+      if (poses.length != _trajectoryPointCount) {
+        _trajectoryPointCount = poses.length;
+        if (poses.length >= 2) {
           _viewer.setTrajectory(points);
           notifyListeners();
         }
+      }
+      // Coverage Heatmap inputs (viewer axes): tracked positions+times and the
+      // latest available world gravity. Old CSV without gravity → null →
+      // assessment unavailable (grey), never a fabricated vertical axis.
+      if (poses.isNotEmpty) {
+        final coveragePoses = <CoveragePose>[
+          for (final p in poses)
+            CoveragePose(position: sourceToViewer(p.position), time: p.time),
+        ];
+        vm.Vector3? gravityViewer;
+        for (var i = poses.length - 1; i >= 0; i--) {
+          final g = poses[i].gravityWorld;
+          if (g != null && g.length > 0.5) {
+            gravityViewer = sourceToViewer(g);
+            break;
+          }
+        }
+        _viewer.updateCoverageInputs(
+          poses: coveragePoses,
+          gravityViewer: gravityViewer,
+        );
       }
     } finally {
       _trajectoryReading = false;

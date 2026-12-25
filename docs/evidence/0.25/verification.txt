@@ -1,0 +1,205 @@
+PointTrail / MobileScaner — v0.25.0+34 verification (2026-12-25, Asia/Shanghai)
+================================================================================
+Repo: G:\NewCapture\PointTrail-Flutter
+Commit: v0.25.0+34 — feat(viewer): IMU pose-follow camera, dynamic camera-distance colours, Focus Mode, Coverage Heatmap
+        (feature/live-capture-fusion HEAD; parent 95e486f = v0.24.0+33; exact hash: git log -1)
+Artifacts: releases/mobilescaner-0.25.0-debug.apk (releases/SHA256SUMS.txt; releases dir is git-ignored as in prior releases)
+           source + evidence in this commit; APK SHA-256 2143C5FBDB6F48122D945363B2A62531F5DA9290DB52198B1B6036EA790CFBAA
+Device: ONLY Android emulator Medium_Phone_API_36.1 (x86_64, 2400x1080 landscape).
+        Physical vivo 10AD6A05GG0013P still locked (not tested). No iOS/Web/desktop run.
+
+1) Version / packaging
+-----------------------
+- pubspec.yaml 0.25.0+34; android/app/build.gradle.kts versionName 0.25.0 / versionCode 34;
+  engine default version 0.25.0; task _version 0.25.0 / _build 34; fake bridge/tests updated.
+- Native: :app:externalNativeBuildDebug --offline -> BUILD SUCCESSFUL in 2m 35s
+  (arm64-v8a + x86_64; log build/native-build-0.25.log; 0 errors; only vendored warnings).
+  Packaged strings verified in BOTH ABIs: gravityWorld, gravityValid, gx_mps2,
+  orientation/gravityWorld/gravityValid JSON keys.
+- Final APK: clean rebuild after removing build/app/intermediates + build/app/outputs:
+    cd android; .\gradlew.bat --offline :app:assembleDebug --console=plain
+    -> BUILD SUCCESSFUL in 1m 41s (log build/apk-build-0.25-clean.log)
+  releases/mobilescaner-0.25.0-debug.apk
+    size   = 134,634,306 bytes
+    sha256 = 2143C5FBDB6F48122D945363B2A62531F5DA9290DB52198B1B6036EA790CFBAA
+    zip: zipfile.testzip() = None; compressed entries sum 134,459,349; overhead 175 KB
+    (normal alignment; the earlier incremental 153,265,364 B APK had an 18.8 MB hole and
+    was discarded — same clean-rebuild procedure as 0.24).
+  Installed on emulator with `adb install -r`; app launched; final live replay + post
+  viewer verified on this clean build (see §4).
+
+2) Static checks / formatting
+-----------------------------
+- dart format lib test: "Formatted 85 files (14 changed) in 2.93 seconds." (formatting only;
+  one resulting `curly_braces_in_flow_control_structures` in dynamic_cloud_figure.dart fixed).
+- flutter --no-version-check analyze: "No issues found!" (final).
+- flutter --no-version-check test --reporter compact: 335 tests, ALL PASSED
+  (first full run after P0-P4 integration: 00:48 +335: All tests passed!).
+  NOTE: final whitespace-only format + single-pass CoverageConfig change; suites rerun after
+  changes — see final section below for the last recorded run.
+
+3) New / updated automated suites (test names / counts as run)
+---------------------------------------------------------------
+- test/coverage_analyzer_test.dart             28  (cov-dev: 4 classes, basis, passes,
+                                                   accumulator, tunables, determinism/perf)
+- test/viewer_pose_test.dart                  11  (gravity/tilted up, quaternion yaw,
+                                                   movement fallback, hold-last, smoothing,
+                                                   offset, reject invalid, orbit eye, Euler handoff)
+- test/viewer_color_pipeline_test.dart          8  (continuous ramp opaque, P10/P90 dynamic,
+                                                   EMA, degenerate span, focus modulation, sphere)
+- test/viewer_color_preference_test.dart       4  (prefs round-trip; default still distance;
+                                                   user choice restored; explicit settings win;
+                                                   restoreDefaults persists)
+- test/point_cloud_viewer_controller_test.dart 29  (was 23: + pose-camera pivot/forward/tilt,
+                                                   all points rendered, projection, drag handoff,
+                                                   post activate, resetDevicePose, camera distance
+                                                   dynamic buffer/opaque/camera-move, Focus
+                                                   picking/highlight/dim/re-pick/clear/exit,
+                                                   coverage full-raw-source/unavailable/old-null;
+                                                   old follow tests updated for no-cull)
+- test/point_cloud_viewer_widget_test.dart      8  (+ Focus canvas tap routing, host onTap
+                                                   restored after exit, coverage overlay layer
+                                                   toggle; no point-count change; no polygons)
+- test/viewer_trajectory_test.dart              8  (was 4: old 12-col → orientation but no
+                                                   gravity; new 15-col; malformed/NaN; readPosesFile)
+- test/engine/mapping_bridge_test.dart         (+ 0.25 telemetry orientation/gravity/valid +
+                                                   old missing-key defaults; version 0.25.0/34)
+- test/task/mapping_task_controller_test.dart  24  (+ 15-col CSV → pose camera + coverage inputs,
+                                                   all preview points rendered, drag → followPose
+                                                   false, return; old 12-col legacy assertion)
+- test/live_mapping_page_test.dart             44  (was 38: analysis bar toggles/status/legend,
+                                                   full-pose CSV + manual drag + 回到设备视角,
+                                                   legacy no-gravity grey legend, windowed 3 sizes,
+                                                   archive/idle absence; toast relocation)
+- test/files/pcd_viewer_page_test.dart         27  (was 23: 4 colour chips + cameraDistance
+                                                   selection; old sidecar stays global/unavailable;
+                                                   new sidecar pose+coverage+focus+return; reload
+                                                   new↔old no stale pose; 800x360@1.3x compact bar)
+- test/viewer_settings_test.dart               12  (4 modes incl. 相机距离; both layouts; default
+                                                   distance; switch preserves perspective/density)
+- test/license/settings_page_test.dart          7  (0.25.0 / Build 34)
+- Existing suites (acquisition, task, engine, viewer, files, license, root) all pass.
+
+4) Real replay + emulator evidence (final clean APK unless noted)
+----------------------------------------------------------------
+Replay source: Downloads/test_replay.zz (67.5 MB) imported via 文件 → 导入 as
+`test_replay (7).zz`; 回放测试 at default 0.75x; total 51666 packets, ~34 s.
+- First attempt with old copy `test_replay (6).zz` (previous session copy): 21,948 points,
+  only 15 tracked rows, 0 valid matches — REJECTED / not used as evidence.
+- Clean run `test_replay (7).zz` (cache L_20261225_073625_H):
+  telemetry: pointReceived=44982, imuReceived=4560, pointAccepted=44982, imuAccepted=4560,
+             invalid=0, imuDuplicateTimestamps=0, pointDuplicatePackets=0, outOfOrder=0
+  result card: 272,580 points, 736 valid matches, 69.6 ms, elapsed 00:32
+  trajectory: 224 data rows; 205 tracked (91.5%); 205/205 tracked rows with non-zero gravity;
+              tracked t=2.0..22.7 s; pos range x[-1.73,0.55] y[-4.60,2.98] z[-0.54,-0.004] m.
+  first tracked row gravityWorld = (3.8773, 1.4633, -8.8905) m/s^2 (down; NOT z-up assumption).
+  sidecar copy: L_20261225_073625_H_trajectory.csv; final PCD: L_20261225_073625_H.pcd (4,361,439 B)
+  Post display: 原始 272,580 · 显示 110,247 (default ultra 0.08 m); rendered==display in follow.
+- Device-forward / quaternion calibration on the 205 tracked rows:
+  94 displacement windows (~0.6 s, >0.08 m):
+    body->world +X: mean cos +0.624, positive 91%   (chosen: kDeviceForwardBodyAxis=+X)
+    body->world +Z: +0.609 (ambiguous: gravity estimate tilted ~25 deg; projected +X/+Z ~23 deg apart)
+    body->world +Y: +0.102
+    inverse convention +X: -0.529
+  Real turn sequence consistent: t7 yaw -73° forward ≈ +viewer Z with +Z motion; t13 yaw +34°.
+- Coverage calibration on the SAME real data (272,580 raw points, 205 tracked poses, gravity,
+  673 candidate cells, R_eval=7.02 m, baseline=-8.01 m, trajectoryPassCount=1,
+  no truncation; JIT, desktop test runner):
+    viewer/library default pass=2:  sufficient 0  / weak 387 / red 37 / grey 249   (04-...png)
+    viewer calibrated pass=1:       sufficient 76 / weak 311 / red 37 / grey 249   (10-...png)
+    (other tested: pass1+near0.8 => 94/293/37/249; pass1+thr60 => 77/310/37/249;
+     pass1+cell1.5 => 35/174/23/156/388 cells; R=7.02)
+  => viewer default `_coverageConfig = CoverageConfig(sufficientPassCount: 1)`; analyzer library
+     default remains 2. Real continuous walk = one global time-gap pass, so pass=2 gave 0 green.
+  Analysis timing: 34-76 ms cold/warm for 272,580 pts + 205 poses (JIT desktop).
+- Emulator UI verified interactively (screenshots 01-13 in this directory):
+  01 live pose camera (all cloud, full trajectory; analysis bar 聚焦/热力; no return button while follow ON)
+  02 manual drag → follow OFF, orbit handoff, `回到设备视角` appears (task.followPose=false)
+  03 tap 回到设备视角 → device pose camera restored, button gone
+  04 heatmap orbit, pre-calibration pass=2 (0/387/37/249)
+  05 Focus + heatmap + camera distance in orbit: 已选中 153 点; dims rest; all points drawn
+  06 pure camera-distance dynamic colours: yellow near → blue → dark blue; opaque
+  07 windowed live with expanded Focus + heatmap legend; bar above tools, no overflow
+  08 显示设置 four colour chips; 相机距离 selected
+  09 post viewer opened on L_20261225_073625_H.pcd: initial device pose camera, camera-distance
+     preference persisted across live→post, analysis bar, four tools; 原始 272,580 / 显示 110,247
+  10 final build post, drag to orbit, heatmap calibrated counts 76/311/37/249 + 非完成率 note +
+     `回到设备视角`; camera-distance colours update with real camera position
+  11 final build post Focus: 已选中 46 点; local cluster highlighted, rest dimmed/desaturated; no filter
+  12 final build post after 回到设备视角 (Focus still on): pose restored; horizontal heatmap grid
+     edge-on (line at bottom) — known v1 presentation limit; drag to orbit for grid
+  13 final build post initial pose view + heatmap: same edge-on grid; overlay is world-aligned
+- Final clean-APK live re-run: see last section (added after replay completes).
+
+5) Compatibility / regressions checked
+--------------------------------------
+- Old 12-col CSV (no gravity): TrajectoryCsv.parsePoses yields orientation (existing qx..qw) but
+  gravityWorld null → hasDevicePose false → viewer keeps 0.24 position-only follow in live and
+  global 3x free view in post (no device pose camera, no fake gravity; heatmap grey unavailable
+  with reason; no 回到设备视角). Covered by controller/task/post/live tests and old fixtures.
+- Old PCD/trajectory/archives untouched; no loader/file-manager changes; no new dependencies;
+  original distance/height/flat colour modes and defaults unchanged; selection/polygon + double-tap
+  pivot in free view unchanged; Focus is independent of _selectedIndices.
+- 0.24 local-sphere render cull + trajectory truncation intentionally removed (all active points /
+  full trajectory); existing follow-range tests updated to assert ALL points still rendered
+  (standard 5m / indoor 1m / outdoor 10m, ring/axis/bounds unchanged, display/source counts full).
+- Replay reload new→old→new: resetDevicePose prevents stale pose/return button; heatmap recalculated
+  with new inputs (refreshCoverageNow after updateCoverageInputs when enabled).
+- Windowed post uses compact analysis bar (omits R≈ caption; all buttons/status/4 counts/非完成率 note
+  retained); live fullscreen/full post show R caption. 800x360@1.3x / 914x411 / 1280x720 no overflow.
+
+6) Known limits (not hidden)
+----------------------------
+- Only Android emulator; no physical device, no iOS/Web/desktop/HarmonyOS execution.
+- Replay is emulator-timing sensitive; one old-copy attempt failed (rejected above), imported original ran
+  cleanly once (205 tracked). No uiautomator during capture; single run of final live replay.
+- Device forward +X calibrated on this Mid-360/IMU rig (91% positive windows); configurable in
+  ViewerPoseTrackerConfig.forwardAxisBody but no UI; device-position offset configurable (default 0),
+  no UI calibration.
+- Pose camera has no near clipping (per requirement all points participate); points behind the
+  orthographic camera still project mirrored. Perspective mode is optional, no depth sort.
+- Coverage v1 is a local heuristic evidence assessment, NOT completion; no target model, per-point
+  observation counts/poses/incidence/normals/quality; 2D whole-column cells; 1 m cells; thresholds
+  heuristic/calibrated only on this replay; viewer pass=1 calibration; no overall percentage.
+  Horizontal heatmap grid is nearly edge-on in device-follow horizontal view (12/13); Orbit/top-down
+  is the useful view. Native per-observation statistics remain future work.
+- Focus radius adjustable via API (0.6 m initial) but no UI slider/chips this round.
+- No golden tests / FPS curve / Dart MCP hot reload; performance from unit timings + replay logs.
+
+7) Final reruns after last code/format changes + final clean-APK live replay
+----------------------------------------------------------------------------
+- dart format --output=none --set-exit-if-changed lib test
+    -> Formatted 85 files (0 changed) in 2.69 seconds.
+- flutter --no-version-check analyze
+    -> No issues found! (ran in 5.8s)
+- flutter --no-version-check test --reporter compact (final, after format + pass-1 config)
+    -> 00:46 +335: All tests passed!  (log: build/full-test-025-final.log)
+- Reinstalled the clean-rebuilt APK (134,634,306 B, SHA 2143C5...0CFBAA) with adb install -r;
+  force-stopped + launched; navigated: 文件 → test_replay (7).zz → 回放测试 (0.75x).
+  NO uiautomator dumps / screenshots during capture; only run-as reads + logcat.
+  Final clean-APK replay (L_20261225_074816_H):
+    telemetry: pointReceived=45870, imuReceived=4550, pointAccepted=45870, imuAccepted=4550,
+               invalid=0, imuDuplicateTimestamps=0, pointDuplicatePackets=0, outOfOrder=0
+    result card screenshot 00: 279,110 points, 742 valid matches, 171.0 ms, elapsed 00:35
+    saved PCD 4,465,919 B (docs/evidence/0.25/L_20261225_074816_H.pcd)
+    trajectory: 227 data rows; 207 tracked (91.2%); 207/207 tracked rows with non-zero gravity;
+                first tracked t=2.1 pos (0.0225,0.0008,-0.0044) g=(3.9040,0.9352,-8.9499);
+                last tracked t=22.7 pos (-1.6542,2.9920,-0.2643) g=(3.9140,1.0990,-8.9269)
+    post-capture live screenshots (docs/evidence/0.25/):
+      01-live-pose-follow.png        final clean APK, pose camera, all points, camera-distance
+                                     colour preference persisted, analysis bar (focus/heat)
+      04b-final-live-heatmap-orbit.png  drag→orbit, heatmap ON:
+                                     sufficient 78 / weak 325 / noEvidence 39 / unknown 263,
+                                     R≈7.2 m · 1.0 m grid, '局部覆盖评估 · 非完成率', 回到设备视角 shown
+      05b-final-live-focus-heatmap.png  Focus ON + tap: '已选中 295 点', local highlight, rest
+                                     dimmed/desaturated, all points still drawn; heat + camera distance kept
+      13b-final-live-heatmap-pose-edge-on.png  pose view + heatmap: horizontal grid edge-on (known
+                                     presentation limit; Orbit/top-down shows it)
+    Final clean APK evidence set: 00, 01, 04b, 05b, 13b. (02–13 were captured on 0.25 builds
+    with identical Dart/native code before clean repackaging; 09–13 on the pass-1 calibrated build;
+    04 is the pre-calibration pass-2 run; see README §3.)
+- Replay result card background confirms camera-distance colour mode persisted across app restart
+  and into the new live task (yellow near → blue/dark blue far), initial pose camera, analysis bar.
+- Clean APK zip: file 134,634,306 B; uncompressed 187,542,282; compressed entries 134,459,349;
+  overhead 175 KB; zipfile.testzip() None; both packaged libpointtrail_jni.so contain gravity strings.
+- No other changes after this run except documentation/release copies (no Dart/native code changes).

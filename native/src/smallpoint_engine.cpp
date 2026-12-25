@@ -79,6 +79,9 @@ struct Engine::Impl {
         if(!estimator.kf.x.position.allFinite()||!estimator.kf.x.rotation.allFinite()||!estimator.kf.P.allFinite())throw std::runtime_error("Small Point-LIO non-finite filter state");
         if(points.size()>=10)mapReady=true;
         ++frames;out.position=estimator.kf.x.position;out.orientation=Eigen::Quaterniond(estimator.kf.x.rotation).normalized();out.effective=accepted;
+        // kf.x.gravity is the world-frame gravity acceleration estimated by the ESKF
+        // (velocity update: rotation*acceleration + gravity); it is seeded at initialization.
+        out.gravityWorld=estimator.kf.x.gravity;out.gravityValid=out.gravityWorld.allFinite();
         if(!dynamicReady){
             if(frames>=10&&accepted>=50){
                 estimator.ivox=std::make_shared<small_point_lio::SmallIVox>(parameters.map_resolution,parameters.map_capacity);
