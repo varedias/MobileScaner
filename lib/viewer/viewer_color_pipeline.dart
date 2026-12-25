@@ -2,40 +2,62 @@ import 'dart:math' as math;
 
 import 'package:vector_math/vector_math_64.dart' as vm;
 
-/// Render-layer colour helpers for 0.25. Nothing here mutates point data:
-/// inputs are distances / existing ARGB ints, outputs are ARGB ints written to
-/// the painter's colour buffer.
+/// Render-layer colour helpers. Nothing here mutates point data: inputs are
+/// distances / existing ARGB ints, outputs are ARGB ints written to the
+/// painter's colour buffer.
 
-/// Three colour stops for the dynamic **camera-distance** mode:
-/// near = bright yellow, mid = blue, far = dark blue. Interpolated continuously
-/// (no fixed distance bands / hard switches), alpha always 0xFF.
+/// Colour stops for the redesigned dynamic **camera-distance** ramp (0.26):
+///
+/// * near  → vivid bright yellow `#FFE600` (high saturation/brightness)
+/// * ~0.22 → bright cyan bridge (keeps the yellow→blue transition vivid; no
+///   muddy olive/grey segment as a plain RGB yellow→blue lerp would give)
+/// * 0.50  → saturated blue `#1E6BFF`
+/// * ~0.78 → lighter blue
+/// * far   → clear light blue `#AFD6FF` (still clearly blue & visible, never
+///   white or transparent)
+///
+/// The ramp is continuous piecewise-linear RGB over these stops: no fixed
+/// distance bands, no hard switch at any threshold, alpha is always 0xFF.
+/// Callers pass normalised `t = (d − near) / (far − near)` from the dynamic
+/// P10/P90 anchors (see [CameraDistanceColorMapper]).
 class CameraDistanceColors {
   const CameraDistanceColors._();
 
-  static const int nearArgb = 0xFFFFE84D; // bright yellow
-  static const int midArgb = 0xFF2F7BFF; // blue
-  static const int farArgb = 0xFF0B1F5C; // dark blue
+  static const int nearArgb = 0xFFFFE600; // vivid bright yellow (255,230,0)
+  static const int cyanArgb = 0xFF4AEBFF; // bright cyan bridge (74,235,255)
+  static const int midArgb = 0xFF1E6BFF; // saturated blue (30,107,255)
+  static const int lightMidArgb = 0xFF66B0FF; // lighter blue (102,176,255)
+  static const int farArgb = 0xFFAFD6FF; // light blue (175,214,255)
 
-  /// ARGB for normalised t in [0, 1]: 0 → bright yellow, 0.5 → blue, 1 → dark
-  /// blue; continuous piecewise-linear RGB interpolation, always opaque.
+  /// Ordered stops (t, ARGB) for [at] and the legend gradient.
+  static const List<int> legendArgb = <int>[
+    nearArgb,
+    cyanArgb,
+    midArgb,
+    lightMidArgb,
+    farArgb,
+  ];
+
+  static const List<double> _stopT = <double>[0.0, 0.22, 0.50, 0.78, 1.0];
+  static const List<int> _stopArgb = legendArgb;
+
+  /// ARGB for normalised t in [0,1] over the continuous 5-stop ramp; clamps
+  /// out-of-range/non-finite t, always opaque.
   static int at(double t) {
     final tt = t.isFinite ? t.clamp(0.0, 1.0) : 0.0;
-    final n = _rgb(nearArgb);
-    final m = _rgb(midArgb);
-    final f = _rgb(farArgb);
-    final int r, g, b;
-    if (tt <= 0.5) {
-      final u = tt * 2.0;
-      r = _lerp(n[0], m[0], u);
-      g = _lerp(n[1], m[1], u);
-      b = _lerp(n[2], m[2], u);
-    } else {
-      final u = (tt - 0.5) * 2.0;
-      r = _lerp(m[0], f[0], u);
-      g = _lerp(m[1], f[1], u);
-      b = _lerp(m[2], f[2], u);
+    // Find segment [i, i+1] containing tt.
+    var i = 0;
+    while (i < _stopT.length - 2 && tt > _stopT[i + 1]) {
+      i++;
     }
-    return 0xFF000000 | (r << 16) | (g << 8) | b;
+    final t0 = _stopT[i], t1 = _stopT[i + 1];
+    final u = t1 <= t0 ? 0.0 : ((tt - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    final a = _rgb(_stopArgb[i]);
+    final b = _rgb(_stopArgb[i + 1]);
+    final r = _lerp(a[0], b[0], u);
+    final g = _lerp(a[1], b[1], u);
+    final bl = _lerp(a[2], b[2], u);
+    return 0xFF000000 | (r << 16) | (g << 8) | bl;
   }
 
   static int _lerp(int a, int b, double t) =>
@@ -136,50 +158,45 @@ class CameraDistanceColorMapper {
 }
 
 /// Focus Mode colour modulation applied on top of the base colour (either a
-/// static viewer colour list or the dynamic camera-distance colour).
+/// static height/flat colour or the dynamic camera-distance colour).
 ///
-/// * focused → clearly highlighted (mix toward a warm bright highlight).
-/// * non-focused → dimmed / desaturated, **still opaque and still drawn**.
+/// 0.26 redesign:
+/// * focused → **vivid bright cyan** `#45F2FF` directly (high saturation &
+///   brightness; the previous warm-white *mix* turned bluish base colours into
+///   grey/pale highlights, which the user rejected). Alpha FF.
+/// * non-focused → **keep the underlying colour relationship** (distance /
+///   height / flat hue), only reduce visual weight: brightness × [dimBrightness]
+///   with a small saturation reduction ([dimSaturation] = 0.92, so hues stay
+///   vivid and the cloud does not turn grey). Alpha FF.
 ///
-/// Alpha is always 0xFF: Focus never hides points.
+/// Focus never hides points; every active point is still drawn opaque.
 class FocusColorModulator {
   const FocusColorModulator._();
 
-  static const int highlightArgb = 0xFFFFF4B8; // warm bright highlight
+  /// Vivid bright cyan highlight used for focused points (79,242,255).
+  static const int highlightArgb = 0xFF45F2FF;
 
-  /// Mix factor toward [highlightArgb] for focused points.
-  static const double highlightMix = 0.62;
+  /// Brightness retained for non-focused points (visual weight reduced, but
+  /// the base hue is preserved — not converted to grey).
+  static const double dimBrightness = 0.42;
 
-  /// Brightness / saturation retained for non-focused points.
-  static const double dimBrightness = 0.46;
-  static const double dimSaturation = 0.55;
+  /// Saturation retained for non-focused points (0.92 → hue stays clear).
+  static const double dimSaturation = 0.92;
 
   static int apply(int baseArgb, {required bool focused}) {
+    if (focused) return highlightArgb;
     final r = (baseArgb >> 16) & 0xFF;
     final g = (baseArgb >> 8) & 0xFF;
     final b = baseArgb & 0xFF;
-    final int rr, gg, bb;
-    if (focused) {
-      final hr = (highlightArgb >> 16) & 0xFF;
-      final hg = (highlightArgb >> 8) & 0xFF;
-      final hb = highlightArgb & 0xFF;
-      rr = _mix(r, hr, highlightMix);
-      gg = _mix(g, hg, highlightMix);
-      bb = _mix(b, hb, highlightMix);
-    } else {
-      final lum = (0.2126 * r + 0.7152 * g + 0.0722 * b);
-      final sr = lum + (r - lum) * dimSaturation;
-      final sg = lum + (g - lum) * dimSaturation;
-      final sb = lum + (b - lum) * dimSaturation;
-      rr = (sr * dimBrightness).round().clamp(0, 255);
-      gg = (sg * dimBrightness).round().clamp(0, 255);
-      bb = (sb * dimBrightness).round().clamp(0, 255);
-    }
+    final lum = (0.2126 * r + 0.7152 * g + 0.0722 * b);
+    final sr = lum + (r - lum) * dimSaturation;
+    final sg = lum + (g - lum) * dimSaturation;
+    final sb = lum + (b - lum) * dimSaturation;
+    final rr = (sr * dimBrightness).round().clamp(0, 255);
+    final gg = (sg * dimBrightness).round().clamp(0, 255);
+    final bb = (sb * dimBrightness).round().clamp(0, 255);
     return 0xFF000000 | (rr << 16) | (gg << 8) | bb;
   }
-
-  static int _mix(int a, int b, double t) =>
-      (a + (b - a) * t).round().clamp(0, 255);
 }
 
 /// Immutable snapshot of Focus Mode state (world-space fixed sphere).
@@ -226,6 +243,6 @@ class ViewerFocusState {
   );
 }
 
-/// Default Focus neighbourhood radius (user requirement: initially 0.6 m,
-/// adjustable later).
-const double kViewerFocusDefaultRadiusMeters = 0.6;
+/// Default Focus neighbourhood radius (0.26: enlarged from 0.6 m to 1.2 m;
+/// real 3D world-space distance, adjustable via `setFocusRadius` / config).
+const double kViewerFocusDefaultRadiusMeters = 1.2;

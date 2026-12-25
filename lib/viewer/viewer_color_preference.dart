@@ -2,9 +2,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'viewer_settings.dart';
 
-/// Persists the user's selected colour mode (0.25: the new `相机距离` mode is a
-/// separate option; switching to it is a deliberate user choice and is saved
-/// across sessions / live & post viewers).
+/// Persists the user's selected colour mode (0.26: `距离着色` is the redesigned
+/// dynamic camera-distance ramp; old saved values remain valid, and a 0.25
+/// `cameraDistance` value is simply ignored → defaults back to `距离着色`).
 ///
 /// All storage failures are swallowed: a missing plugin (unit tests) or a
 /// storage error must never break the viewer; the in-memory mode still applies.

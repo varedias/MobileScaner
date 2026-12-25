@@ -9,6 +9,8 @@ library;
 
 import 'package:flutter/painting.dart';
 
+import 'viewer_color_pipeline.dart';
+
 // ---------------------------------------------------------------------------
 // Tuning constants (centralised)
 // ---------------------------------------------------------------------------
@@ -45,14 +47,10 @@ const String kViewerSnapshotFileName = 'pointtrail_viewer_snapshot.pcd';
 /// Flat-colour mode colour (Capture default points are white).
 const int kViewerFlatColorArgb = 0xFFFFFFFF;
 
-/// Capture's distance legend stops (Material blue → cyan → green → yellow → red).
-const List<int> kDistanceLegendColors = <int>[
-  0xFF2196F3,
-  0xFF00BCD4,
-  0xFF4CAF50,
-  0xFFFFEB3B,
-  0xFFF44336,
-];
+/// 0.26 distance legend stops: the same vivid yellow → cyan → saturated blue →
+/// lighter blue → light blue ramp used by the dynamic camera-distance colouring
+/// (`CameraDistanceColors`), not the legacy blue→red rainbow.
+const List<int> kDistanceLegendColors = CameraDistanceColors.legendArgb;
 
 /// Teal → orange Z-height ramp stops (same colours as the legacy native legend).
 const List<int> kHeightLegendColors = <int>[0xFF1FC7D9, 0xFFFFA63B];
@@ -101,15 +99,13 @@ const ViewerDensity kViewerDefaultDensity = ViewerDensity.ultra;
 
 /// How display points are coloured. Default is Capture's distance colouring.
 enum ViewerColorMode {
+  /// 0.26 redesigned distance colouring: **dynamic camera distance**
+  /// (`d = ‖P − C‖`, C = real camera position), continuous ramp
+  /// vivid yellow → cyan bridge → saturated blue → light blue, with dynamic
+  /// P10/P90 anchors + smoothing. This is the default mode.
   distance('距离着色'),
   height('高度着色'),
-  flat('单色'),
-
-  /// 0.25: dynamic colour from the **current camera world position**
-  /// (`d = ‖P − C‖`, bright yellow → blue → dark blue, continuous ramp with
-  /// dynamic P10/P90 anchors). Separate from [distance] (static origin/radial
-  /// Capture colouring), which keeps its original meaning.
-  cameraDistance('相机距离');
+  flat('单色');
 
   const ViewerColorMode(this.label);
 
@@ -308,13 +304,13 @@ ViewerLegend viewerLegendFor({
 }) {
   switch (mode) {
     case ViewerColorMode.distance:
-      final lo = minDistance.toStringAsFixed(2);
-      final hi = maxDistance.toStringAsFixed(2);
-      return ViewerLegend(
-        text: '距离着色 · $lo ~ $hi m',
+      // 0.26: dynamic P10/P90 camera-distance ramp; no fixed metre thresholds
+      // in the legend (the actual anchors are runtime scene statistics).
+      return const ViewerLegend(
+        text: '距离着色 · 近亮黄 → 蓝 → 远浅蓝',
         colors: kDistanceLegendColors,
-        lowLabel: '近 $lo m',
-        highLabel: '远 $hi m',
+        lowLabel: '近',
+        highLabel: '远',
       );
     case ViewerColorMode.height:
       return ViewerLegend(
@@ -327,20 +323,9 @@ ViewerLegend viewerLegendFor({
         text: '单色 · #FFFFFF',
         colors: kFlatLegendColors,
       );
-    case ViewerColorMode.cameraDistance:
-      return const ViewerLegend(
-        text: '相机距离 · 近亮黄 → 蓝 → 远暗蓝',
-        colors: kCameraDistanceLegendColors,
-        lowLabel: '近',
-        highLabel: '远',
-      );
   }
 }
 
-/// Camera-distance mode legend stops (bright yellow → blue → dark blue),
-/// matching `CameraDistanceColors` in `viewer_color_pipeline.dart`.
-const List<int> kCameraDistanceLegendColors = <int>[
-  0xFFFFE84D,
-  0xFF2F7BFF,
-  0xFF0B1F5C,
-];
+/// Backwards-compatible alias for the old 0.25 legend constant name; points to
+/// the redesigned yellow→blue→light-blue distance ramp.
+const List<int> kCameraDistanceLegendColors = kDistanceLegendColors;

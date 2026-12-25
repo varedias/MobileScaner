@@ -42,10 +42,12 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     required Listenable repaint,
     bool Function()? perspectiveBuilder,
     vm.Matrix4? Function()? matrixOverrideBuilder,
+    bool Function()? depthClipBuilder,
   }) : _figuresBuilder = figuresBuilder,
        _boundsBuilder = boundsBuilder,
        _usePerspective = perspectiveBuilder ?? (() => config.perspective),
        _matrixOverrideBuilder = matrixOverrideBuilder,
+       _depthClip = depthClipBuilder ?? (() => false),
        super(repaint: repaint) {
     scenePainterCreations++;
   }
@@ -62,10 +64,15 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
   /// default). Read on every paint so toggling 透视投影 only needs a repaint.
   final bool Function() _usePerspective;
 
-  /// 0.25: optional full-matrix override for the device-pose camera. Returns
-  /// null when no device pose camera is active → the original orbit/Euler
-  /// matrix path below is used unchanged.
+  /// 0.26: optional full-matrix override for the first-person camera
+  /// (origin / live device-follow). Returns null when no first-person camera is
+  /// active → the original orbit/Euler matrix path below is used unchanged.
   final vm.Matrix4? Function()? _matrixOverrideBuilder;
+
+  /// 0.26: first-person matrices map depth to NDC [−1, 1] (near/far planes), so
+  /// visibility must additionally require z within that range. Free-orbit
+  /// projection keeps its original pixel-space z / viewport behaviour.
+  final bool Function() _depthClip;
 
   final List<Model3D> Function() _figuresBuilder;
   final vm.Aabb3 Function() _boundsBuilder;
@@ -202,11 +209,16 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
 
   @override
   bool isVectorVisible(vm.Vector3 vector) {
+    if (_depthClip()) {
+      // First-person near/far planes (NDC z ∈ [−1,1]) + viewport bounds.
+      if (!(vector.z >= -1.000001 && vector.z <= 1.000001)) return false;
+    } else if (vector.z > _maxDepth) {
+      return false;
+    }
     return vector.x >= -_viewPortWidth &&
         vector.x <= _viewPortWidth &&
         vector.y >= -_viewPortHeight &&
-        vector.y <= _viewPortHeight &&
-        vector.z <= _maxDepth;
+        vector.y <= _viewPortHeight;
   }
 
   @override
@@ -215,7 +227,12 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     if (a.x > _viewPortWidth && b.x > _viewPortWidth) return false;
     if (a.y < -_viewPortHeight && b.y < -_viewPortHeight) return false;
     if (a.y > _viewPortHeight && b.y > _viewPortHeight) return false;
-    if (a.z > _maxDepth || b.z > _maxDepth) return false;
+    if (_depthClip()) {
+      if (a.z < -1.000001 || a.z > 1.000001) return false;
+      if (b.z < -1.000001 || b.z > 1.000001) return false;
+    } else if (a.z > _maxDepth || b.z > _maxDepth) {
+      return false;
+    }
     return true;
   }
 

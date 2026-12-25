@@ -4,7 +4,10 @@ import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/viewer_settings_page.dart';
 import 'package:pointtrail_flutter/ui/widgets/panel_widgets.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_color_pipeline.dart';
+import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
 
 void main() {
   group('ViewerSettings defaults & copyWith', () {
@@ -88,14 +91,17 @@ void main() {
       expect(ViewerColorMode.distance.label, '距离着色');
       expect(ViewerColorMode.height.label, '高度着色');
       expect(ViewerColorMode.flat.label, '单色');
-      // v0.25：第四种着色「相机距离」（枚举顺序保持不变的前三种在前）。
-      expect(ViewerColorMode.cameraDistance.label, '相机距离');
+      // v0.26：着色模式合并回 3 种（距离 / 高度 / 单色）；0.25 的独立
+      // 「相机距离」已并入默认的「距离着色」（动态相机距离色带），不再有该芯片。
       expect(ViewerColorMode.values, <ViewerColorMode>[
         ViewerColorMode.distance,
         ViewerColorMode.height,
         ViewerColorMode.flat,
-        ViewerColorMode.cameraDistance,
       ]);
+      expect(
+        ViewerColorMode.values.any((m) => m.name == 'cameraDistance'),
+        isFalse,
+      );
       expect(ViewerBackground.black.label, '纯黑');
       expect(ViewerBackground.deepBlue.label, '深蓝');
       expect(ViewerDensity.sparse.chipLabel, '稀疏 0.40m');
@@ -105,34 +111,41 @@ void main() {
     });
   });
 
-  group('colour mapping (Capture maths)', () {
-    test('distance colour is HSV hue 240→0 at full saturation/value', () {
-      expect(
-        viewerDistanceColor(0.0),
-        const HSVColor.fromAHSV(1, 240, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(1.0),
-        const HSVColor.fromAHSV(1, 0, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(0.25),
-        const HSVColor.fromAHSV(1, 180, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(0.5),
-        const HSVColor.fromAHSV(1, 120, 1, 1).toColor(),
-      );
-      expect(
-        viewerDistanceColor(0.75),
-        const HSVColor.fromAHSV(1, 60, 1, 1).toColor(),
-      );
-      // Near = pure blue-ish, far = pure red; clamped outside 0..1.
-      expect(viewerDistanceColor(-3).b, 1.0);
-      expect(viewerDistanceColor(9).r, 1.0);
-      expect(viewerDistanceColor(0.0), isNot(viewerDistanceColor(1.0)));
-      expect(viewerDistanceColor(0.5).g, 1.0);
-    });
+  group('colour mapping (v0.26 dynamic camera-distance ramp)', () {
+    test(
+      'distance colour: 5-stop vivid yellow→cyan→blue→lighter blue→light blue ramp (no HSV blue→red rainbow)',
+      () {
+        // 0.26 起「距离着色」= 渲染层动态相机距离色带；旧的径向
+        // viewerDistanceColor（HSV 蓝→红）不再用于距离着色。5 个色标依次为
+        // 亮黄 / 青桥 / 饱和蓝 / 浅一档蓝 / 浅蓝，全部不透明。
+        expect(kDistanceLegendColors, <int>[
+          0xFFFFE600,
+          0xFF4AEBFF,
+          0xFF1E6BFF,
+          0xFF66B0FF,
+          0xFFAFD6FF,
+        ]);
+        expect(CameraDistanceColors.legendArgb, kDistanceLegendColors);
+        expect(CameraDistanceColors.at(0.0), 0xFFFFE600);
+        expect(CameraDistanceColors.at(1.0), 0xFFAFD6FF);
+        expect(CameraDistanceColors.at(0.22), 0xFF4AEBFF);
+        expect(CameraDistanceColors.at(0.50), 0xFF1E6BFF);
+        expect(CameraDistanceColors.at(0.78), 0xFF66B0FF);
+        // 端外 / 非有限值安全夹紧到 [0,1]；始终不透明。
+        expect(CameraDistanceColors.at(-3), CameraDistanceColors.at(0));
+        expect(CameraDistanceColors.at(9), CameraDistanceColors.at(1));
+        expect(CameraDistanceColors.at(double.nan), CameraDistanceColors.at(0));
+        for (final t in const <double>[0.0, 0.1, 0.35, 0.5, 0.66, 0.9, 1.0]) {
+          final argb = CameraDistanceColors.at(t);
+          expect((argb >> 24) & 0xFF, 0xFF, reason: 't=$t 应不透明');
+        }
+        // 近亮黄 ≠ 远浅蓝（不是旧的红→蓝径向映射）。
+        expect(
+          CameraDistanceColors.at(0.0),
+          isNot(CameraDistanceColors.at(1.0)),
+        );
+      },
+    );
 
     test('height colour interpolates teal → orange', () {
       expect(viewerHeightColor(0.0), const Color(0xFF1FC7D9));
@@ -147,7 +160,7 @@ void main() {
 
   group('viewer legend', () {
     test(
-      'distance: text + Capture blue→cyan→green→yellow→red gradient + near/far labels',
+      'distance: v0.26 text 近亮黄 → 蓝 → 远浅蓝 + 5 vivid ramp stops + 近/远 labels (no metres)',
       () {
         final legend = viewerLegendFor(
           mode: ViewerColorMode.distance,
@@ -156,16 +169,24 @@ void main() {
           zMin: -4.46,
           zMax: 37.91,
         );
-        expect(legend.text, '距离着色 · 0.00 ~ 37.91 m');
-        expect(legend.colors, <int>[
-          0xFF2196F3,
-          0xFF00BCD4,
-          0xFF4CAF50,
-          0xFFFFEB3B,
-          0xFFF44336,
-        ]);
-        expect(legend.lowLabel, '近 0.00 m');
-        expect(legend.highLabel, '远 37.91 m');
+        expect(legend.text, '距离着色 · 近亮黄 → 蓝 → 远浅蓝');
+        expect(legend.colors, kDistanceLegendColors);
+        expect(legend.colors, hasLength(5));
+        expect(legend.colors.first, 0xFFFFE600);
+        expect(legend.colors.last, 0xFFAFD6FF);
+        expect(legend.lowLabel, '近');
+        expect(legend.highLabel, '远');
+        // 动态锚点：与 min/max 输入无关（不再显示固定米数阈值）。
+        expect(
+          legend,
+          viewerLegendFor(
+            mode: ViewerColorMode.distance,
+            minDistance: 5,
+            maxDistance: 99,
+            zMin: -5,
+            zMax: 99,
+          ),
+        );
       },
     );
 
@@ -218,40 +239,118 @@ void main() {
     });
   });
 
-  group('v0.24 projection & density defaults (controller)', () {
-    test(
-      'defaults: ultra density + orthographic; setPerspective only flips projection; restoreDefaults resets both',
-      () async {
-        final c = PointCloudViewerController();
-        addTearDown(c.dispose);
-        // 默认：最高密度「超密 0.08m」+ 正交投影（perspective = false）。
-        expect(c.settings.density, ViewerDensity.ultra);
-        expect(kViewerDefaultDensity, ViewerDensity.ultra);
-        expect(c.perspective, isFalse);
+  group(
+    'v0.24–0.26 density / projection / first-person / focus defaults (controller)',
+    () {
+      test(
+        'free orbit defaults: ultra density + orthographic; setPerspective only flips projection; restoreDefaults resets both',
+        () async {
+          final c = PointCloudViewerController();
+          addTearDown(c.dispose);
+          // 默认（自由 Orbit / 旧地图）：最高密度「超密 0.08m」+ 正交投影。
+          expect(c.settings.density, ViewerDensity.ultra);
+          expect(kViewerDefaultDensity, ViewerDensity.ultra);
+          expect(c.perspective, isFalse);
+          expect(c.poseCameraActive, isFalse);
+          // v0.26：Focus 默认半径 1.2m（旧 0.6m）。
+          expect(kViewerFocusDefaultRadiusMeters, 1.2);
+          expect(c.focusState.radiusMeters, 1.2);
 
-        c.setPerspective(true);
-        expect(c.perspective, isTrue);
-        expect(c.settings.density, ViewerDensity.ultra, reason: '投影切换不影响密度');
-        expect(c.settings.colorMode, ViewerColorMode.distance);
-        // 幂等：重复设置同一值无副作用。
-        c.setPerspective(true);
-        expect(c.perspective, isTrue);
-        c.setPerspective(false);
-        expect(c.perspective, isFalse);
+          c.setPerspective(true);
+          expect(c.perspective, isTrue);
+          expect(c.settings.density, ViewerDensity.ultra, reason: '投影切换不影响密度');
+          expect(c.settings.colorMode, ViewerColorMode.distance);
+          // 幂等：重复设置同一值无副作用。
+          c.setPerspective(true);
+          expect(c.perspective, isTrue);
+          c.setPerspective(false);
+          expect(c.perspective, isFalse);
 
-        // 改非默认显示设置 + 透视 → 恢复默认：回超密、回正交。
-        c.setPerspective(true);
-        c.setDisplayDensity(ViewerDensity.sparse);
-        c.setColorMode(ViewerColorMode.height);
-        c.setShowAxes(false);
-        await c.restoreDefaults();
-        expect(c.perspective, isFalse, reason: '恢复默认重置为正交投影');
-        expect(c.settings.density, ViewerDensity.ultra);
-        expect(c.settings.colorMode, ViewerColorMode.distance);
-        expect(c.settings.showAxes, isTrue);
-      },
-    );
-  });
+          // 改非默认显示设置 + 透视 → 恢复默认：回超密、回正交。
+          c.setPerspective(true);
+          c.setDisplayDensity(ViewerDensity.sparse);
+          c.setColorMode(ViewerColorMode.height);
+          c.setShowAxes(false);
+          await c.restoreDefaults();
+          expect(c.perspective, isFalse, reason: '自由 Orbit 恢复默认重置为正交投影');
+          expect(c.settings.density, ViewerDensity.ultra);
+          expect(c.settings.colorMode, ViewerColorMode.distance);
+          expect(c.settings.showAxes, isTrue);
+          expect(c.focusState.radiusMeters, 1.2);
+        },
+      );
+
+      test(
+        'first-person: activatePostDevicePose → origin-first-person + perspective (FOV 65°); setPerspective switches first-person projection; restoreDefaults → first-person perspective; free orbit keeps its own ortho default',
+        () async {
+          final c = PointCloudViewerController();
+          addTearDown(c.dispose);
+          final pose = ViewerDevicePose(
+            position: vm.Vector3(2.0, 1.0, 0.5),
+            orientation: vm.Quaternion.identity(),
+            gravityWorld: vm.Vector3(0, 0, -9.81),
+            timestamp: 1.0,
+          );
+          expect(c.activatePostDevicePose(pose), isTrue);
+          // 原点第一人称：相机在 (0,0,0)，朝向来自末位姿；非设备跟随。
+          expect(c.firstPersonActive, isTrue);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.hasDevicePose, isTrue);
+          expect(c.followEnabled, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.followActive, isFalse);
+          expect(c.pivotViewer.length, closeTo(0, 1e-9));
+          expect(c.pivotSource.length, closeTo(0, 1e-9));
+          expect(c.cameraWorldPositionViewer.length, closeTo(0, 1e-9));
+          expect(c.cameraWorldPositionSource.length, closeTo(0, 1e-9));
+          expect(c.firstPersonCameraPose, isNotNull);
+          expect(c.firstPersonCameraPose!.position.length, closeTo(0, 1e-9));
+          // 设备位姿仍记录真实末位姿位置（供方向 / 参考）。
+          expect(c.deviceCameraPose, isNotNull);
+          expect(c.deviceCameraPose!.position.x, closeTo(2.0, 1e-6));
+          expect(c.deviceCameraPose!.position.y, closeTo(0.5, 1e-6));
+          expect(c.deviceCameraPose!.position.z, closeTo(-1.0, 1e-6));
+          // 第一人称默认透视（FOV 65°）+ 默认基线缩放 3.0×；与自由 Orbit 的
+          // 正交默认互相独立。
+          expect(c.perspective, isTrue);
+          expect(c.firstPersonPerspectiveActive, isTrue);
+          expect(c.firstPersonFovDegrees, 65.0);
+          expect(c.userScale, kViewerDefaultUserScale);
+          // 第一人称下切换透视开关：只影响第一人称偏好。
+          c.setPerspective(false);
+          expect(c.perspective, isFalse);
+          expect(c.firstPersonPerspectiveActive, isFalse);
+          expect(c.poseCameraActive, isTrue, reason: '切换投影不退出第一人称');
+          c.setPerspective(true);
+          expect(c.perspective, isTrue);
+
+          // 第一人称下恢复默认 → 透视（默认开）+ 超密 + 距离着色；仍在第一人称。
+          c.setPerspective(false);
+          c.setDisplayDensity(ViewerDensity.sparse);
+          c.setColorMode(ViewerColorMode.height);
+          await c.restoreDefaults();
+          expect(c.firstPersonActive, isTrue);
+          expect(c.perspective, isTrue, reason: '第一人称恢复默认 → 透视默认开');
+          expect(c.settings.density, ViewerDensity.ultra);
+          expect(c.settings.colorMode, ViewerColorMode.distance);
+
+          // 手动离开第一人称 → 自由 Orbit：正交默认（其自身偏好仍为默认 false）；
+          // 恢复默认回正交；重新进入第一人称 → 第一人称偏好（true）仍保留。
+          c.setFollowEnabled(false);
+          expect(c.firstPersonActive, isFalse);
+          expect(c.hasDevicePose, isTrue);
+          expect(c.perspective, isFalse, reason: '自由 Orbit 默认正交');
+          await c.restoreDefaults();
+          expect(c.perspective, isFalse);
+          c.setFollowEnabled(true);
+          expect(c.firstPersonActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.perspective, isTrue, reason: '回到第一人称恢复其透视偏好');
+        },
+      );
+    },
+  );
 
   group('ViewerSettingsPanel · 透视投影开关（回看「显示」与实时完整面板）', () {
     testWidgets(
@@ -308,21 +407,26 @@ void main() {
             ),
             findsWidgets,
           );
-          // v0.25 着色：四个芯片（距离 / 高度 / 单色 / 相机距离），默认仍选距离着色；
-          // 新芯片由枚举自动生成，两种布局都有、显示浮窗仍无工具按钮。
-          for (final mode in const <String>[
-            'distance',
-            'height',
-            'flat',
-            'cameraDistance',
-          ]) {
+          // v0.26 着色：只 3 个芯片（距离 / 高度 / 单色），由枚举自动生成；
+          // 0.25 的「相机距离 / 相机距离芯片」已移除并并入默认距离着色。
+          for (final mode in const <String>['distance', 'height', 'flat']) {
             expect(
               find.byKey(ValueKey<String>('viewer-color-$mode')),
               findsOneWidget,
               reason: 'viewer-color-$mode',
             );
           }
-          expect(find.text('相机距离'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey<String>('viewer-color-cameraDistance')),
+            findsNothing,
+          );
+          expect(find.text('相机距离'), findsNothing);
+          expect(find.textContaining('%'), findsNothing, reason: '无百分比');
+          expect(find.textContaining('热力'), findsNothing);
+          expect(
+            find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
+            findsNothing,
+          );
           expect(
             tester
                 .widget<PtChoiceChip>(
@@ -330,19 +434,8 @@ void main() {
                 )
                 .selected,
             isTrue,
-            reason: '默认仍为距离着色',
+            reason: '默认仍为距离着色（0.26 动态相机距离色带）',
           );
-          expect(
-            tester
-                .widget<PtChoiceChip>(
-                  find.byKey(
-                    const ValueKey<String>('viewer-color-cameraDistance'),
-                  ),
-                )
-                .selected,
-            isFalse,
-          );
-          expect(find.textContaining('%'), findsNothing, reason: '无百分比');
           // 默认密度：超密 0.08m 选中，其它三档未选中；四档仍只有 4 个。
           expect(
             tester
@@ -438,18 +531,15 @@ void main() {
           await _tapPanelChip(tester, 'viewer-color-height');
           expect(c.settings.colorMode, ViewerColorMode.height);
           expect(c.perspective, isTrue, reason: '切着色不应丢失透视投影状态');
-          // v0.25：切到第四种「相机距离」→ 立即生效（两种布局都含该芯片），
-          // 透视投影 / 密度等其它状态保持。
-          await _tapPanelChip(tester, 'viewer-color-cameraDistance');
-          expect(c.settings.colorMode, ViewerColorMode.cameraDistance);
-          expect(c.perspective, isTrue, reason: '切到相机距离不应丢失透视投影状态');
+          // 切到单色 → 立即生效（两种布局都含该芯片）；透视 / 密度保持。
+          await _tapPanelChip(tester, 'viewer-color-flat');
+          expect(c.settings.colorMode, ViewerColorMode.flat);
+          expect(c.perspective, isTrue, reason: '切到单色不应丢失透视投影状态');
           expect(c.settings.density, ViewerDensity.sparse);
           expect(
             tester
                 .widget<PtChoiceChip>(
-                  find.byKey(
-                    const ValueKey<String>('viewer-color-cameraDistance'),
-                  ),
+                  find.byKey(const ValueKey<String>('viewer-color-flat')),
                 )
                 .selected,
             isTrue,

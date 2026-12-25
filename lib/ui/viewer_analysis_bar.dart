@@ -1,52 +1,48 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
-import '../viewer/coverage_analyzer.dart';
-import '../viewer/coverage_palette.dart';
 import '../viewer/point_cloud_viewer.dart';
 
-/// Shared lightweight analysis toolbar over a point-cloud canvas (v0.25).
+/// Shared lightweight Focus toolbar over a point-cloud canvas (v0.26).
+///
+/// 0.26 removes the Coverage Heatmap completely: there is no heat/coverage
+/// toggle, legend, analyzer/grid input or percentage anywhere in the viewer.
 ///
 ///  * **聚焦** (`viewer-focus-toggle`) — Focus Mode toggle. While enabled a
 ///    status hint (`viewer-focus-status`) explains the current state, plus
 ///    `清除` (`viewer-focus-clear`, enabled once a region is picked) and `退出`
-///    (`viewer-focus-exit`). Focus only highlights/dims colours around the
-///    picked region — it never filters points.
-///  * **热力** (`viewer-coverage-toggle`) — Coverage Heatmap toggle with a
-///    legend card (`viewer-coverage-legend`): 4 class counts from
-///    [CoveragePalette] when available, or a grey `无法判断：<原因>` state for
-///    legacy recordings without gravity/trajectory. Never a percentage.
-///  * **回到设备视角** (`viewer-return-device-view`) — shown only when a valid
-///    device pose exists and the camera has left pose-follow (manual drag);
-///    calls [onReturnToDeviceView] (live: `task.setFollowPose(true)`), or
-///    `controller.setFollowEnabled(true)` when no callback is supplied.
+///    (`viewer-focus-exit`). Focus only highlights the 1.2 m world-space
+///    neighbourhood in vivid cyan and lowers the weight of the rest while
+///    keeping the underlying distance colours — it never filters points.
+///  * **回到第一人称** (`viewer-return-first-person`) — shown only when a valid
+///    device pose exists and the camera has left the first-person view (manual
+///    drag / manual free orbit); calls [onReturnToFirstPerson] (live:
+///    `task.setFollowPose(true)`), or `controller.setFollowEnabled(true)` when
+///    no callback is supplied (live → device-follow first-person; post →
+///    origin first-person).
 ///
 /// Intended placement: bottom-left floating over the viewer canvas. The caller
 /// constrains the width (Wrap handles narrow / 1.3× text without overflow).
 /// Separate from the live 控制 panel, which stays controls-only / zero-data.
 ///
 /// Keys: `viewer-analysis-bar`, `viewer-focus-toggle`, `viewer-focus-status`,
-/// `viewer-focus-clear`, `viewer-focus-exit`, `viewer-coverage-toggle`,
-/// `viewer-coverage-legend`, `viewer-coverage-unavailable`,
-/// `viewer-coverage-legend-sufficient|weak|noEvidence|unknown`,
-/// `viewer-coverage-note`, `viewer-coverage-radius`,
-/// `viewer-return-device-view`.
+/// `viewer-focus-clear`, `viewer-focus-exit`, `viewer-return-first-person`.
 class ViewerAnalysisBar extends StatelessWidget {
   const ViewerAnalysisBar({
     super.key,
     required this.controller,
-    this.onReturnToDeviceView,
+    this.onReturnToFirstPerson,
     this.compact = false,
   });
 
   final PointCloudViewerController controller;
 
-  /// Called by `回到设备视角`. Live passes `() => task.setFollowPose(true)`.
+  /// Called by `回到第一人称`. Live passes `() => task.setFollowPose(true)`.
   /// When omitted the widget calls `controller.setFollowEnabled(true)`.
-  final VoidCallback? onReturnToDeviceView;
+  final VoidCallback? onReturnToFirstPerson;
 
-  /// Tighter paddings/fonts and no radius caption (narrow placements). All
-  /// controls + required texts remain present.
+  /// Tighter paddings/fonts for narrow placements (all controls and the focus
+  /// status remain present).
   final bool compact;
 
   @override
@@ -59,8 +55,10 @@ class ViewerAnalysisBar extends StatelessWidget {
         final focusText = focus.hasSelection
             ? '聚焦中 · ${radius}m · 已选中 ${focus.selectedCount} 点 · 轻点画布重新选择'
             : '聚焦模式 · 轻点画布选择关注区域 · ${radius}m';
+        // 0.26: return to first-person is offered only when a valid device
+        // pose can drive it and the camera is currently in manual free view.
         final showReturn =
-            controller.hasDevicePose && !controller.followEnabled;
+            controller.hasDevicePose && !controller.poseCameraActive;
         return Column(
           key: const ValueKey<String>('viewer-analysis-bar'),
           mainAxisSize: MainAxisSize.min,
@@ -98,28 +96,18 @@ class ViewerAnalysisBar extends StatelessWidget {
                     onTap: () => controller.setFocusMode(false),
                   ),
                 ],
-                _AnalysisPill(
-                  buttonKey: const ValueKey<String>('viewer-coverage-toggle'),
-                  icon: Icons.grid_on_rounded,
-                  label: '热力',
-                  selected: controller.coverageEnabled,
-                  compact: compact,
-                  onTap: () => controller.setCoverageEnabled(
-                    !controller.coverageEnabled,
-                  ),
-                ),
                 if (showReturn)
                   _AnalysisPill(
                     buttonKey: const ValueKey<String>(
-                      'viewer-return-device-view',
+                      'viewer-return-first-person',
                     ),
                     icon: Icons.my_location_rounded,
-                    label: '回到设备视角',
+                    label: '回到第一人称',
                     selected: false,
                     highlighted: true,
                     compact: compact,
                     onTap:
-                        onReturnToDeviceView ??
+                        onReturnToFirstPerson ??
                         () => controller.setFollowEnabled(true),
                   ),
               ],
@@ -143,13 +131,6 @@ class ViewerAnalysisBar extends StatelessWidget {
                 ),
               ),
             ],
-            if (controller.coverageEnabled) ...<Widget>[
-              const SizedBox(height: 5),
-              _CoverageLegendCard(
-                result: controller.coverageResult,
-                compact: compact,
-              ),
-            ],
           ],
         );
       },
@@ -161,7 +142,6 @@ class ViewerAnalysisBar extends StatelessWidget {
 /// contents wrap instead of overflowing in narrow / 1.3× placements.
 class _AnalysisCard extends StatelessWidget {
   const _AnalysisCard({
-    super.key,
     required this.child,
     this.padding = const EdgeInsets.fromLTRB(9, 6, 10, 6),
   });
@@ -211,7 +191,7 @@ class _AnalysisPill extends StatelessWidget {
   final VoidCallback? onTap;
   final bool compact;
 
-  /// Accent-coloured white pill for the `回到设备视角` action.
+  /// Accent-coloured white pill for the `回到第一人称` action.
   final bool highlighted;
 
   @override
@@ -274,148 +254,6 @@ class _AnalysisPill extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Coverage legend card: unavailable (grey + reason) or the 4 evidence classes
-/// with counts + the `局部覆盖评估 · 非完成率` caption. No percentage anywhere.
-class _CoverageLegendCard extends StatelessWidget {
-  const _CoverageLegendCard({required this.result, required this.compact});
-
-  final CoverageResult? result;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final r = result;
-    final available = r != null && r.available;
-    final padding = compact
-        ? const EdgeInsets.fromLTRB(8, 6, 8, 6)
-        : const EdgeInsets.fromLTRB(9, 7, 10, 7);
-    return _AnalysisCard(
-      key: const ValueKey<String>('viewer-coverage-legend'),
-      padding: padding,
-      child: available ? _available(r) : _unavailable(r),
-    );
-  }
-
-  Widget _unavailable(CoverageResult? r) {
-    final reason = r?.reason.trim();
-    final text =
-        '无法判断：${(reason == null || reason.isEmpty) ? '缺少重力/轨迹数据' : reason}';
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _swatch(const Color(CoveragePalette.unknownArgb)),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text(
-            text,
-            key: const ValueKey<String>('viewer-coverage-unavailable'),
-            softWrap: true,
-            style: const TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-              height: 1.3,
-              color: PtColors.muted,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _available(CoverageResult r) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _row(
-          const ValueKey<String>('viewer-coverage-legend-sufficient'),
-          CoverageClass.sufficient,
-          r.sufficientCount,
-        ),
-        const SizedBox(height: 2),
-        _row(
-          const ValueKey<String>('viewer-coverage-legend-weak'),
-          CoverageClass.weak,
-          r.weakCount,
-        ),
-        const SizedBox(height: 2),
-        _row(
-          const ValueKey<String>('viewer-coverage-legend-noEvidence'),
-          CoverageClass.noEvidence,
-          r.noEvidenceCount,
-        ),
-        const SizedBox(height: 2),
-        _row(
-          const ValueKey<String>('viewer-coverage-legend-unknown'),
-          CoverageClass.unknown,
-          r.unknownCount,
-        ),
-        const SizedBox(height: 4),
-        const Text(
-          '局部覆盖评估 · 非完成率',
-          key: ValueKey<String>('viewer-coverage-note'),
-          softWrap: true,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w700,
-            height: 1.25,
-            color: PtColors.info,
-          ),
-        ),
-        if (!compact) ...<Widget>[
-          const SizedBox(height: 1),
-          Text(
-            'R≈${r.evaluationRangeMeters.toStringAsFixed(1)}m · '
-            '${r.cellMeters.toStringAsFixed(1)}m 网格',
-            key: const ValueKey<String>('viewer-coverage-radius'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-              height: 1.25,
-              color: PtColors.muted,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _swatch(Color color) => Container(
-    width: 9,
-    height: 9,
-    margin: const EdgeInsets.only(top: 1),
-    decoration: BoxDecoration(
-      color: color,
-      borderRadius: BorderRadius.circular(2),
-      border: Border.all(color: Colors.black.withValues(alpha: 0.18)),
-    ),
-  );
-
-  Widget _row(Key rowKey, CoverageClass cls, int count) {
-    return Row(
-      key: rowKey,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        _swatch(Color(CoveragePalette.solidArgb(cls))),
-        const SizedBox(width: 6),
-        Text(
-          '${CoveragePalette.label(cls)} $count',
-          style: const TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-            height: 1.25,
-            color: PtColors.textSoft,
-            fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
     );
   }
 }

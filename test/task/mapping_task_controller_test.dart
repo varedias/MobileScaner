@@ -118,7 +118,7 @@ void main() {
       expect(task.matchLabel, '有效匹配');
       expect(_norm(task.outputDirectory!), endsWith('/external/ZZ'));
       expect(Directory(task.outputDirectory!).existsSync(), isTrue);
-      expect(task.version, '0.25.0');
+      expect(task.version, '0.26.0');
       expect(task.phase, TaskPhase.idle);
       expect(task.viewer.hasData, isFalse);
     },
@@ -1059,7 +1059,7 @@ void main() {
     );
 
     test(
-      'v0.25: new 15-column CSV (attitude + gravity) drives the device pose camera & feeds coverage inputs; all preview points remain rendered',
+      'v0.26: new 15-column CSV (attitude + gravity) drives live first-person device-follow: camera at the tracked device position (not the origin), pose.forward from the quaternion, persistence ring/local bounds, manual-drag handoff to the device anchor, return, and final load; all preview points remain rendered',
       () async {
         buildTask(
           snapshotInterval: const Duration(seconds: 30),
@@ -1100,7 +1100,7 @@ void main() {
         );
         await _waitFor(
           () => viewer.poseCameraActive,
-          reason: 'gravity+attitude rows activate the device pose camera',
+          reason: 'gravity+attitude rows activate the first-person camera',
         );
         expect(t.followPose, isTrue);
         expect(viewer.hasDevicePose, isTrue);
@@ -1109,49 +1109,65 @@ void main() {
         expect(pose.forward.y, closeTo(0, 1e-5));
         expect(pose.forward.z, closeTo(-1, 1e-5));
         expect(pose.forward.dot(pose.up), closeTo(0, 1e-6));
-        // Camera at the tracked pose (smoothed toward 4.5 m; first pose snaps).
+        // 0.26 live first-person follows the ACTUAL tracked device position
+        // (source (4..4.5, 0, 1) → viewer (4..4.5, 1, 0)), not the origin.
         expect(pose.position.x, greaterThanOrEqualTo(4.0));
         expect(pose.position.x, lessThanOrEqualTo(4.5));
         expect(pose.position.y, closeTo(1.0, 1e-6));
         expect(pose.position.z, closeTo(0, 1e-6));
+        expect(viewer.poseCameraActive, isTrue);
+        expect(viewer.firstPersonActive, isTrue);
+        expect(viewer.firstPersonFollowingDevice, isTrue);
+        expect(viewer.firstPersonAtOrigin, isFalse);
+        expect(viewer.followActive, isTrue);
+        expect(viewer.followPoseSource, isNotNull);
+        // Effective first-person camera = device position + device attitude.
+        final fp = viewer.firstPersonCameraPose!;
+        expect(fp.position.x, closeTo(pose.position.x, 1e-6));
+        expect(fp.position.y, closeTo(1.0, 1e-6));
+        expect(fp.position.z, closeTo(0, 1e-6));
+        expect(fp.forward.z, closeTo(-1, 1e-5));
+        // Distance-colour camera = the real device position (viewer + source),
+        // never the pivot proxy or the origin.
+        expect(
+          viewer.cameraWorldPositionViewer.x,
+          closeTo(pose.position.x, 1e-6),
+        );
+        expect(viewer.cameraWorldPositionViewer.y, closeTo(1.0, 1e-6));
+        expect(viewer.cameraWorldPositionViewer.z, closeTo(0, 1e-6));
+        expect(
+          viewer.cameraWorldPositionSource.x,
+          closeTo(pose.position.x, 1e-6),
+        );
+        expect(viewer.cameraWorldPositionSource.y, closeTo(0, 1e-6));
+        expect(viewer.cameraWorldPositionSource.z, closeTo(1.0, 1e-6));
+        // Pivot = device position; local range bounds = standard 5 m (±15 at
+        // 3× zoom); no render cull — all three preview points stay rendered.
         expect(viewer.pivotSource.x, closeTo(pose.position.x, 1e-6));
-        // Local range bounds = standard 5 m (15 m half extent at 3×); no cull.
+        expect(viewer.pivotSource.y, closeTo(0, 1e-6));
+        expect(viewer.pivotSource.z, closeTo(1.0, 1e-6));
+        expect(viewer.pivotViewer.x, closeTo(pose.position.x, 1e-6));
+        expect(viewer.pivotViewer.y, closeTo(1.0, 1e-6));
         expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
-        expect(viewer.renderedPointCount, viewer.displayPointCount);
+        expect(viewer.userScale, kViewerDefaultUserScale);
+        expect(viewer.translation, Offset.zero);
+        expect(viewer.perspective, isTrue);
         expect(viewer.renderedPointCount, 3);
-        expect(viewer.sourcePointCount, 3);
-
-        // Coverage inputs were fed from the same trajectory + gravity.
-        viewer.setCoverageEnabled(true);
-        final result = viewer.coverageResult!;
-        expect(
-          result.available,
-          isTrue,
-          reason: 'gravity + ≥2 tracked poses + source points → assessment',
-        );
-        expect(result.totalPointCount, 3);
-        expect(result.upViewer, isNotNull);
-        // viewer up = +Y from gravity (0,-9.81,0) in viewer axes.
-        expect(result.upViewer!.x, closeTo(0, 1e-6));
-        expect(result.upViewer!.y, closeTo(1, 1e-6));
-        expect(result.upViewer!.z, closeTo(0, 1e-6));
-        expect(result.cells, isNotEmpty);
-        expect(
-          result.sufficientCount +
-              result.weakCount +
-              result.noEvidenceCount +
-              result.unknownCount,
-          result.cells.length,
-        );
-        // Coverage overlay does not filter/replace the point cloud.
         expect(viewer.displayPointCount, 3);
-        expect(viewer.renderedPointCount, 3);
         expect(viewer.sourcePointCount, 3);
-        viewer.setCoverageEnabled(false);
+        // 距离着色 is the dynamic camera-distance ramp: 3 opaque colours from
+        // the live device position.
+        final buffer = viewer.debugDynamicColorBuffer!;
+        expect(buffer, hasLength(3));
+        for (final argb in buffer) {
+          expect((argb >> 24) & 0xFF, 0xFF);
+        }
 
-        // Manual camera drag leaves follow; task flag syncs; stale pose kept
-        // for 回到设备视角. (Zero-delta gesture update = handoff only.)
+        // Manual camera drag leaves live first-person follow; the task flag
+        // syncs and the pose is kept for 回到第一人称. (Zero-delta gesture
+        // update = handoff only.)
         expect(t.followPose, isTrue);
+        expect(viewer.firstPersonFollowingDevice, isTrue);
         viewer.onScaleStart(
           ScaleStartDetails(
             focalPoint: const Offset(300, 200),
@@ -1169,12 +1185,45 @@ void main() {
         );
         expect(t.followPose, isFalse);
         expect(viewer.poseCameraActive, isFalse);
+        expect(viewer.firstPersonActive, isFalse);
         expect(viewer.hasDevicePose, isTrue);
+        // Orbit handoff anchors at the camera (the device position), uses the
+        // whole-map bounds around it (the 60 m preview cloud, not the ±15
+        // local window) and the free-orbit default projection.
+        expect(viewer.followPoseSource!.x, closeTo(pose.position.x, 1e-6));
+        expect(viewer.pivotSource.x, closeTo(pose.position.x, 1e-6));
+        expect(viewer.pivotSource.z, closeTo(1.0, 1e-6));
+        expect(viewer.sceneBounds.max.x, greaterThan(50.0));
+        expect(viewer.perspective, isFalse);
+        expect(viewer.userScale, kViewerDefaultUserScale);
+        expect(viewer.renderedPointCount, 3);
         viewer.onScaleEnd(ScaleEndDetails());
         t.setFollowPose(true);
         expect(t.followPose, isTrue);
         expect(viewer.poseCameraActive, isTrue);
+        expect(viewer.firstPersonFollowingDevice, isTrue);
+        expect(viewer.firstPersonAtOrigin, isFalse);
+        expect(
+          viewer.cameraWorldPositionViewer.x,
+          closeTo(pose.position.x, 1e-6),
+        );
+        expect(viewer.pivotSource.x, closeTo(pose.position.x, 1e-6));
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
+        expect(viewer.userScale, kViewerDefaultUserScale);
+        expect(viewer.translation, Offset.zero);
         await t.stopTask();
+        // The final full PCD load keeps the live device-follow first-person
+        // camera, the device anchor and the local window (not origin / global).
+        expect(viewer.hasDevicePose, isTrue);
+        expect(viewer.poseCameraActive, isTrue);
+        expect(viewer.firstPersonFollowingDevice, isTrue);
+        expect(viewer.firstPersonAtOrigin, isFalse);
+        expect(viewer.pivotSource.x, closeTo(pose.position.x, 1e-6));
+        expect(
+          viewer.cameraWorldPositionViewer.x,
+          closeTo(pose.position.x, 1e-6),
+        );
+        expect(viewer.sceneBounds.max.x, closeTo(15.0, 1e-9));
       },
     );
   });

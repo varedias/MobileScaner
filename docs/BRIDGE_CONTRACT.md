@@ -258,3 +258,12 @@ scan_s,tracked,x_m,y_m,z_m,qx,qy,qz,qw,imu_gaps,matches,processing_ms,gx_mps2,gy
 ### 兼容/测试
 - `test/engine/mapping_bridge_test.dart`（0.25 telemetry 解析+旧缺键默认）、`test/viewer_trajectory_test.dart`（旧 12 列/新 15 列/坏行/读文件）、`test/viewer_pose_test.dart`（重力/四元数/滑动窗口/偏移/Tilted up）、`test/task/mapping_task_controller_test.dart`（旧 CSV legacy、新 CSV→位姿相机+coverage 输入）、`test/files/pcd_viewer_page_test.dart`（新旧侧车回看/重载旧图防泄漏）。
 - 真实回放 205 tracked 行全部带重力；首行重力 `(3.877,1.463,−8.891)`（非 z-up）。原生构建：`:app:externalNativeBuildDebug --offline` 成功（arm64-v8a + x86_64）；日志 `build/native-build-0.25.log`。详见 `docs/evidence/0.25/`。
+
+## 0.26.0 — 第一人称相机 / 距离渐变 / Focus 1.2m；Coverage 取消
+
+- Native 契约（重力/姿态/15 列 CSV）**不变**（0.25 节继续有效）。0.26 只改 Dart/UI：
+  * 第一人称：原点初始（post）或设备实际位置（live）为相机 C；朝向=`R(q)·+X` 水平投影，up=−gravity；FOV 65° 垂直（near 0.08/far 300；可配）；默认透视，可选正交 first-person；自由 Orbit 保留原 0.24 投影开关与默认正交。`activatePostDevicePose` 现在把相机放在世界原点（`deviceCameraPose.position` 仍是末位姿）；`firstPersonAtOrigin/firstPersonFollowingDevice` 区分两种状态。
+  * 距离着色：`ViewerColorMode.distance` 成为动态相机距离渐变（#FFE600→#4AEBFF→#1E6BFF→#66B0FF→#AFD6FF，P10/P90+EMA，C=真实相机位置）；`ViewerColorMode.cameraDistance`/`相机距离` 取消；旧偏好值回落 distance；height/flat 不变。
+  * Focus：默认 1.2 m，亮青 `#45F2FF` 高亮；非聚焦保留色相仅降权（×0.42 亮度、×0.92 饱和）；不筛点。
+  * **Coverage 取消**：0.25 的 coverage 输入（`updateCoverageInputs`、`CoveragePose`、`coverageEnabled` 等）与所有 `viewer-coverage-*`/`热力` UI 已不存在；原生重力/姿态仍用于第一人称，不用于覆盖率。Native telemetry/CSV 不得再被解读为有覆盖评估接口。
+- 真实回放/证据：`docs/evidence/0.26/`；APK `releases/mobilescaner-0.26.0-debug.apk` SHA-256 `044DD9D1CBC5D34A9F35BFD4278A02E9426E5943193C0331B528F8E3D04B4552`。

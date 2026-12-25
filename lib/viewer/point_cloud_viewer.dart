@@ -18,9 +18,8 @@ import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
-import 'coverage_analyzer.dart';
-import 'coverage_overlay_painter.dart';
 import 'dynamic_cloud_figure.dart';
+import 'first_person_camera.dart';
 import 'focus_manager.dart';
 import 'scene_painter.dart';
 import 'pcd_file_parser.dart';
@@ -100,11 +99,14 @@ class PointCloudViewerController extends ChangeNotifier {
     ViewerPoseTrackerConfig? poseConfig,
     ViewerColorPreference? colorPreference,
     ViewerFocusManager? focusManager,
+    ViewerFirstPersonConfig? firstPersonConfig,
   }) : _parser = parser ?? PcdFileParser(),
        _settings = settings ?? ViewerSettings.defaults,
        _poseTracker = ViewerPoseTracker(config: poseConfig),
        _colorPreference = colorPreference ?? const ViewerColorPreference(),
-       _focus = focusManager ?? ViewerFocusManager() {
+       _focus = focusManager ?? ViewerFocusManager(),
+       _firstPersonConfig =
+           firstPersonConfig ?? const ViewerFirstPersonConfig() {
     _camera = DiTreDiController(
       rotationX: kViewerInitialRotationX,
       rotationY: kViewerInitialRotationY,
@@ -141,28 +143,11 @@ class PointCloudViewerController extends ChangeNotifier {
   final List<double> _anchorSample = <double>[];
   bool _colorModeChosenByUser = false;
 
-  // 0.25 Coverage Heatmap state (independent overlay layer; never modifies
-  // points/colours). Inputs are full raw source points + tracked trajectory
-  // poses + world gravity, all in viewer axes.
-  final CoverageAccumulator _coverage = CoverageAccumulator();
-  CoverageResult? _coverageResult;
-  bool _coverageEnabled = false;
-  List<CoveragePose> _coveragePoses = const <CoveragePose>[];
-  vm.Vector3? _gravityViewer;
-  int _coverageBinnedPointCount = 0;
-  DateTime? _lastCoverageAt;
-
-  /// Viewer default coverage config. Calibrated on the real 0.25 replay
-  /// (272,580 source points / 205 tracked poses / one continuous 23 s walk
-  /// out-and-back): the analyzer default of 2 global time-gap "passes" gave
-  /// 0 sufficient / 387 weak because a continuous walk is one pass, so the
-  /// viewer uses `sufficientPassCount: 1`. Density, near-range, local-support
-  /// and multi-pass thresholds remain active evidence criteria (the library
-  /// default stays 2 for callers that want repeated-pass evidence).
-  CoverageConfig _coverageConfig = const CoverageConfig(sufficientPassCount: 1);
-  bool _coveragePointsValid = false;
-  vm.Vector3? _coverageGravityApplied;
-  static const Duration coverageMinInterval = Duration(milliseconds: 700);
+  // 0.26 first-person camera config (FOV / near / far / zoom limits) and
+  // projection preference for the first-person camera. Free-orbit keeps its
+  // own `_perspective` default (orthographic) + `透视投影` switch.
+  ViewerFirstPersonConfig _firstPersonConfig;
+  bool _firstPersonPerspective = true;
 
   /// Free-orbit distance-colour camera rig: the eye sits this fraction of the
   /// scene spread behind the pivot along the orbit viewing direction. Gives a
@@ -260,7 +245,6 @@ class PointCloudViewerController extends ChangeNotifier {
   final Set<int> _activeVoxelKeys = <int>{};
 
   List<Point3D> _displayPoints = <Point3D>[];
-  List<Point3D> _distancePoints = <Point3D>[];
   List<Point3D> _heightPoints = <Point3D>[];
   List<Point3D> _flatPoints = <Point3D>[];
   List<Point3D> _activePoints = <Point3D>[];
@@ -345,24 +329,55 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get _followActive => _followEnabled && _followSource != null;
   bool get followActive => _followActive;
 
-  /// 0.25: true while the camera is driven by the device attitude+gravity pose
-  /// (device-follow mode + a valid pose). When false, the existing orbit/Euler
-  /// camera is used (global / free observation, or legacy position-follow when
-  /// old data has no attitude+gravity).
+  /// 0.26: true while the camera is a **first-person** camera driven by a
+  /// valid device attitude+gravity pose (origin-first-person for post/initial,
+  /// or live device-follow when the device position is tracked). When false
+  /// the existing orbit/Euler camera is used (free observation, or legacy
+  /// position-follow for old data without attitude+gravity).
   bool get poseCameraActive => _followEnabled && _devicePoseCamera != null;
   bool get hasDevicePose => _devicePoseCamera != null;
 
+  /// First-person camera is active (alias of [poseCameraActive]).
+  bool get firstPersonActive => poseCameraActive;
+
+  /// Origin first-person: camera anchored at the world origin `(0,0,0)`,
+  /// orientation from the latest valid device attitude+gravity (post viewer
+  /// initial state / no live device position).
+  bool get firstPersonAtOrigin => poseCameraActive && !_followActive;
+
+  /// Live device-follow first-person: camera position = current tracked
+  /// device position (live capture/replay while following).
+  bool get firstPersonFollowingDevice => poseCameraActive && _followActive;
+
   /// Latest smoothed device camera pose (viewer axes); null when no valid
-  /// attitude+gravity pose has been received yet.
+  /// attitude+gravity pose has been received yet. [position] is the actual
+  /// device position.
   ViewerCameraPose? get deviceCameraPose => _devicePoseCamera;
 
-  /// Current camera world position used by the camera-distance colour mode
-  /// (viewer axes):
-  ///  * device-follow mode → the device camera position (pose);
-  ///  * free/orbit mode → a real orbit-rig eye behind the pivot along the
-  ///    viewing direction (never the pivot itself).
+  /// Effective first-person camera pose: origin-first-person (position
+  /// `(0,0,0)`, latest device orientation) or live follow (device position +
+  /// orientation). Null unless [firstPersonActive].
+  ViewerCameraPose? get firstPersonCameraPose {
+    if (!poseCameraActive) return null;
+    final device = _devicePoseCamera!;
+    if (_followActive) return device;
+    return viewerCameraPoseAtOrigin(device);
+  }
+
+  /// Vertical FOV (degrees) used by the first-person camera; default 65°.
+  double get firstPersonFovDegrees => _firstPersonConfig.sanitizedFov;
+  ViewerFirstPersonConfig get firstPersonConfig => _firstPersonConfig;
+
+  /// Current camera world position used by the distance colouring
+  /// (viewer axes), i.e. the **actual camera position**, never the pivot proxy:
+  ///  * first-person (origin) → world origin `(0,0,0)`;
+  ///  * first-person (live follow) → current device position;
+  ///  * free/orbit → real orbit-rig eye behind the pivot along the viewing
+  ///    direction.
   vm.Vector3 get cameraWorldPositionViewer {
-    if (poseCameraActive) return _devicePoseCamera!.position;
+    if (poseCameraActive) {
+      return _followActive ? _devicePoseCamera!.position : vm.Vector3.zero();
+    }
     final spread = _sceneBounds.max.x - _sceneBounds.min.x;
     final spreadY = _sceneBounds.max.y - _sceneBounds.min.y;
     final spreadZ = _sceneBounds.max.z - _sceneBounds.min.z;
@@ -386,8 +401,10 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get focusModeEnabled => _focus.enabled;
   bool get focusHasSelection => _focus.hasSelection;
 
+  /// Distance colouring is now the dynamic render-layer camera-distance ramp;
+  /// height/flat are static unless Focus Mode needs the modulation buffer.
   bool get _usesDynamicColors =>
-      _focus.enabled || _settings.colorMode == ViewerColorMode.cameraDistance;
+      _focus.enabled || _settings.colorMode == ViewerColorMode.distance;
 
   /// Reused render-layer colour buffer (ARGB per active point) for dynamic
   /// colour modes; null for the original static colour modes.
@@ -408,8 +425,17 @@ class PointCloudViewerController extends ChangeNotifier {
   /// local sphere uses `max(followRangeMeters, 3.5 m)` (indoor keeps context).
   double get followRangeMeters => _followRange.meters;
 
-  /// Projection mode: false = orthographic (default), true = perspective.
-  bool get perspective => _perspective;
+  /// Effective projection mode for the currently active camera:
+  /// * first-person → perspective by default (FOV 65°, real near/far); the
+  ///   `透视投影` switch can still opt into an orthographic first-person view;
+  /// * free orbit → original default orthographic, switchable to perspective.
+  bool get perspective =>
+      poseCameraActive ? _firstPersonPerspective : _perspective;
+
+  /// True when the first-person camera is currently using the perspective
+  /// projection (with the FOV/near/far matrix).
+  bool get firstPersonPerspectiveActive =>
+      poseCameraActive && _firstPersonPerspective;
 
   /// Points sampled into the display set: one representative per occupied
   /// voxel at the selected [ViewerSettings.density]. Not a fixed point budget —
@@ -549,12 +575,7 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _isLoading = false;
     _refreshActive();
-    // New map data: clear the coverage accumulator's point bins (keep the
-    // trajectory/gravity inputs so a live final PCD can be reassessed; post
-    // callers set inputs after loading).
-    _resetCoverageState(clearInputs: false);
     _safeNotify(scene: true);
-    if (_coverageEnabled) _maybeRefreshCoverage(force: true);
     return true;
   }
 
@@ -579,7 +600,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _dynamicColorBuffer = null;
     _cameraDistanceColors.reset();
     _displayPoints = <Point3D>[];
-    _distancePoints = <Point3D>[];
     _heightPoints = <Point3D>[];
     _flatPoints = <Point3D>[];
     _activePoints = <Point3D>[];
@@ -596,7 +616,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
     _clearSelectionState();
-    _resetCoverageState();
     _applyDefaultCamera();
     _safeNotify(scene: true);
   }
@@ -645,7 +664,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildColorLists();
     _rebuildSceneBounds();
     _refreshActive();
-    _resetCoverageState();
     _safeNotify(scene: true);
   }
 
@@ -701,9 +719,6 @@ class PointCloudViewerController extends ChangeNotifier {
       _refreshActive();
       _safeNotify(scene: true);
     }
-    // New raw points may change coverage evidence. Throttled (0.7 s) inside;
-    // full source points are accumulated, never the voxel display subset.
-    _maybeRefreshCoverage();
   }
 
   /// Replaces the displayed trajectory from native/SLAM world coordinates
@@ -743,7 +758,6 @@ class PointCloudViewerController extends ChangeNotifier {
   /// predictable; pinch-zoom and rotate remain free afterwards.
   void setFollowEnabled(bool enabled) {
     if (_disposed || enabled == _followEnabled) return;
-    final wasPose = poseCameraActive;
     _followEnabled = enabled;
     _interactionRestoreTimer?.cancel();
     _interactionRestoreTimer = null;
@@ -751,29 +765,31 @@ class PointCloudViewerController extends ChangeNotifier {
     _applyDefaultCamera();
     if (enabled) {
       if (_devicePoseCamera != null) {
-        // Device-pose camera (0.25): real device position + attitude/gravity.
-        _pivotCenter = _devicePoseCamera!.position;
-        _followSource = viewerToSource(_pivotCenter);
+        // First-person mode re-entered:
+        // * live follow (a device position source exists) → camera at the
+        //   current actual device position;
+        // * post/origin → camera back at the world origin `(0,0,0)` with the
+        //   latest device attitude+gravity orientation.
+        final followDevice = _followSource != null;
+        _pivotCenter = followDevice
+            ? _devicePoseCamera!.position
+            : vm.Vector3.zero();
+        if (followDevice) _followSource = viewerToSource(_pivotCenter);
+        _rebuildSceneBounds();
+        _refreshActive();
       } else {
-        // Legacy position-only fallback (old data / no gravity yet).
+        // Legacy position-only fallback (old data / no attitude+gravity yet).
         _pivotCenter = _followSource != null
             ? _toViewerAxes(_followSource!)
             : vm.Vector3.zero();
+        _rebuildSceneBounds();
+        _refreshActive();
       }
-      _rebuildSceneBounds();
-      _refreshActive();
-    } else if (wasPose) {
-      // Explicitly switching to free/global view: existing global overview
-      // (pivot origin, default orbit camera, whole-map bounds).
-      _pivotCenter = vm.Vector3.zero();
-      _rebuildSceneBounds();
-      _refreshActive();
     } else {
-      // Legacy path (0.23/0.24 semantics): OFF → pivot origin / global bounds;
-      // ON → latest source pose. (Pose-camera OFF/ON is handled above.)
-      _pivotCenter = (enabled && _followSource != null)
-          ? _toViewerAxes(_followSource!)
-          : vm.Vector3.zero();
+      // Explicit OFF / manual free observation: original global orbit view
+      // (pivot origin, default orbit camera, whole-map bounds). The latest
+      // device pose is kept so `回到第一人称` can restore it.
+      _pivotCenter = vm.Vector3.zero();
       _rebuildSceneBounds();
       _refreshActive();
     }
@@ -781,11 +797,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
-  /// Drops the current device pose / pose-camera state and returns to the
+  /// Drops the current device pose / first-person state and returns to the
   /// original free global orbit view (pivot origin, default camera, global
   /// bounds). Used by the post viewer when a reloaded map has no valid
-  /// attitude+gravity sidecar so a previous pose camera cannot leak into the
-  /// new map. Coverage inputs/overlay visibility are left untouched.
+  /// attitude+gravity sidecar so a previous first-person camera cannot leak
+  /// into the new map.
   void resetDevicePose() {
     if (_disposed) return;
     _poseTracker.reset();
@@ -800,32 +816,43 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
-  /// Feeds the latest **full device pose** (0.25: position + attitude + world
-  /// gravity + scan time, source/PCD world coords) from the host. Drives the
-  /// device-follow camera when follow is ON; while OFF the latest pose is kept
-  /// so "回到设备视角" can use it immediately. Smoothing, attitude→heading and
-  /// movement fallback live in [ViewerPoseTracker].
+  /// Feeds the latest **full device pose** (position + attitude + world
+  /// gravity + scan time, source/PCD world coords) from the host.
+  ///
+  /// * Live: camera position follows the actual device position (real-time
+  ///   device-follow first-person); `_followSource` marks that state.
+  /// * Post origin-first-person: no device-position source is set, so updates
+  ///   only refresh orientation and the camera stays at `(0,0,0)`.
+  /// * While following is OFF the pose is kept for `回到第一人称`.
   void updateDevicePose(ViewerDevicePose sample) {
     if (_disposed) return;
     final wasPose = poseCameraActive;
+    final hadDevicePose = _devicePoseCamera != null;
+    final hadFollowSource = _followSource != null;
     final cam = _poseTracker.update(sample);
     if (cam == null) return;
+    // Origin-first-person (post) must stay pinned at the world origin; only a
+    // live position source (`_followSource` set by live updates) follows the
+    // device position. An already-known pose without a position source is a
+    // post/origin pose even while follow is temporarily OFF (e.g. a host
+    // streaming poses to a post viewer in manual mode): do NOT turn it into a
+    // device-follow anchor just because follow was off for this sample.
+    final keepOriginAnchor = hadDevicePose && !hadFollowSource;
     _devicePoseCamera = cam;
-    _followSource = viewerToSource(cam.position);
+    if (!keepOriginAnchor) {
+      _followSource = viewerToSource(cam.position);
+    }
     if (!_followEnabled) {
-      // Keep the pose for later; free orbit view is unchanged. Notify so UI
-      // ("回到设备视角") can appear as soon as a valid pose exists.
-      if (!wasPose) _safeNotify();
+      // Keep the pose/orientation for `回到第一人称`; free view unchanged.
+      if (!wasPose && (!hadDevicePose || !hadFollowSource)) _safeNotify();
       return;
     }
     if (!wasPose) {
       _applyDefaultCamera();
-      _pivotCenter = cam.position;
+      _pivotCenter = keepOriginAnchor ? vm.Vector3.zero() : cam.position;
       _rebuildSceneBounds();
-    } else {
+    } else if (!keepOriginAnchor) {
       _pivotCenter = cam.position;
-      // Local follow bounds only depend on the selected range; rebuilding is
-      // cheap and keeps rigs consistent.
       _rebuildSceneBounds();
     }
     _refreshActive();
@@ -833,19 +860,21 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
-  /// Post-viewer initial device camera: snap to the last valid pose (no
-  /// smoothing) and enter device-follow view. Returns false when the recording
-  /// has no usable attitude+gravity (old sidecar) — caller keeps the original
-  /// free view.
+  /// Post-viewer **initial origin first-person** camera: snap to the last
+  /// valid attitude+gravity pose for the view direction, place the camera at
+  /// the **world origin** `(0,0,0)` (not at the last device position), and use
+  /// the whole map around the origin. Returns false for old recordings without
+  /// attitude+gravity (caller keeps the original free orbit view).
   bool activatePostDevicePose(ViewerDevicePose sample) {
     if (_disposed) return false;
     final cam = _poseTracker.snap(sample);
     if (cam == null) return false;
     _devicePoseCamera = cam;
-    _followSource = viewerToSource(cam.position);
+    // No live position source: origin-first-person, not device-follow.
+    _followSource = null;
     _followEnabled = true;
     _applyDefaultCamera();
-    _pivotCenter = cam.position;
+    _pivotCenter = vm.Vector3.zero();
     _rebuildSceneBounds();
     _refreshActive();
     _refreshDynamicColors();
@@ -853,10 +882,9 @@ class PointCloudViewerController extends ChangeNotifier {
     return true;
   }
 
-  /// Legacy position-only follow (0.23/0.24; used when a recording/old data
-  /// has no attitude+gravity). Kept for backward compatibility and as fallback
-  /// before the first full device pose arrives. When the device-pose camera is
-  /// active this must not override its pose-driven pivot/heading.
+  /// Legacy position-only follow (old data without attitude+gravity). Kept for
+  /// backward compatibility. When the first-person camera is active this must
+  /// not override its pose-driven anchor/heading.
   void updateLivePose(vm.Vector3 sourcePose) {
     if (_disposed) return;
     if (!sourcePose.x.isFinite ||
@@ -865,8 +893,8 @@ class PointCloudViewerController extends ChangeNotifier {
       return;
     }
     if (poseCameraActive) {
-      // Pose camera drives the pivot/heading; a legacy position-only update
-      // must not override it (the pose tracker/trajectory own the camera).
+      // First-person camera drives the anchor/heading; a legacy position-only
+      // update must not override it.
       return;
     }
     final previous = _followSource;
@@ -883,10 +911,10 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   /// Switches the follow range mode (室内 1m / 标准 5m / 室外 10m). Range is
-  /// only a **zoom scale + reference ring**; it never culls points. When a
-  /// pose is being followed the camera returns to its default view around the
-  /// current pose at the chosen scale. When follow is OFF the choice is stored
-  /// for the next ON.
+  /// only a **reference ring / local orbit-handoff bounds**; it never culls
+  /// points. In live follow the camera returns to its default framing around
+  /// the current device position; in free/post-origin mode the choice is
+  /// stored for the next follow. The first-person FOV itself is unchanged.
   void setFollowRange(ViewerFollowRange range) {
     if (_disposed || range == _followRange) return;
     _followRange = range;
@@ -941,7 +969,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
-  /// Adjusts the world-space Focus neighbourhood radius (default 0.6 m).
+  /// Adjusts the world-space Focus neighbourhood radius (default 1.2 m).
   void setFocusRadius(double radiusMeters) {
     if (_disposed || !radiusMeters.isFinite || radiusMeters <= 0) return;
     _focus.setRadius(radiusMeters);
@@ -967,121 +995,47 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 0.25 Coverage Heatmap (independent analysis + overlay layer)
-  // ---------------------------------------------------------------------------
-
-  bool get coverageEnabled => _coverageEnabled;
-
-  /// Latest local coverage evidence assessment; null when disabled / not yet
-  /// computed. Unavailable results (missing gravity/trajectory) are returned
-  /// with `available == false` and a Chinese reason (UI shows grey legend).
-  CoverageResult? get coverageResult => _coverageResult;
-  CoverageConfig get coverageConfig => _coverageConfig;
-
-  /// Enables/disables the heatmap overlay layer. Enabling computes/refreshes
-  /// the local evidence assessment; disabling only hides it (points and their
-  /// colours are untouched either way).
-  void setCoverageEnabled(bool enabled) {
-    if (_disposed || enabled == _coverageEnabled) return;
-    _coverageEnabled = enabled;
-    if (enabled) {
-      refreshCoverageNow();
-    } else {
-      _coverageResult = null;
-      _lastCoverageAt = null;
-      _safeNotify();
-    }
-  }
-
-  void setCoverageConfig(CoverageConfig config) {
-    if (_disposed) return;
-    _coverageConfig = config;
-    _coveragePointsValid = false;
-    if (_coverageEnabled) refreshCoverageNow();
-  }
-
-  /// Supplies tracked trajectory poses (viewer coords, seconds) and world
-  /// gravity (viewer coords, down) for coverage assessment. Old recordings
-  /// without gravity simply pass null → grey "无法判断". Independent of the
-  /// trajectory overlay / pose camera.
-  void updateCoverageInputs({
-    required List<CoveragePose> poses,
-    vm.Vector3? gravityViewer,
-  }) {
-    if (_disposed) return;
-    _coveragePoses = List<CoveragePose>.unmodifiable(poses);
-    _gravityViewer = gravityViewer;
-    _maybeRefreshCoverage();
-  }
-
-  /// Recomputes coverage immediately from the full source points accumulated
-  /// so far + the latest trajectory poses/gravity (synchronous, tests/post).
-  void refreshCoverageNow() {
-    if (_disposed || !_coverageEnabled) return;
-    _syncCoverageAccumulator();
-    _coverageResult = _coverage.analyze();
-    _lastCoverageAt = DateTime.now();
-    _safeNotify();
-  }
-
-  void _maybeRefreshCoverage({bool force = false}) {
-    if (_disposed || !_coverageEnabled) return;
-    final now = DateTime.now();
-    final last = _lastCoverageAt;
-    if (force || last == null || now.difference(last) >= coverageMinInterval) {
-      refreshCoverageNow();
-    }
-  }
-
-  void _resetCoverageState({bool clearInputs = true}) {
-    if (clearInputs) {
-      _coveragePoses = const <CoveragePose>[];
-      _gravityViewer = null;
-    }
-    _coverage.reset(gravityViewer: _gravityViewer, config: _coverageConfig);
-    _coverageResult = null;
-    _coverageBinnedPointCount = 0;
-    _coverageGravityApplied = null;
-    _coveragePointsValid = false;
-    _lastCoverageAt = null;
-  }
-
-  void _syncCoverageAccumulator() {
-    final g = _gravityViewer;
-    final applied = _coverageGravityApplied;
-    final gravityChanged =
-        (g == null) != (applied == null) ||
-        (g != null && applied != null && (g - applied).length > 1e-6);
-    if (!_coveragePointsValid ||
-        gravityChanged ||
-        _coverageBinnedPointCount > _sourcePoints.length) {
-      _coverage.reset(gravityViewer: g, config: _coverageConfig);
-      _coverageBinnedPointCount = 0;
-      _coverageGravityApplied = g == null ? null : vm.Vector3.copy(g);
-      _coveragePointsValid = true;
-    }
-    final total = _sourcePoints.length;
-    if (_coverageBinnedPointCount < total) {
-      // Full raw source points (never the voxel-density display subset).
-      _coverage.addPoints(
-        _sourcePoints.skip(_coverageBinnedPointCount).map((p) => p.position),
-      );
-      _coverageBinnedPointCount = total;
-    }
-    _coverage.setPoses(_coveragePoses);
-  }
-
-  // ---------------------------------------------------------------------------
   // Settings
   // ---------------------------------------------------------------------------
 
-  /// Toggles **[透视投影]**: false (default) = orthographic projection, where
-  /// parallel edges stay parallel and near/far surfaces do not converge —
-  /// clearer boundaries while modelling. true = Capture's old perspective
-  /// projection. Selection/pivot picking use the same projection.
+  /// Toggles **[透视投影]** for the *currently active* camera:
+  /// * first-person → perspective (FOV 65° + near/far, default) ↔ orthographic
+  ///   first-person with the same focal framing;
+  /// * free orbit → original orthographic default ↔ the legacy perspective
+  ///   orbit projection.
+  /// In both cases picking / selection / distance colouring use the same
+  /// projection/camera position as the painter. The two modes remember their
+  /// own preference when switching between first-person and manual free view.
   void setPerspective(bool enabled) {
-    if (_disposed || enabled == _perspective) return;
-    _perspective = enabled;
+    if (_disposed) return;
+    if (poseCameraActive) {
+      if (_firstPersonPerspective == enabled) return;
+      _firstPersonPerspective = enabled;
+    } else {
+      if (_perspective == enabled) return;
+      _perspective = enabled;
+    }
+    _safeNotify(scene: true);
+  }
+
+  /// Adjusts the first-person vertical FOV (clamped to 35°–85°). The default is
+  /// 65° (≈109° horizontal on the 20:9 device, ≈96° on 16:9). The free orbit
+  /// camera is unaffected; pinch zoom still scales the first-person focal.
+  void setFirstPersonFov(double fovDegrees) {
+    if (_disposed || !fovDegrees.isFinite) return;
+    final next = fovDegrees.clamp(
+      kViewerFirstPersonMinFovDegrees,
+      kViewerFirstPersonMaxFovDegrees,
+    );
+    if ((next - _firstPersonConfig.fovDegrees).abs() < 1e-6) return;
+    _firstPersonConfig = _firstPersonConfig.copyWith(fovDegrees: next);
+    _safeNotify(scene: true);
+  }
+
+  /// Replaces the first-person camera config (FOV / near / far / zoom limits).
+  void setFirstPersonConfig(ViewerFirstPersonConfig config) {
+    if (_disposed) return;
+    _firstPersonConfig = config;
     _safeNotify(scene: true);
   }
 
@@ -1107,8 +1061,9 @@ class PointCloudViewerController extends ChangeNotifier {
     if (mode == _settings.colorMode) return;
     _colorModeChosenByUser = true;
     _settings = _settings.copyWith(colorMode: mode);
-    // v0.24: only the active colour list is kept built; rebuild for the new mode.
-    // v0.25: `cameraDistance` has no static list (render-layer dynamic buffer).
+    // Only the active static colour list is kept built. `distance` is the 0.26
+    // dynamic camera-distance ramp (render-layer buffer, no Point3D churn);
+    // height/flat remain static lists (Focus adds the modulation buffer).
     _rebuildColorLists();
     _refreshActive();
     _refreshDynamicColors();
@@ -1157,13 +1112,16 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
-  /// Capture defaults: point width 1.2, distance colouring, pure black
-  /// background, axes on, trajectory visible, highest (超密 0.08 m) voxel
-  /// density, **orthographic** projection, selection off. Rebuilds the display
-  /// from the retained source cloud; camera/pivot/follow range stay as they are.
+  /// Viewer defaults: point width 1.2, **distance colouring** (0.26 dynamic
+  /// camera-distance ramp), pure black background, axes on, trajectory visible,
+  /// highest (超密 0.08 m) voxel density, selection off. Projection defaults:
+  /// first-person → perspective (FOV), free orbit → orthographic (matching each
+  /// mode's default). Rebuilds the display from the retained source cloud;
+  /// camera/pivot/follow range stay as they are.
   Future<void> restoreDefaults() async {
     _settings = ViewerSettings.defaults;
     _perspective = false;
+    _firstPersonPerspective = true;
     _colorModeChosenByUser = true;
     _clearSelectionState();
     _selectionModeEnabled = false;
@@ -1182,8 +1140,12 @@ class PointCloudViewerController extends ChangeNotifier {
   // Viewer commands (wired to the right rail / settings overlay)
   // ---------------------------------------------------------------------------
 
-  /// 适配: reset the camera to Capture's initial view and move the pivot back
-  /// to the origin (cancels an in-progress polygon drawing). Silent.
+  /// 适配: reset the current camera to its default framing.
+  /// * first-person → default zoom (userScale 3.0) at the current anchor:
+  ///   world origin for post/origin-first-person, latest device position for
+  ///   live device-follow; orientation stays with the latest attitude/gravity;
+  /// * free orbit → original default orbit around the current pivot.
+  /// Cancels an in-progress polygon drawing; silent.
   void resetView() {
     _interactionRestoreTimer?.cancel();
     _interactionRestoreTimer = null;
@@ -1191,8 +1153,14 @@ class PointCloudViewerController extends ChangeNotifier {
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
     _applyDefaultCamera();
-    // 适配 respects the current view mode: in pose-follow mode re-centre on the
-    // latest pose at the local ≈5 m scale; otherwise return to the global view.
+    if (poseCameraActive) {
+      _pivotCenter = firstPersonCameraPose!.position;
+      _rebuildSceneBounds();
+      _refreshActive();
+      _safeNotify(scene: true);
+      return;
+    }
+    // Free orbit / legacy position-follow: existing behaviour.
     _pivotCenter = _followActive
         ? _toViewerAxes(_followSource!)
         : vm.Vector3.zero();
@@ -1271,14 +1239,20 @@ class PointCloudViewerController extends ChangeNotifier {
 
     if (poseCameraActive && !_poseGestureExited) {
       if (details.pointerCount > 1) {
-        // Two-finger pinch zoom while following: zoom only; the device pose
-        // keeps driving position/heading. (Panning is for free view.)
-        _camera.update(userScale: _scaleStartUserScale * details.scale);
+        // Two-finger pinch zoom in first-person: zoom only (focal scaling);
+        // the camera position/orientation stay driven by the device pose.
+        final next = (_scaleStartUserScale * details.scale).clamp(
+          kViewerFirstPersonMinUserScale,
+          kViewerFirstPersonMaxUserScale,
+        );
+        _camera.update(userScale: next);
         return;
       }
-      // Single-finger drag in device-follow mode: hand off to the existing
-      // orbit camera at the same pose/orientation/scale, then apply the drag
-      // as a normal orbit rotation (no view jump).
+      // Single-finger drag leaves the first-person camera and enters the
+      // existing manual free orbit: same viewing direction, pivot = current
+      // camera anchor (origin / device), whole-map bounds, default orbit zoom.
+      // Then the drag rotates the free orbit as usual (a small, predictable
+      // zoom-out from the FOV framing; no data is hidden/filtered).
       _poseGestureExited = true;
       _exitPoseFollowForGesture();
     }
@@ -1311,8 +1285,11 @@ class PointCloudViewerController extends ChangeNotifier {
     _scheduleInteractionRestore();
   }
 
-  /// Double-tap: pick the nearest display point to [localPosition] as pivot.
+  /// Double-tap: pick the nearest display point to [localPosition] as pivot
+  /// (manual free-orbit only; unavailable while the first-person camera owns
+  /// the view).
   void pickPivotAt(Offset localPosition) {
+    if (poseCameraActive) return;
     final picked = _findNearestPoint(localPosition);
     if (picked == null) {
       _emit('未命中点，请双击更靠近点云区域的位置');
@@ -1405,7 +1382,6 @@ class PointCloudViewerController extends ChangeNotifier {
   void _rebuildColorLists() {
     final count = _displayPoints.length;
     if (count == 0) {
-      _distancePoints = <Point3D>[];
       _heightPoints = <Point3D>[];
       _flatPoints = <Point3D>[];
       _minDistance = 0;
@@ -1416,7 +1392,6 @@ class PointCloudViewerController extends ChangeNotifier {
     }
 
     final width = _settings.pointWidth;
-    final distances = List<double>.filled(count, 0);
     var minDistance = double.infinity;
     var maxDistance = 0.0;
     var zMin = double.infinity;
@@ -1424,15 +1399,11 @@ class PointCloudViewerController extends ChangeNotifier {
     for (var i = 0; i < count; i++) {
       final p = _displayPoints[i].position;
       final d = p.length;
-      distances[i] = d;
       if (d < minDistance) minDistance = d;
       if (d > maxDistance) maxDistance = d;
       if (p.y < zMin) zMin = p.y;
       if (p.y > zMax) zMax = p.y;
     }
-    final dSpan = (maxDistance - minDistance).abs() < 1e-9
-        ? 1.0
-        : (maxDistance - minDistance);
     final zSpan = (zMax - zMin).abs() < 1e-9 ? 1.0 : (zMax - zMin);
 
     // v0.24: build only the colour list for the ACTIVE colour mode. With the
@@ -1442,15 +1413,10 @@ class PointCloudViewerController extends ChangeNotifier {
     // colour mode rebuilds the (single) needed list in setColorMode.
     switch (_settings.colorMode) {
       case ViewerColorMode.distance:
-        _distancePoints = List<Point3D>.generate(count, (i) {
-          final source = _displayPoints[i];
-          final ratio = ((distances[i] - minDistance) / dSpan).clamp(0.0, 1.0);
-          return Point3D(
-            vm.Vector3.copy(source.position),
-            width: width,
-            color: viewerDistanceColor(ratio),
-          );
-        }, growable: false);
+        // 0.26: distance colouring is the dynamic render-layer camera-distance
+        // ramp (actual camera position, dynamic P10/P90 anchors). No per-point
+        // Point3D colour objects are built; active points come from
+        // `_displayPoints` and colours from the reused ARGB buffer.
         _heightPoints = <Point3D>[];
         _flatPoints = <Point3D>[];
       case ViewerColorMode.height:
@@ -1463,7 +1429,6 @@ class PointCloudViewerController extends ChangeNotifier {
             color: viewerHeightColor(ratio),
           );
         }, growable: false);
-        _distancePoints = <Point3D>[];
         _flatPoints = <Point3D>[];
       case ViewerColorMode.flat:
         _flatPoints = List<Point3D>.generate(count, (i) {
@@ -1474,15 +1439,7 @@ class PointCloudViewerController extends ChangeNotifier {
             color: const Color(kViewerFlatColorArgb),
           );
         }, growable: false);
-        _distancePoints = <Point3D>[];
         _heightPoints = <Point3D>[];
-      case ViewerColorMode.cameraDistance:
-        // Dynamic render-layer colour: no static list / no per-point Point3D
-        // objects; active points come from _displayPoints and colour comes from
-        // the reused ARGB buffer built in _refreshDynamicColors().
-        _distancePoints = <Point3D>[];
-        _heightPoints = <Point3D>[];
-        _flatPoints = <Point3D>[];
     }
     _minDistance = minDistance;
     _maxDistance = maxDistance;
@@ -1493,14 +1450,12 @@ class PointCloudViewerController extends ChangeNotifier {
   List<Point3D> get _basePoints {
     switch (_settings.colorMode) {
       case ViewerColorMode.distance:
-        return _distancePoints;
+        // Positions/widths only; colour is supplied by the dynamic buffer.
+        return _displayPoints;
       case ViewerColorMode.height:
         return _heightPoints;
       case ViewerColorMode.flat:
         return _flatPoints;
-      case ViewerColorMode.cameraDistance:
-        // Positions/widths only; colour is supplied by the dynamic buffer.
-        return _displayPoints;
     }
   }
 
@@ -1543,13 +1498,17 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 0.25 dynamic colours / camera rig / pose-camera handoff
+  // 0.26 dynamic colours / real camera rig / first-person handoff
   // ---------------------------------------------------------------------------
 
-  /// Rebuilds the reused ARGB buffer for dynamic colour modes (camera distance
-  /// and/or Focus). Runs on camera/pose/focus/data changes only; never mutates
-  /// point positions, source data or point colours. One int per active point;
-  /// no temporary per-point objects are allocated.
+  /// Rebuilds the reused ARGB buffer for dynamic colour modes (the redesigned
+  /// distance colouring and/or Focus modulation). Runs on real-camera / pose /
+  /// focus / data changes only; never mutates point positions, source data or
+  /// point colours. One int per active point; no temporary per-point objects.
+  ///
+  /// `C` is the actual camera world position (`cameraWorldPositionViewer`):
+  /// origin for origin-first-person, the current device position in live
+  /// follow, or the free-orbit eye — never the pivot as a proxy.
   void _refreshDynamicColors() {
     if (_disposed) return;
     if (!_usesDynamicColors || _activePoints.isEmpty) {
@@ -1565,8 +1524,8 @@ class PointCloudViewerController extends ChangeNotifier {
       _dynamicColorBuffer = buf;
     }
     final camera = cameraWorldPositionViewer;
-    final useCameraDistance =
-        _settings.colorMode == ViewerColorMode.cameraDistance;
+    // 0.26: `距离着色` is always the dynamic camera-distance ramp.
+    final useCameraDistance = _settings.colorMode == ViewerColorMode.distance;
     final focus = _focus.state;
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
@@ -1575,6 +1534,9 @@ class PointCloudViewerController extends ChangeNotifier {
     if (useCameraDistance) {
       // Dynamic anchors from the current camera→point distance distribution
       // (sample at most ~4096 points; P10/P90; EMA-smoothed in the mapper).
+      // The EMA keeps converging toward the same P10/P90 target on repeated
+      // refreshes (so a snapped/moved camera settles even with no new pose);
+      // orientation-only changes never alter the target distances themselves.
       _anchorSample.clear();
       final stride = math.max(1, (n / 4096).ceil());
       for (var i = 0; i < n; i += stride) {
@@ -1631,61 +1593,67 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_usesDynamicColors) _refreshDynamicColors();
   }
 
-  /// Pose-camera projection matrix (0.25). Vertices arrive pivot-relative
-  /// (pivot == device camera position). Returns null unless device-follow with
-  /// a valid pose; `_buildProjectionMatrix` / the painter then use the original
-  /// orbit/Euler path unchanged.
+  /// First-person projection matrix (0.26). Vertices arrive relative to the
+  /// effective camera anchor (`-pivot`; anchor = world origin for origin-
+  /// first-person, or the current device position for live follow).
   ///
-  /// screen = translation + S(scale,−scale,−scale) · P? · Basis · q
-  /// where Basis rows = right / up / −forward (camera x=right, y=up, z=back);
-  /// orthographic by default; the optional perspective term matches the
-  /// existing pseudo-perspective style. No near-plane clipping: every display
-  /// point keeps participating (0.25 data-completeness requirement).
-  vm.Matrix4? buildPoseCameraMatrix() {
+  /// Uses [FirstPersonCameraProjection]: true perspective with vertical FOV
+  /// (default 65°), focal derived from the viewport height, userScale zoom and
+  /// near/far NDC depth. [perspective] false gives the orthographic first-person
+  /// option with the same focal framing. Returns null unless first-person is
+  /// active and the viewport is known — callers then use the original orbit /
+  /// Euler matrix unchanged.
+  ///
+  /// This is standard frustum projection: points behind the camera / outside
+  /// near..far or the viewport are clipped by the projection (never removed
+  /// from the data, display set, active render list or colour buffer).
+  vm.Matrix4? buildFirstPersonCameraMatrix() {
     if (!poseCameraActive) return null;
-    final pose = _devicePoseCamera!;
-    final scale = _camera.scale;
-    final m = vm.Matrix4.identity();
-    m.translateByDouble(_camera.translation.dx, _camera.translation.dy, 0, 1);
-    m.multiply(vm.Matrix4.diagonal3Values(scale, -scale, -scale));
-    if (_perspective) {
-      final p = vm.Matrix4.identity()..setEntry(3, 2, -0.001);
-      m.multiply(p);
-    }
-    final basis = vm.Matrix4.identity();
-    basis.setRow(0, vm.Vector4(pose.right.x, pose.right.y, pose.right.z, 0));
-    basis.setRow(1, vm.Vector4(pose.up.x, pose.up.y, pose.up.z, 0));
-    basis.setRow(
-      2,
-      vm.Vector4(-pose.forward.x, -pose.forward.y, -pose.forward.z, 0),
+    final pose = firstPersonCameraPose;
+    if (pose == null) return null;
+    if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
+    return FirstPersonCameraProjection.buildMatrix(
+      pose: pose,
+      viewport: _viewerSize,
+      perspective: _firstPersonPerspective,
+      config: _firstPersonConfig,
+      userScale: _camera.userScale,
+      baseUserScale: kViewerDefaultUserScale,
     );
-    m.multiply(basis);
-    return m;
   }
 
-  /// Seamless handoff when the user drags the camera in device-follow mode:
-  /// switch to the existing orbit camera with the same orientation/pivot/local
-  /// scale so the view does not jump; subsequent drags rotate around the pose.
-  void _handoffPoseToOrbit(ViewerCameraPose pose) {
-    final euler = orbitEulerFromCameraPose(pose);
+  /// Backwards-compatible alias for [buildFirstPersonCameraMatrix] (0.25 name).
+  vm.Matrix4? buildPoseCameraMatrix() => buildFirstPersonCameraMatrix();
+
+  /// Leaves the first-person camera for the existing manual free orbit: same
+  /// viewing direction (Euler handoff), pivot = current camera anchor (origin
+  /// for post-origin, current device position for live), whole-map bounds and
+  /// the default orbit zoom. Subsequent drags rotate this orbit around the
+  /// anchor. There is no ortho/perspective scale match (first-person uses FOV
+  /// perspective), so the free view is framed as a whole-map overview.
+  void _handoffPoseToOrbit(ViewerCameraPose anchorPose) {
+    final euler = orbitEulerFromCameraPose(anchorPose);
     _camera.update(
       rotationX: euler.rotationX,
       rotationY: euler.rotationY,
       rotationZ: euler.rotationZ,
       translation: Offset.zero,
+      userScale: kViewerDefaultUserScale,
     );
-    _pivotCenter = pose.position;
-    _followSource = viewerToSource(pose.position);
-    // Keep _sceneBounds as-is (the local follow scale) so zoom stays stable.
+    _pivotCenter = anchorPose.position;
+    // followEnabled is already false here → _followActive false → global bounds
+    // around the camera anchor; _followSource is kept for live return.
+    _rebuildSceneBounds();
     _refreshActive();
     _refreshDynamicColors();
   }
 
   void _exitPoseFollowForGesture() {
     if (!poseCameraActive) return;
-    final pose = _devicePoseCamera!;
+    final fp = firstPersonCameraPose;
+    if (fp == null) return;
     _followEnabled = false;
-    _handoffPoseToOrbit(pose);
+    _handoffPoseToOrbit(fp);
     onFollowEnabledChanged?.call(false);
     _safeNotify(scene: true);
   }
@@ -2025,8 +1993,8 @@ class PointCloudViewerController extends ChangeNotifier {
 
   vm.Matrix4? _buildProjectionMatrix() {
     if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
-    final poseMatrix = buildPoseCameraMatrix();
-    if (poseMatrix != null) return poseMatrix;
+    final firstPersonMatrix = buildFirstPersonCameraMatrix();
+    if (firstPersonMatrix != null) return firstPersonMatrix;
 
     final matrix = vm.Matrix4.identity();
     if (_perspective) {
@@ -2069,6 +2037,20 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
     final projected = vm.Vector3.copy(worldPoint)..sub(_pivotCenter);
     matrix.perspectiveTransform(projected);
+    if (poseCameraActive) {
+      // First-person near/far/behind check in camera depth (metres) — more
+      // precise than the NDC z tolerance. Clipped points are not hittable/
+      // pickable, but stay in the data and render list.
+      final fp = firstPersonCameraPose;
+      if (fp != null) {
+        final depth = fp.forward.dot(worldPoint - _pivotCenter);
+        final near = _firstPersonConfig.sanitizedNear;
+        final far = _firstPersonConfig.sanitizedFar;
+        if (!depth.isFinite || depth < near - 1e-6 || depth > far + 1e-6) {
+          return null;
+        }
+      }
+    }
     return _ProjectedPoint(
       offset: Offset(
         projected.x + _viewerSize.width / 2,
@@ -2186,7 +2168,6 @@ class PointCloudViewer extends StatefulWidget {
 
 class _PointCloudViewerState extends State<PointCloudViewer> {
   late final PointCloudScenePainter _scenePainter;
-  late final ViewerCoverageOverlayPainter _coveragePainter;
   PointCloudViewerController get _c => widget.controller;
 
   @override
@@ -2205,18 +2186,9 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
       figuresBuilder: controller.buildFigures,
       boundsBuilder: () => controller.sceneBounds,
       perspectiveBuilder: () => controller.perspective,
-      matrixOverrideBuilder: () => controller.buildPoseCameraMatrix(),
+      matrixOverrideBuilder: () => controller.buildFirstPersonCameraMatrix(),
+      depthClipBuilder: () => controller.poseCameraActive,
       repaint: Listenable.merge(<Listenable>[
-        controller.sceneRepaint,
-        controller.camera,
-      ]),
-    );
-    // Independent coverage overlay layer: repaint on controller/coverage
-    // changes and camera/scene changes. Draws only while coverageEnabled.
-    _coveragePainter = ViewerCoverageOverlayPainter(
-      controller: controller,
-      repaint: Listenable.merge(<Listenable>[
-        controller,
         controller.sceneRepaint,
         controller.camera,
       ]),
@@ -2304,19 +2276,6 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                           child: const SizedBox.expand(),
                         ),
                       ),
-                      // 0.25 independent heatmap overlay layer (draws nothing
-                      // unless coverageEnabled; points stay fully visible
-                      // underneath through the low-alpha cells).
-                      if (c.coverageEnabled)
-                        IgnorePointer(
-                          child: CustomPaint(
-                            key: const ValueKey<String>(
-                              'capture-coverage-overlay',
-                            ),
-                            painter: _coveragePainter,
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
                       if (selecting)
                         IgnorePointer(
                           child: CustomPaint(

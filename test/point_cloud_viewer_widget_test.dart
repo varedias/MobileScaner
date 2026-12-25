@@ -1,9 +1,14 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pointtrail_flutter/viewer/coverage_analyzer.dart';
-import 'package:pointtrail_flutter/viewer/coverage_overlay_painter.dart';
+import 'package:pointtrail_flutter/viewer/first_person_camera.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/scene_painter.dart';
+import 'package:pointtrail_flutter/viewer/viewer_color_pipeline.dart';
+import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 import 'package:pointtrail_flutter/theme.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
@@ -512,7 +517,7 @@ void main() {
   );
 
   testWidgets(
-    '0.25 Focus Mode canvas tap: picks nearest point via existing picking (no host onTap), shows dynamic focus buffer without changing point count; turning Focus off restores host tap; coverage overlay is a separate layer that can be toggled without touching the cloud',
+    '0.26 Focus Mode canvas tap: projected pick, 1.2 m cyan highlight + retained-hue dim without changing point count; coverage/heatmap overlay keys absent; host tap restored when Focus off; static modes drop the buffer',
     (tester) async {
       var hostTaps = 0;
       final c = await _pumpViewer(tester, onTap: () => hostTaps++);
@@ -534,6 +539,18 @@ void main() {
         expect(target, isNotNull);
         expect(best, lessThan(150));
 
+        // 0.26 removed the Coverage Heatmap: no overlay layer/key/text exists.
+        expect(_key('capture-coverage-overlay'), findsNothing);
+        expect(find.textContaining('热力'), findsNothing);
+        expect(find.textContaining('覆盖'), findsNothing);
+
+        // 0.26: the default 距离着色 is dynamic camera-distance colouring, so
+        // the render-layer buffer exists even without Focus.
+        expect(c.settings.colorMode, ViewerColorMode.distance);
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        final base = Int32List.fromList(c.debugDynamicColorBuffer!);
+        expect(base, hasLength(12));
+
         // Focus Mode ON: tap selects focus; host onTap is NOT called.
         c.setFocusMode(true);
         await tester.pump();
@@ -542,6 +559,8 @@ void main() {
         expect(c.focusModeEnabled, isTrue);
         expect(c.focusHasSelection, isTrue);
         expect(c.focusState.selectedCount, greaterThanOrEqualTo(1));
+        expect(c.focusState.radiusMeters, 1.2);
+        expect(kViewerFocusDefaultRadiusMeters, 1.2);
         expect(
           hostTaps,
           0,
@@ -552,7 +571,6 @@ void main() {
           beforeCount,
           reason: 'Focus highlights/dims but never filters points',
         );
-        expect(c.debugDynamicColorBuffer, isNotNull);
         expect(
           _scenePainter(tester).lastVertexCount,
           greaterThanOrEqualTo(12 * 6),
@@ -560,41 +578,211 @@ void main() {
         // No polygon selection is created by Focus.
         expect(c.hasSelection, isFalse);
 
-        // Exit Focus Mode: normal host tap works again; buffer gone.
+        // Focused points are exactly the vivid cyan highlight; non-focused
+        // points keep their distance hue dimmed (opaque, never grey/hidden).
+        final buf = c.debugDynamicColorBuffer!;
+        expect(buf, hasLength(12));
+        var cyan = 0;
+        for (var i = 0; i < 12; i++) {
+          final argb = buf[i] & 0xFFFFFFFF;
+          expect((argb >> 24) & 0xFF, 0xFF);
+          if (argb == FocusColorModulator.highlightArgb) {
+            cyan++;
+          } else {
+            expect(
+              argb,
+              FocusColorModulator.apply(base[i] & 0xFFFFFFFF, focused: false),
+              reason: 'non-focused point $i keeps its dimmed distance colour',
+            );
+            expect(argb, isNot(base[i] & 0xFFFFFFFF));
+          }
+        }
+        expect(
+          cyan,
+          c.focusState.selectedCount,
+          reason: 'the selected neighbourhood is the cyan highlight set',
+        );
+        expect(cyan, greaterThanOrEqualTo(1));
+        expect(_key('capture-coverage-overlay'), findsNothing);
+
+        // Exit Focus Mode: distance colouring stays dynamic and restores the
+        // base colours exactly; host tap works again.
         c.setFocusMode(false);
         await tester.pump();
-        expect(c.debugDynamicColorBuffer, isNull);
+        expect(c.focusHasSelection, isFalse);
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        for (var i = 0; i < 12; i++) {
+          expect(
+            c.debugDynamicColorBuffer![i] & 0xFFFFFFFF,
+            base[i] & 0xFFFFFFFF,
+            reason: 'exiting Focus restores the distance colour at $i',
+          );
+        }
         await tester.tapAt(target);
         await tester.pump(const Duration(milliseconds: 30));
         expect(hostTaps, 1, reason: 'original host tap behaviour restored');
-        expect(c.focusHasSelection, isFalse);
 
-        // Coverage overlay: toggled layer above the scene, drawn only when
-        // enabled; all points remain rendered and the cloud painter is intact.
-        c.updateCoverageInputs(
-          poses: <CoveragePose>[
-            CoveragePose(position: vm.Vector3(4, 1.4, 0), time: 0),
-            CoveragePose(position: vm.Vector3(4, 1.2, 0.2), time: 1),
-          ],
-          gravityViewer: vm.Vector3(0, -9.81, 0),
-        );
-        c.setCoverageEnabled(true);
+        // Static 单色 without Focus → no dynamic buffer; Focus over a static
+        // mode brings the modulation buffer back without touching point colours.
+        c.setColorMode(ViewerColorMode.flat);
         await tester.pump();
-        expect(c.coverageResult, isNotNull);
-        expect(c.coverageResult!.available, isTrue);
-        expect(_key('capture-coverage-overlay'), findsOneWidget);
-        final overlayPaint = tester.widget<CustomPaint>(
-          _key('capture-coverage-overlay'),
-        );
-        expect(overlayPaint.painter, isA<ViewerCoverageOverlayPainter>());
+        expect(c.debugDynamicColorBuffer, isNull);
+        c.setFocusMode(true);
+        await tester.pump();
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        await tester.tapAt(target);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(c.focusHasSelection, isTrue);
         expect(c.renderedPointCount, beforeCount);
-        expect(c.displayPointCount, 12);
-        expect(_key('capture-scene'), findsOneWidget);
-        expect(_scenePainter(tester), isNotNull);
-        c.setCoverageEnabled(false);
+        expect(
+          c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+          isTrue,
+        );
+        final flatBuf = c.debugDynamicColorBuffer!;
+        expect(
+          flatBuf.any(
+            (v) => (v & 0xFFFFFFFF) == FocusColorModulator.highlightArgb,
+          ),
+          isTrue,
+        );
+        for (final argb in flatBuf) {
+          expect((argb >> 24) & 0xFF, 0xFF);
+        }
+        c.setFocusMode(false);
         await tester.pump();
+        expect(c.debugDynamicColorBuffer, isNull);
+        c.setColorMode(ViewerColorMode.distance);
+        await tester.pump();
+        expect(c.debugDynamicColorBuffer, isNotNull);
+      } finally {
+        await _unmount(tester, c);
+      }
+    },
+  );
+
+  testWidgets(
+    '0.26 first-person camera in the widget: perspective matrix override + depth-clipped paint still counts every vertex (cloud + clipped axes); focus tap routes through the projected point; orthographic first-person keeps the vertex count',
+    (tester) async {
+      // Viewer-space points, written in PCD source coords via viewerToSource.
+      // Camera at the world origin facing +X / up +Y / right +Z (identity
+      // attitude, gravity down): x_cam = q.z, y_cam = q.y, depth = q.x.
+      final parser = FakePcdParser(
+        points: <Point3D>[
+          Point3D(viewerToSource(vm.Vector3(9, 3, 0))), // visible, centre line
+          Point3D(viewerToSource(vm.Vector3(9, 3, 2))), // visible, right of it
+          Point3D(viewerToSource(vm.Vector3(-3, 1, 0))), // behind → clipped
+          Point3D(
+            viewerToSource(vm.Vector3(305, 0, 0)),
+          ), // beyond far → clipped
+        ],
+      );
+      final c = await _pumpViewer(tester, parser: parser);
+      try {
+        const cloudCount = 4 * 6;
+        expect(c.displayPointCount, 4);
+        expect(c.renderedPointCount, 4);
+        expect(c.sourcePointCount, 4);
+        final painter = _scenePainter(tester);
+        final paintsBefore = painter.paintCount;
+        expect(c.firstPersonActive, isFalse);
         expect(_key('capture-coverage-overlay'), findsNothing);
-        expect(c.renderedPointCount, beforeCount);
+
+        // Post initial pose → origin-first-person, perspective by default.
+        expect(
+          c.activatePostDevicePose(
+            ViewerDevicePose(
+              position: vm.Vector3.zero(),
+              orientation: vm.Quaternion.identity(),
+              gravityWorld: vm.Vector3(0, 0, -9.81),
+              timestamp: 0,
+            ),
+          ),
+          isTrue,
+        );
+        await tester.pump();
+        expect(c.firstPersonAtOrigin, isTrue);
+        expect(c.firstPersonFollowingDevice, isFalse);
+        expect(c.poseCameraActive, isTrue);
+        expect(c.perspective, isTrue);
+        expect(c.firstPersonPerspectiveActive, isTrue);
+        expect(c.userScale, kViewerDefaultUserScale);
+        expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+        expect(painter.paintCount, greaterThan(paintsBefore));
+        // Clipped vertices are zeroed by the painter, never dropped: the cloud
+        // (4×6) and axes/pivot (3×6 + 6) are all still counted, even though the
+        // axes at the origin are clipped at the camera plane.
+        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+        expect(c.renderedPointCount, 4);
+
+        // First-person projection uses the viewport height FOV (65°) and the
+        // real camera position: 360×800 → f = 400 / tan(32.5°).
+        final f = 400 / math.tan(32.5 * math.pi / 180.0);
+        final p0 = c.projectToScreen(vm.Vector3(9, 3, 0))!;
+        expect(p0.dx, closeTo(180, 1e-6));
+        expect(p0.dy, closeTo(400 - f * 3 / 9, 1e-6));
+        final p1 = c.projectToScreen(vm.Vector3(9, 3, 2))!;
+        expect(p1.dx, closeTo(180 + f * 2 / 9, 1e-6));
+        expect(p1.dy, closeTo(400 - f * 3 / 9, 1e-6));
+        // Behind / beyond-far points are not hittable (clipped), but stay in
+        // the data and the render list.
+        expect(c.projectToScreen(vm.Vector3(-3, 1, 0)), isNull);
+        expect(c.projectToScreen(vm.Vector3(305, 0, 0)), isNull);
+        expect(c.renderedPointCount, 4);
+        expect(c.sourcePointCount, 4);
+        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+
+        // Tap-to-focus in first-person: the canvas tap at the projected point
+        // picks that world point, highlights it cyan and dims the rest — while
+        // keeping every vertex/point. Snap the dynamic anchors to the origin
+        // camera first so the base colours are stable across the Focus refresh.
+        c.setColorMode(ViewerColorMode.flat);
+        c.setColorMode(ViewerColorMode.distance);
+        await tester.pump();
+        final base = Int32List.fromList(c.debugDynamicColorBuffer!);
+        expect(base, hasLength(4));
+        c.setFocusMode(true);
+        await tester.pump();
+        await tester.tapAt(p0);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(c.focusHasSelection, isTrue);
+        expect(c.focusState.centerViewer!.x, closeTo(9, 1e-6));
+        expect(c.focusState.centerViewer!.y, closeTo(3, 1e-6));
+        expect(c.focusState.centerViewer!.z, closeTo(0, 1e-6));
+        expect(c.focusState.radiusMeters, 1.2);
+        expect(c.focusState.selectedCount, 1);
+        final focused = c.debugDynamicColorBuffer!;
+        expect(focused, hasLength(4));
+        expect(focused[0] & 0xFFFFFFFF, FocusColorModulator.highlightArgb);
+        for (var i = 1; i < 4; i++) {
+          expect(
+            focused[i] & 0xFFFFFFFF,
+            FocusColorModulator.apply(base[i] & 0xFFFFFFFF, focused: false),
+            reason: 'non-focused point $i keeps its dimmed distance hue',
+          );
+          expect((focused[i] >> 24) & 0xFF, 0xFF);
+        }
+        expect(c.renderedPointCount, 4);
+        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+
+        // Orthographic first-person keeps the same vertex count and frames at
+        // the 5 m reference depth: offset = (f/5)·x_cam (no perspective divide).
+        c.setFocusMode(false);
+        c.setPerspective(false);
+        await tester.pump();
+        expect(c.perspective, isFalse);
+        expect(c.poseCameraActive, isTrue);
+        expect(kViewerFirstPersonOrthoReferenceDepthMeters, 5.0);
+        final f5 = f / kViewerFirstPersonOrthoReferenceDepthMeters;
+        final o0 = c.projectToScreen(vm.Vector3(9, 3, 0))!;
+        expect(o0.dx, closeTo(180, 1e-6));
+        expect(o0.dy, closeTo(400 - f5 * 3, 1e-6));
+        final o1 = c.projectToScreen(vm.Vector3(9, 3, 2))!;
+        expect(o1.dx, closeTo(180 + f5 * 2, 1e-6));
+        expect(o1.dy, closeTo(400 - f5 * 3, 1e-6));
+        expect(c.renderedPointCount, 4);
+        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+        expect(_key('capture-coverage-overlay'), findsNothing);
+        expect(find.textContaining('热力'), findsNothing);
       } finally {
         await _unmount(tester, c);
       }

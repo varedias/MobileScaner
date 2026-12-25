@@ -74,6 +74,30 @@ class ViewerCameraPose {
   final double timestamp;
 }
 
+/// Explicit fallback first-person orientation used only before any valid
+/// attitude+gravity pose is known (first frames / no sidecar). It follows the
+/// viewer's existing axis convention (viewer +Y up, looking along +Z) and is
+/// NOT claimed to be a gravity-derived IMU vertical; once a valid pose with
+/// gravity arrives it is replaced by the real attitude/gravity basis.
+ViewerCameraPose viewerFirstPersonFallbackPose() => ViewerCameraPose(
+  position: vm.Vector3.zero(),
+  forward: vm.Vector3(0, 0, 1),
+  up: vm.Vector3(0, 1, 0),
+  right: vm.Vector3(-1, 0, 0),
+  timestamp: 0,
+);
+
+/// Same camera orientation with the camera position moved to the world
+/// origin (`0,0,0` viewer / source origin): the **origin first-person** state.
+ViewerCameraPose viewerCameraPoseAtOrigin(ViewerCameraPose pose) =>
+    ViewerCameraPose(
+      position: vm.Vector3.zero(),
+      forward: pose.forward,
+      up: pose.up,
+      right: pose.right,
+      timestamp: pose.timestamp,
+    );
+
 /// Source/world → viewer axes (same mapping as `_toViewerAxes` in the viewer).
 vm.Vector3 sourceToViewer(vm.Vector3 p) => vm.Vector3(p.x, p.z, -p.y);
 

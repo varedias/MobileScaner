@@ -10,7 +10,6 @@ import '../core/task_naming.dart';
 import '../engine/engine_models.dart';
 import '../engine/mapping_bridge.dart';
 import '../files/file_manager_service.dart';
-import '../viewer/coverage_analyzer.dart';
 import '../viewer/pcd_file_parser.dart';
 import '../viewer/point_cloud_viewer.dart';
 import '../viewer/trajectory.dart';
@@ -168,8 +167,8 @@ class MappingTaskController extends ChangeNotifier {
   String? _outputDirectory;
   String? _cacheDirectory;
   String? _externalFilesDirectory;
-  String _version = '0.25.0';
-  int _build = 34;
+  String _version = '0.26.0';
+  int _build = 35;
 
   // --- import-test replay state -------------------------------------------------------------
   String? _lastReplayPath;
@@ -916,27 +915,6 @@ class MappingTaskController extends ChangeNotifier {
           _viewer.setTrajectory(points);
           notifyListeners();
         }
-      }
-      // Coverage Heatmap inputs (viewer axes): tracked positions+times and the
-      // latest available world gravity. Old CSV without gravity → null →
-      // assessment unavailable (grey), never a fabricated vertical axis.
-      if (poses.isNotEmpty) {
-        final coveragePoses = <CoveragePose>[
-          for (final p in poses)
-            CoveragePose(position: sourceToViewer(p.position), time: p.time),
-        ];
-        vm.Vector3? gravityViewer;
-        for (var i = poses.length - 1; i >= 0; i--) {
-          final g = poses[i].gravityWorld;
-          if (g != null && g.length > 0.5) {
-            gravityViewer = sourceToViewer(g);
-            break;
-          }
-        }
-        _viewer.updateCoverageInputs(
-          poses: coveragePoses,
-          gravityViewer: gravityViewer,
-        );
       }
     } finally {
       _trajectoryReading = false;

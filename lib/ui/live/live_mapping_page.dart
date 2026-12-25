@@ -341,7 +341,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     }
     if (_overlay == null && _fullscreenActive) {
       // v0.25: the shared analysis toolbar lives bottom-left over the canvas
-      // (聚焦 / 热力 / 回到设备视角 + status/legend cards). Float fullscreen
+      // (聚焦 / 回到第一人称 + focus status). Float fullscreen
       // toasts near the top centre instead — below the 控制 / 退出全屏 row and
       // left of the right info corner — so they never cover the toolbar.
       final bottom = math.max(60.0, h - 84.0);
@@ -567,7 +567,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                         constraints: const BoxConstraints(maxWidth: 430),
                         child: ViewerAnalysisBar(
                           controller: _task.viewer,
-                          onReturnToDeviceView: () => _task.setFollowPose(true),
+                          onReturnToFirstPerson: () =>
+                              _task.setFollowPose(true),
                         ),
                       ),
                     ),
@@ -622,7 +623,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     // result) or while a task is running (settings/adapt remain reachable).
     // Hidden for archive results / failures without any cloud.
     final showRail = viewer.hasData || task.isActive;
-    // Shared analysis bar (聚焦 / 热力 / 回到设备视角): live-mapping tasks only
+    // Shared analysis bar (聚焦 / 回到第一人称): live-mapping tasks only
     // (real capture + replay); hidden for 保存录包 archive and idle.
     final showAnalysis =
         task.mode == CaptureOutputMode.liveMapping &&
@@ -671,7 +672,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                   constraints: const BoxConstraints(maxWidth: 420),
                   child: ViewerAnalysisBar(
                     controller: viewer,
-                    onReturnToDeviceView: () => _task.setFollowPose(true),
+                    onReturnToFirstPerson: () => _task.setFollowPose(true),
                   ),
                 ),
               ),

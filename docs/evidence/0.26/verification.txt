@@ -1,0 +1,166 @@
+PointTrail / MobileScaner — v0.26.0+35 verification (2026-12-25, Asia/Shanghai)
+================================================================================
+Repo: G:\NewCapture\PointTrail-Flutter
+Commit: v0.26.0+35 — first-person origin/FOV camera, yellow→blue→light-blue distance,
+        Focus 1.2 m cyan highlight, Coverage completely removed
+        (feature/live-capture-fusion + main; parent = 0.25.0+34; exact hash: git log -1)
+Device: ONLY Android emulator Medium_Phone_API_36.1 (x86_64, 2400x1080 landscape).
+        Physical vivo 10AD6A05GG0013P still locked (not tested). No iOS/Web/desktop/HarmonyOS run.
+Native: unchanged this round (reuses 0.25 gravity/orientation output; packaged arm64/x86_64
+        libpointtrail_jni.so both contain gravityWorld/gravityValid/gx_mps2 strings).
+
+1) Version / packaging
+-----------------------
+- pubspec.yaml 0.26.0+35; android/app/build.gradle.kts versionName 0.26.0 / versionCode 35;
+  engine default 0.26.0; task _version 0.26.0 / _build 35; fake bridge/tests updated.
+  Installed package: adb dumpsys package -> versionName=0.26.0, versionCode=35, minSdk=26, targetSdk=35.
+- Final clean APK: removed build/app/intermediates + build/app/outputs, then
+    cd android; .\gradlew.bat --offline :app:assembleDebug --console=plain
+    -> BUILD SUCCESSFUL in 1m 33s (log build/apk-build-0.26-clean.log; 144 tasks, 43 executed)
+  releases/mobilescaner-0.26.0-debug.apk
+    size   = 134,590,002 bytes
+    sha256 = 044DD9D1CBC5D34A9F35BFD4278A02E9426E5943193C0331B528F8E3D04B4552
+    zipfile.testzip() = None; compressed entries 134,415,055; overhead 174,947 B (normal alignment;
+    an earlier incremental 153,175,868 B build with 18.76 MB hole was discarded — same clean rebuild
+    procedure as 0.24/0.25).
+  Installed with adb install -r on the emulator; final post + old-map + live replay verified on this
+  clean build (screenshots 01–13 in this directory).
+
+2) Static checks / formatting / tests
+--------------------------------------
+- dart format lib test -> "Formatted 83 files (0 changed) in 2.82 seconds." (final)
+- flutter --no-version-check analyze -> "No issues found!" (final, whole project incl. tests)
+- flutter --no-version-check test --reporter compact -> 329 tests, ALL PASSED
+    "00:48 +329: All tests passed!" (log build/full-test-026c.log)
+  Breakdown of changed/new suites:
+    test/first_person_camera_test.dart                16  (NEW; FOV 65/35–85 clamp, focal formula,
+                                                          horizontal FOV, perspective divide, near/far
+                                                          NDC+clip, ortho f/5 reference, custom planes,
+                                                          yaw, pose helpers)
+    test/viewer_color_pipeline_test.dart              11  (NEW ramp: 5 stops, continuity, no grey,
+                                                          far light blue opaque; P10/P90 + EMA; cyan
+                                                          focus; retained-hue dim; 1.2 m sphere; legend)
+    test/viewer_color_preference_test.dart             5  (distance/height/flat; legacy cameraDistance
+                                                          → default distance; explicit settings win;
+                                                          restoreDefaults persists distance)
+    test/point_cloud_viewer_controller_test.dart      29  (origin-first-person C=0/pivot 0/global bounds
+                                                          /device pos retained; live follow C=device;
+                                                          rotation keeps C/distances; movement changes
+                                                          buffer; FOV/zoom/ortho; resetView/OFF/ON/
+                                                          resetDevicePose; origin anchor retained if
+                                                          pose arrives while follow OFF; perspective
+                                                          Focus 1.2 m cyan/dim/no filtering; legacy
+                                                          12-col tests)
+    test/point_cloud_viewer_widget_test.dart           9  (Focus tap via projected point; cyan/dim; no
+                                                          count change; no coverage key/热力; static modes
+                                                          drop buffer; first-person paint counts all
+                                                          vertices; ortho f/5 framing)
+    test/task/mapping_task_controller_test.dart       24  (15-col live = device-follow first-person flags,
+                                                          pivotSource≈device, ±15 local bounds, etc.;
+                                                          old 12-col legacy unchanged; no coverage)
+    test/live_mapping_page_test.dart                  44  (no coverage UI anywhere; 1.2 m texts; 3 chips;
+                                                          first-person full-pose + drag → task.followPose
+                                                          false/hasDevicePose true/return pill; tap
+                                                          → follow restored; 3 window sizes; legacy)
+    test/files/pcd_viewer_page_test.dart               27  (origin-first-person post; drag/free orbit;
+                                                          return → origin; 适配; perspective; reload
+                                                          new↔old↔new; old map fallback; Focus 1.2 m
+                                                          under perspective; 3 colour chips; no coverage)
+    test/viewer_settings_test.dart                    13  (3 modes/legend/new ramp; first-person default
+                                                          perspective/FOV 65; Focus 1.2; restore)
+    test/license/settings_page_test.dart               7  (0.26.0 / Build 35)
+    test/engine/mapping_bridge_test.dart                  (version 0.26.0; telemetry unchanged)
+    test/viewer_trajectory_test.dart                   8  (unchanged; old/new CSV)
+    test/viewer_pose_test.dart                        11  (unchanged; tracker)
+    other existing suites (acquisition, root, etc.) unchanged & passing.
+  Coverage removed: lib/viewer/coverage_analyzer.dart, coverage_overlay_painter.dart,
+  coverage_palette.dart, test/coverage_analyzer_test.dart deleted; no Coverage* APIs/keys/UI remain
+  in lib/test (English word "coverage" only in comments about spatial voxel coverage).
+
+3) Real emulator verification on final clean APK
+-------------------------------------------------
+3.1 Post viewer — real map L_20261225_074816_H.pcd (279,110 raw → 111,841 display; 15-col sidecar)
+  - Opens at world origin (0,0,0) first-person, orientation from latest valid attitude+gravity
+    (forward horizontal ≈+Y source; gravity ≈(3.9,1.0,-8.93) → up not assumed z-up).
+    Screenshot 01: origin-first-person; no 回到第一人称 (first-person active); only 聚焦 in bar.
+    distance anchors at origin: P10 2.57 m / P50 6.84 m / P90 15.81 m / P95 21.89 m (279k raw /
+    111,841 display; Python over the PCD) → near points vivid yellow, wall/far clusters blue→light blue.
+  - Focus tap (1.2 m): "聚焦中 · 1.2m · 已选中 1735 点 · 轻点画布重新选择"; bright cyan 0xFF45F2FF
+    cluster; non-focused keeps dimmed yellow/blue hue (not grey overall); all points rendered. (02)
+  - Single-finger drag → free Orbit (pivot=origin, same heading Euler handoff, default 3×, global
+    bounds); 回到第一人称 button appears; gradient yellow→cyan→saturated blue→light blue visible
+    (C=real orbit eye). (03) Tap 回到第一人称 → origin-first-person restored, button gone. (04)
+  - 显示: three chips only: 距离着色 (selected, dynamic new ramp) / 高度着色 / 单色; no 相机距离. (05)
+    透视投影 ON/透视 in first-person (06); toggled OFF → 正交, first-person orthographic framing with
+    focal/5 (wall geometry visible, no 5× jump). (07) Restored ON, panel closed.
+  - 适配 in first-person: origin pivot, userScale 3, stays first-person (controller/post tests).
+
+3.2 Old map fallback — L_20261224_161930_H.pcd (280,217 raw → 111,652 display; old 12-col no gravity)
+  - Old free Orbit global view (poseCameraActive=false, followEnabled=false, pivot 0, perspective false
+    default); no 回到第一人称 (hasDevicePose false); only 聚焦 in bar; no coverage/热力.
+    New distance ramp still computed from real orbit eye (near yellow → far light blue). (08)
+
+3.3 Final clean live replay — test_replay (7).zz, 0.75×, host idle; no UI probes during capture
+  - startReplay 11:54:57; replay started 11:54:58 (total 51666, speed 0.75); replay closed 11:55:28.851
+    sent=51666/51666 finished=true; stopped saved=true bytes=4,542,383
+    path=.../ZZ/L_20261225_115456_H.pcd.
+  - Telemetry/result card (09): 283,889 points; 731 valid matches; 77.9 ms; elapsed 00:33.
+  - Trajectory (cache L_20261225_115456_H_trajectory.csv, 48,927 B): 227 data rows; 207 tracked
+    (91.2%); 207/207 tracked rows have non-zero gravityWorld; last tracked (22.7 s) source position
+    (-1.6680, 2.9868, -0.2654). Saved copies: L_20261225_115456_H.pcd / _trajectory.csv here.
+  - Live after result closed (10): device-follow first-person at final actual device position/orientation;
+    foreground near points vivid yellow/cyan, mid saturated blue, far wall light blue (dense far cluster
+    looks bright but each point is #AFD6FF; opaque). Only 聚焦 in bottom-left bar; no 热力/coverage.
+  - Focus in live 1.2 m tap (11): "已选中 516 点"; bright cyan cluster; rest retains distance hue dimmed.
+  - Exit focus; drag → free Orbit (pivot=device anchor; default 3×; global bounds); 回到第一人称 pill
+    appears (12); tap it → device-follow first-person restored (13).
+  - Rejected run: earlier at 19:32 (multiple test processes running) replay only tracked 19 rows /
+    25,501 points / 0 matches — not used; maps list contains that failed map (L_20261225_113202_H, 25,501)
+    but all evidence uses the clean runs 074816 (post) and 115456 (live).
+
+4) Performance probe (Windows JIT test runner; real 279,110 raw / 111,841 display active points)
+-----------------------------------------------------------------------------------------------
+  PcdFileParser.parse 115 ms; loadSnapshot 159 ms (voxel display set + initial buffers).
+  Dynamic colour refresh per pose update (111,841 points, 4096-sample P10/P90, EMA, buffer write):
+      ≈37 ms.
+  Focus toggle (buffer rebuild, ~15 ms per toggle; probe alternating twice: 30.5 ms/iteration).
+  focusAt (pick + recount 1.2 m + buffer rebuild): ≈55 ms per tap (picked 1003 points at test target).
+  setColorMode -> height static ≈15.8 ms; -> flat ≈6.1 ms; setPointWidth same width = 0 ms.
+  All colour work happens in CPU preparation on camera/pose/focus/data change, NOT in every paint;
+  ARGB Int32List, vertex buffers, dynamic cloud vertices are reused. No FPS/frame-time trace captured
+  on emulator/device; these are desktop JIT numbers, not a phone upper bound.
+
+5) Compatibility / regressions checked
+--------------------------------------
+- Old 12-col CSV / no sidecar / no gravity: no first-person activation, old free Orbit global in post;
+  live legacy position-follow unchanged; no return button; no fake gravity/attitude. New ramp still
+  applies in free Orbit (real orbit eye). (08; post/live/controller/task tests)
+- Reload new→old→new and new→new: resetDevicePose clears pose/first-person; new sidecar re-activates
+  origin-first-person with latest snapped attitude; no stale return pill/pivot.
+- `相机距离` enum/value/pref removed: legacy saved cameraDistance ignored → default distance (new ramp);
+  height/flat unchanged; user-selected height/flat/distance still persisted; explicit settings win;
+  restoreDefaults → distance + perspective defaults (first-person perspective; free orbit ortho).
+- Original cloud data/loader/file manager untouched; source/display/active lists never filtered by
+  camera/focus/distance; voxel density & gesture 25k LOD unchanged; selection polygon & double-tap pivot
+  unchanged in free Orbit; Focus independent of _selectedIndices.
+- No Coverage code/UI/tests remain; original trajectory & points & native gravity kept for first-person.
+
+6) Known limits
+---------------
+- Android emulator only; vivo locked; no other platforms.
+- First-person requires valid attitude+gravity; old/plain data stay free Orbit; live briefly Orbit before
+  first valid pose; replay timing-sensitive (one failed run rejected, rerun clean 207 tracked).
+- Perspective frustum (near 0.08 m / far 300 m / viewport) clips behind/near/off-screen points for drawing
+  and picking; data/display/render lists/colour buffer remain complete (standard projection, not a
+  visibility filter). Axis marker at camera origin is near-clipped in first-person (visible in Orbit).
+- Drag from first-person to free Orbit uses default 3× whole-map framing (not a scale-matched seamless
+  handoff; heading preserved).
+- FOV 65° vertical chosen by screenshot tuning (hFOV≈109.5° on 20:9 / ≈96° on 16:9); configurable 35–85°
+  via API, no FOV UI; optional orthographic first-person uses focal/5 reference depth.
+- Focus radius API-only (default 1.2 m, no slider); non-focused far light-blue dims toward dark grey-blue
+  (hue retained); focused highlight is fixed bright cyan (no per-point shading); no animation.
+- Far light blue (#AFD6FF) on very dense far clusters appears bright; individual points are light blue,
+  opaque, not white. EMA keeps settling toward the same P90/P10 target after camera stops; rotation does
+  not change the target distances/C.
+- No completion/coverage metric of any kind (Coverage removed); historical 0.25 evidence retained.
+- No golden tests / FPS trace / Dart MCP; performance numbers are JIT desktop.

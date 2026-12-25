@@ -5,8 +5,8 @@ import 'dart:typed_data';
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pointtrail_flutter/viewer/coverage_analyzer.dart';
 import 'package:pointtrail_flutter/viewer/dynamic_cloud_figure.dart';
+import 'package:pointtrail_flutter/viewer/first_person_camera.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/viewer_color_pipeline.dart';
 import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
@@ -69,11 +69,16 @@ void main() {
         expect(c.zMin, -1.0);
         expect(c.zMax, 4.5);
 
+        // 0.26: the default 距离着色 legend describes the redesigned
+        // yellow→blue→light-blue camera-distance ramp (no fixed metre bands).
+        expect(c.settings.colorMode, ViewerColorMode.distance);
         final legend = c.legend!;
-        expect(legend.text, '距离着色 · 1.41 ~ 12.82 m');
-        expect(legend.lowLabel, '近 1.41 m');
-        expect(legend.highLabel, '远 12.82 m');
+        expect(legend.text, '距离着色 · 近亮黄 → 蓝 → 远浅蓝');
+        expect(legend.lowLabel, '近');
+        expect(legend.highLabel, '远');
         expect(legend.colors, kDistanceLegendColors);
+        expect(legend.colors, CameraDistanceColors.legendArgb);
+        expect(legend.colors, isNot(contains(0xFF2196F3)));
 
         // First load resets the Capture camera + pivot.
         expect(c.rotationX, kViewerInitialRotationX);
@@ -89,12 +94,12 @@ void main() {
         expect(figures.whereType<TransformModifier3D>().length, 5);
         final lines = <Line3D>[];
         Point3D? pivotMarker;
-        Group3D? group;
+        DynamicPointCloud3D? cloud;
         for (final figure in figures) {
           final inner = (figure as TransformModifier3D).figure;
           if (inner is Line3D) lines.add(inner);
           if (inner is Point3D) pivotMarker = inner;
-          if (inner is Group3D) group = inner;
+          if (inner is DynamicPointCloud3D) cloud = inner;
         }
         expect(lines, hasLength(3));
         // The axes use Flutter's Material colors (Capture: Colors.red/green/blue).
@@ -105,13 +110,32 @@ void main() {
         ]);
         expect(pivotMarker!.color, Colors.amber);
         expect(pivotMarker.width, 4.0);
-        expect(group!.figures, hasLength(12));
+        // 0.26: the default distance colouring is a dynamic render-layer buffer,
+        // so the cloud is the DynamicPointCloud3D figure (all 12 points).
+        expect(cloud, isNotNull);
+        expect(cloud!.points, hasLength(12));
 
-        // Distance colouring: near = HSV blue, far = HSV red, first/last widths.
+        // Distance colouring is dynamic: points keep their plain positions/
+        // widths (no static colour list is built for distance) and the reused
+        // ARGB buffer carries the camera-distance colours from the REAL camera
+        // position (the free-orbit eye), never from the pivot.
         final rendered = c.renderedPoints;
-        expect(rendered.first.color, viewerDistanceColor(0));
-        expect(rendered.last.color, viewerDistanceColor(1));
         expect(rendered.every((p) => p.width == 1.2), isTrue);
+        final buffer = c.debugDynamicColorBuffer!;
+        expect(buffer, hasLength(12));
+        for (final argb in buffer) {
+          expect((argb >> 24) & 0xFF, 0xFF);
+        }
+        final camera = c.cameraWorldPositionViewer;
+        expect(camera, isNot(vm.Vector3.zero()));
+        final byDistance = List<int>.generate(12, (i) => i)
+          ..sort(
+            (a, b) => (rendered[a].position - camera).length.compareTo(
+              (rendered[b].position - camera).length,
+            ),
+          );
+        expect(_u32(buffer[byDistance.first]), CameraDistanceColors.nearArgb);
+        expect(_u32(buffer[byDistance.last]), CameraDistanceColors.farArgb);
         // Viewer axis conversion: source (x, y, z) → (x, z, -y).
         expect(rendered.first.position.x, 1.0);
         expect(rendered.first.position.y, -1.0);
@@ -293,21 +317,38 @@ void main() {
         addTearDown(c.dispose);
         await c.loadSnapshot('/fake/a.pcd');
 
-        // distance (default)
-        expect(c.renderedPoints.first.color, viewerDistanceColor(0));
-        expect(c.legend!.text, startsWith('距离着色 · '));
+        // distance (default): dynamic camera-distance ramp, no static colours.
+        expect(c.settings.colorMode, ViewerColorMode.distance);
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        expect(c.debugDynamicColorBuffer, hasLength(12));
+        expect(c.legend!.text, '距离着色 · 近亮黄 → 蓝 → 远浅蓝');
+        expect(c.legend!.lowLabel, '近');
+        expect(c.legend!.highLabel, '远');
         expect(c.legend!.colors, kDistanceLegendColors);
+        expect(
+          _innerFigures(c.buildFigures()).first,
+          isA<DynamicPointCloud3D>(),
+          reason: 'distance is rendered through the dynamic colour buffer',
+        );
 
-        // height: viewer y = source z ∈ [-1, 4.5] → first point (z=-1 → viewer y=-1) is min.
+        // height: static list; viewer y = source z ∈ [-1, 4.5] → first point
+        // (z=-1 → viewer y=-1) is min. No dynamic buffer is allocated.
         c.setColorMode(ViewerColorMode.height);
+        expect(c.debugDynamicColorBuffer, isNull);
         expect(c.renderedPoints.first.color, viewerHeightColor(0));
         expect(c.renderedPoints.last.color, viewerHeightColor(1));
+        expect(
+          _innerFigures(c.buildFigures()).first,
+          isA<Group3D>(),
+          reason: 'height without Focus keeps the original static Group3D path',
+        );
         expect(c.legend!.text, 'Z 高度 · -1.00 ~ 4.50 m');
         expect(c.legend!.colors, kHeightLegendColors);
         expect(c.legend!.lowLabel, isNull);
 
         // flat: solid white.
         c.setColorMode(ViewerColorMode.flat);
+        expect(c.debugDynamicColorBuffer, isNull);
         expect(
           c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
           isTrue,
@@ -315,11 +356,16 @@ void main() {
         expect(c.legend!.text, '单色 · #FFFFFF');
         expect(c.legend!.colors, <int>[0xFFFFFFFF, 0xFFFFFFFF]);
 
-        // back to distance
+        // back to distance: dynamic buffer returns, legend is the new ramp.
         c.setColorMode(ViewerColorMode.distance);
-        expect(c.renderedPoints.first.color, viewerDistanceColor(0));
-        expect(c.renderedPoints.last.color, viewerDistanceColor(1));
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        expect(c.debugDynamicColorBuffer, hasLength(12));
         expect(c.settings.colorMode, ViewerColorMode.distance);
+        expect(c.legend!.text, '距离着色 · 近亮黄 → 蓝 → 远浅蓝');
+        expect(
+          _innerFigures(c.buildFigures()).first,
+          isA<DynamicPointCloud3D>(),
+        );
       },
     );
 
@@ -337,7 +383,11 @@ void main() {
       expect(c.settings.showAxes, isFalse);
       final figures = c.buildFigures();
       expect(figures, hasLength(1));
-      expect((figures.single as TransformModifier3D).figure, isA<Group3D>());
+      expect(
+        (figures.single as TransformModifier3D).figure,
+        isA<DynamicPointCloud3D>(),
+        reason: 'default distance colouring uses the dynamic cloud figure',
+      );
 
       c.setShowAxes(true);
       expect(c.buildFigures(), hasLength(5));
@@ -489,14 +539,15 @@ void main() {
         expect(c.selectionModeEnabled, isFalse);
         expect(c.hasSelection, isFalse);
         expect(c.renderedPoints.every((p) => p.width == 1.2), isTrue);
-        // Distance colouring is restored: the first point's colour is the HSV
-        // ramp value for its distance ratio in [minDistance, maxDistance].
-        final first = c.renderedPoints.first;
-        final ratio =
-            ((first.position.length - c.minDistance) /
-                    (c.maxDistance - c.minDistance))
-                .clamp(0.0, 1.0);
-        expect(first.color, viewerDistanceColor(ratio));
+        // Distance colouring is restored: the dynamic camera-distance buffer
+        // covers every rendered point (the old static radial HSV list is gone).
+        expect(c.settings.colorMode, ViewerColorMode.distance);
+        expect(c.debugDynamicColorBuffer, isNotNull);
+        expect(c.debugDynamicColorBuffer, hasLength(c.renderedPointCount));
+        expect(
+          _innerFigures(c.buildFigures()).first,
+          isA<DynamicPointCloud3D>(),
+        );
         expect(c.buildFigures(), hasLength(5));
         expect(
           parser.calls,
@@ -1380,7 +1431,7 @@ void main() {
     },
   );
   group(
-    'PointCloudViewerController — 0.25 device pose camera / camera distance / Focus / Coverage',
+    'PointCloudViewerController — 0.26 first-person camera / dynamic distance colour / Focus',
     () {
       ViewerDevicePose poseAt(
         vm.Vector3 source, {
@@ -1393,104 +1444,713 @@ void main() {
         timestamp: t,
       );
 
+      // Identity attitude + gravity down: device forward (body +X) → viewer +X,
+      // up +Y, right = forward × up = +Z. So for an anchor-relative viewer vector
+      // q: x_cam = q.z, y_cam = q.y, depth = q.x, and with focal
+      // f = 270 / tan(32.5°) ≈ 423.82 px at userScale 3:
+      //   screen = (600 + f·x_cam/depth, 270 − f·y_cam/depth).
+      //
+      // Viewer-space cloud for the projection/near-far tests (converted to PCD
+      // source coords for the fake parser):
+      List<Point3D> fpCloud() => <vm.Vector3>[
+        vm.Vector3(7, 2, 4), // A: depth 7, x_cam 4, y_cam 2 → (842.18, 148.91)
+        vm.Vector3(7, 2, -4), // B: mirror of A in screen x
+        vm.Vector3(10, 2, 4), // C: farther & nearer the optical axis
+        vm.Vector3(
+          14,
+          4,
+          8,
+        ), // G: farther along A's exact ray → same pixel as A
+        vm.Vector3(-2, 2, 4), // D: behind the camera (clipped)
+        vm.Vector3(301, 0, 0), // E: beyond the 300 m far plane (clipped)
+        vm.Vector3(
+          0.05,
+          0,
+          0,
+        ), // F: nearer than the 0.08 m near plane (clipped)
+        vm.Vector3(299, 0, 0), // H: just inside the far plane (visible)
+      ].map((v) => Point3D(viewerToSource(v))).toList(growable: false);
+
+      // Viewer-space Focus cloud: f0..f5 are within 1.2 m of f0=(2,0,0), f6 is
+      // 1.25 m away (outside the new default radius), f7/f8 are far points.
+      List<Point3D> focusCloud() => <vm.Vector3>[
+        vm.Vector3(2, 0, 0), // f0: focus centre (depth 2 → screen 600,270)
+        vm.Vector3(2.3, 0, 0.6), // f1: 0.67 m from f0
+        vm.Vector3(2.0, 0.8, 0), // f2: 0.80 m
+        vm.Vector3(1.2, 0, 0.5), // f3: 0.94 m
+        vm.Vector3(2.9, 0, 0), // f4: 0.90 m (same pixel as f0, farther)
+        vm.Vector3(2.0, 0, -1.19), // f5: 1.19 m (inside)
+        vm.Vector3(2.0, 0, 1.25), // f6: 1.25 m (outside 1.2 m)
+        vm.Vector3(8, 1, 4), // f7: far
+        vm.Vector3(10, -2, -3), // f8: far
+      ].map((v) => Point3D(viewerToSource(v))).toList(growable: false);
+
       test(
-        'device pose camera: pivot = device pose (not cloud centre), horizontal forward from quaternion, all points render, pose updates follow, legacy position update cannot override',
+        'origin-first-person: camera at world origin with the device attitude, perspective FOV 65° + near/far clipping, all points stay rendered; FOV clamp, zoom, ortho option and 适配 stay first-person',
+        () async {
+          final c = PointCloudViewerController(
+            parser: FakePcdParser(points: fpCloud()),
+          );
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/fp.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          expect(c.displayPointCount, 8);
+          expect(c.sourcePointCount, 8);
+          expect(c.poseCameraActive, isFalse);
+          // Free orbit before activation: distance colours use the orbit eye.
+          expect(c.cameraWorldPositionViewer, isNot(vm.Vector3.zero()));
+
+          // Identity attitude, gravity down, device last seen at world (0,0,0).
+          expect(
+            c.activatePostDevicePose(poseAt(vm.Vector3.zero(), t: 0)),
+            isTrue,
+          );
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.followEnabled, isTrue);
+          expect(c.followActive, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(c.hasDevicePose, isTrue);
+          final fp = c.firstPersonCameraPose!;
+          expect(fp.position, vm.Vector3.zero());
+          expect(fp.forward.x, closeTo(1, 1e-9));
+          expect(fp.up.y, closeTo(1, 1e-9));
+          expect(fp.right.z, closeTo(1, 1e-9));
+          // The effective camera is the ORIGIN, the pivot is the origin, and the
+          // colour camera is the origin too (never a pivot proxy / device pos).
+          expect(c.deviceCameraPose!.position, vm.Vector3.zero());
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.cameraWorldPositionSource, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.pivotSource, vm.Vector3.zero());
+          // Whole-map global bounds around the origin — NOT the ±15 live window.
+          expect(c.sceneBounds.max.x, closeTo(301.0, 1e-9));
+          expect(c.sceneBounds.max.y, closeTo(4.0, 1e-9));
+          expect(c.sceneBounds.max.z, closeTo(8.0, 1e-9));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          expect(c.perspective, isTrue);
+          expect(c.firstPersonPerspectiveActive, isTrue);
+          // No live-follow reference ring (followActive is false).
+          const ringColor = Color(0x6600E5FF);
+          expect(
+            _innerFigures(
+              c.buildFigures(),
+            ).whereType<Line3D>().where((l) => l.color == ringColor),
+            isEmpty,
+          );
+          // All points stay in the data / display / active render list even
+          // though several are clipped by the frustum.
+          expect(c.renderedPointCount, 8);
+          expect(c.displayPointCount, 8);
+          expect(c.sourcePointCount, 8);
+          final cloud = _innerFigures(c.buildFigures()).first;
+          expect(cloud, isA<DynamicPointCloud3D>());
+          expect((cloud as DynamicPointCloud3D).points, hasLength(8));
+
+          final f = 270 / math.tan(32.5 * math.pi / 180.0);
+          expect(c.buildFirstPersonCameraMatrix(), isNotNull);
+          expect(c.buildPoseCameraMatrix(), isNotNull);
+          // A: q=(7,2,4) → x_cam 4, y_cam 2, depth 7.
+          final pA = c.projectToScreen(vm.Vector3(7, 2, 4))!;
+          expect(pA.dx, closeTo(600 + f * 4 / 7, 1e-6));
+          expect(pA.dy, closeTo(270 - f * 2 / 7, 1e-6));
+          // B mirrors A in screen x.
+          final pB = c.projectToScreen(vm.Vector3(7, 2, -4))!;
+          expect(pB.dx, closeTo(600 - f * 4 / 7, 1e-6));
+          expect(pB.dy, closeTo(pA.dy, 1e-6));
+          // C is farther and closer to the optical axis: smaller offsets.
+          final pC = c.projectToScreen(vm.Vector3(10, 2, 4))!;
+          expect(pC.dx, closeTo(600 + f * 4 / 10, 1e-6));
+          expect(pC.dy, closeTo(270 - f * 2 / 10, 1e-6));
+          expect((pC.dx - 600).abs(), lessThan((pA.dx - 600).abs()));
+          // G is twice as far as A on the same ray → the same perspective pixel.
+          final pG = c.projectToScreen(vm.Vector3(14, 4, 8))!;
+          expect(pG.dx, closeTo(pA.dx, 1e-6));
+          expect(pG.dy, closeTo(pA.dy, 1e-6));
+          // H (299 m, on the optical axis) is just inside the far plane.
+          final pH = c.projectToScreen(vm.Vector3(299, 0, 0))!;
+          expect(pH.dx, closeTo(600, 1e-6));
+          expect(pH.dy, closeTo(270, 1e-6));
+          // Frustum clipping: behind, nearer than near, beyond far, at camera.
+          expect(
+            c.projectToScreen(vm.Vector3(-2, 2, 4)),
+            isNull,
+            reason: 'behind the camera is clipped',
+          );
+          expect(
+            c.projectToScreen(vm.Vector3(0.05, 0, 0)),
+            isNull,
+            reason: 'nearer than the 0.08 m near plane is clipped',
+          );
+          expect(
+            c.projectToScreen(vm.Vector3(301, 0, 0)),
+            isNull,
+            reason: 'beyond the 300 m far plane is clipped',
+          );
+          expect(c.projectToScreen(vm.Vector3(0, 0, 0)), isNull);
+          // Clipping never removes points from the data or the colour buffer.
+          final buffer = c.debugDynamicColorBuffer!;
+          expect(buffer, hasLength(8));
+          for (final argb in buffer) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          // Second-person pivot picking is unavailable while first-person owns
+          // the view: a double-tap never moves the pivot.
+          c.pickPivotAt(pA);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.debugMessages.where((m) => m.startsWith('旋转中心:')), isEmpty);
+
+          // 适配 in first-person: default zoom, default orbit camera values,
+          // pivot = camera anchor (origin), stays first-person.
+          c.camera.update(userScale: 2.0, rotationX: 33, rotationY: 210);
+          c.resetView();
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.rotationX, kViewerInitialRotationX);
+          expect(c.rotationY, kViewerInitialRotationY);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+
+          // FOV: 65° default; setFirstPersonFov changes the focal; clamps 35–85.
+          expect(c.firstPersonFovDegrees, 65.0);
+          c.setFirstPersonFov(80);
+          expect(c.firstPersonFovDegrees, 80.0);
+          final f80 = 270 / math.tan(40 * math.pi / 180.0);
+          final pA80 = c.projectToScreen(vm.Vector3(7, 2, 4))!;
+          expect(pA80.dx, closeTo(600 + f80 * 4 / 7, 1e-6));
+          expect(pA80.dy, closeTo(270 - f80 * 2 / 7, 1e-6));
+          expect((pA80.dx - 600).abs(), lessThan((pA.dx - 600).abs()));
+          c.setFirstPersonFov(10);
+          expect(c.firstPersonFovDegrees, 35.0);
+          c.setFirstPersonFov(200);
+          expect(c.firstPersonFovDegrees, 85.0);
+          c.setFirstPersonFov(double.nan);
+          expect(
+            c.firstPersonFovDegrees,
+            85.0,
+            reason: 'non-finite FOV ignored',
+          );
+          c.setFirstPersonConfig(const ViewerFirstPersonConfig());
+          expect(c.firstPersonFovDegrees, 65.0);
+
+          // Custom near/far planes drive the picking clip as well.
+          c.setFirstPersonConfig(
+            const ViewerFirstPersonConfig(nearMeters: 0.5, farMeters: 50),
+          );
+          expect(c.projectToScreen(vm.Vector3(0.05, 0, 0)), isNull);
+          expect(c.projectToScreen(vm.Vector3(10, 2, 4)), isNotNull);
+          expect(c.projectToScreen(vm.Vector3(299, 0, 0)), isNull);
+          c.setFirstPersonConfig(const ViewerFirstPersonConfig());
+
+          // Pinch zoom scales the focal: 2× userScale doubles the screen offset.
+          c.camera.update(userScale: 6.0);
+          final zoomed = c.projectToScreen(vm.Vector3(7, 2, 4))!;
+          expect(zoomed.dx, closeTo(600 + f * 4 / 7 * 2, 1e-6));
+          expect(zoomed.dy, closeTo(270 - f * 2 / 7 * 2, 1e-6));
+          c.resetView();
+
+          // 透视投影 off in first-person: orthographic first-person with the
+          // SAME focal framing and no perspective divide; near/far still clip.
+          c.setPerspective(false);
+          expect(c.perspective, isFalse);
+          expect(c.firstPersonPerspectiveActive, isFalse);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          // Orthographic first-person uses f / 5 m reference depth as
+          // pixels-per-metre, so a point at 5 m looks the same size in both
+          // projections (no 5× zoom jump when toggling 透视→正交).
+          expect(kViewerFirstPersonOrthoReferenceDepthMeters, 5.0);
+          final of = f / kViewerFirstPersonOrthoReferenceDepthMeters;
+          final pOrthoA = c.projectToScreen(vm.Vector3(7, 2, 4))!;
+          expect(pOrthoA.dx, closeTo(600 + of * 4, 1e-6));
+          expect(pOrthoA.dy, closeTo(270 - of * 2, 1e-6));
+          // At the 5 m reference depth the screen offset matches perspective.
+          final pPerspAt5 = c.projectToScreen(vm.Vector3(5, 2, 4))!;
+          expect(pOrthoA.dx, closeTo(pPerspAt5.dx, 1e-6));
+          expect(pOrthoA.dy, closeTo(pPerspAt5.dy, 1e-6));
+          final pOrthoC = c.projectToScreen(vm.Vector3(10, 2, 4))!;
+          expect(
+            pOrthoC.dx,
+            closeTo(pOrthoA.dx, 1e-9),
+            reason: 'orthographic: depth no longer changes screen position',
+          );
+          expect(pOrthoC.dy, closeTo(pOrthoA.dy, 1e-9));
+          expect(c.projectToScreen(vm.Vector3(-2, 2, 4)), isNull);
+          expect(c.projectToScreen(vm.Vector3(0.05, 0, 0)), isNull);
+          expect(c.projectToScreen(vm.Vector3(301, 0, 0)), isNull);
+          c.setPerspective(true);
+          expect(c.perspective, isTrue);
+
+          // First-person and free orbit remember their own projection toggle.
+          c.setPerspective(false); // first-person preference: ortho
+          c.setFollowEnabled(false); // free orbit: its own default is ortho
+          expect(c.poseCameraActive, isFalse);
+          expect(c.perspective, isFalse);
+          c.setPerspective(true); // orbit preference: perspective
+          expect(c.perspective, isTrue);
+          c.setFollowEnabled(true); // live source is null → origin-first-person
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(
+            c.perspective,
+            isFalse,
+            reason: 'first-person remembers its own toggle',
+          );
+          expect(c.firstPersonPerspectiveActive, isFalse);
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+        },
+      );
+
+      test(
+        'live first-person follows the device position: C = device pos, rotation-only updates keep C and the distance buffer, movement updates both; 适配 stays live; legacy pose is ignored; free toggle keeps the pose',
         () async {
           final c = PointCloudViewerController(parser: FakePcdParser());
           addTearDown(c.dispose);
           await c.loadSnapshot('/fake/a.pcd');
           c.updateViewerSize(const Size(1200, 540));
           c.setFollowEnabled(true);
-          // yaw +90° about world z: device faces world +Y → viewer (0,0,-1).
+          // Identity attitude + gravity down: forward +X, up +Y, right +Z.
+          // Device source (4,0,1) → viewer camera position (4,1,0).
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), t: 0));
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonActive, isTrue);
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.firstPersonAtOrigin, isFalse);
+          expect(c.followActive, isTrue);
+          expect(c.followEnabled, isTrue);
+          final fp = c.firstPersonCameraPose!;
+          expect(fp.position.x, closeTo(4, 1e-6));
+          expect(fp.position.y, closeTo(1, 1e-6));
+          expect(fp.position.z, closeTo(0, 1e-6));
+          expect(c.deviceCameraPose!.position.x, closeTo(4, 1e-6));
+          expect(c.deviceCameraPose!.position.y, closeTo(1, 1e-6));
+          // Distance-colour camera = actual device position in viewer AND source.
+          expect(c.cameraWorldPositionViewer.x, closeTo(4, 1e-6));
+          expect(c.cameraWorldPositionViewer.y, closeTo(1, 1e-6));
+          expect(c.cameraWorldPositionViewer.z, closeTo(0, 1e-6));
+          expect(c.cameraWorldPositionSource.x, closeTo(4, 1e-6));
+          expect(c.cameraWorldPositionSource.y, closeTo(0, 1e-6));
+          expect(c.cameraWorldPositionSource.z, closeTo(1, 1e-6));
+          // Pivot = device position (live follow active), local ±15 window.
+          expect(c.pivotViewer.x, closeTo(4, 1e-6));
+          expect(c.pivotViewer.y, closeTo(1, 1e-6));
+          expect(c.pivotSource.x, closeTo(4, 1e-6));
+          expect(c.followPoseSource!.x, closeTo(4, 1e-6));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          expect(c.perspective, isTrue);
+          expect(c.firstPersonPerspectiveActive, isTrue);
+
+          // Snap the dynamic P10/P90 anchors to the camera at (4,1,0): the
+          // default cloud distances are 0.50 m (index 3) … 8.73 m (index 11).
+          _resetDistanceAnchors(c);
+          var buffer = c.debugDynamicColorBuffer!;
+          expect(buffer, hasLength(12));
+          for (final argb in buffer) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          // Near end (index 3, 0.5 m): vivid yellow; far end (index 11, 8.73 m):
+          // opaque light blue — never grey/dark/transparent.
+          expect(_u32(buffer[3]), CameraDistanceColors.nearArgb);
+          expect(_u32(buffer[11]), CameraDistanceColors.farArgb);
+          final near = _u32(buffer[3]);
+          expect((near >> 16) & 0xFF, greaterThan(240));
+          expect((near >> 8) & 0xFF, greaterThan(210));
+          expect(near & 0xFF, lessThan(20));
+          final far = _u32(buffer[11]);
+          expect(far & 0xFF, 0xFF);
+          expect((far >> 16) & 0xFF, greaterThan(140));
+          expect((far >> 8) & 0xFF, greaterThan((far >> 16) & 0xFF));
+          // Index 7 (4.27 m, t≈0.495): saturated blue in the middle of the ramp.
+          final mid = _u32(buffer[7]);
+          expect((mid >> 16) & 0xFF, lessThan(70));
+          expect((mid >> 8) & 0xFF, inInclusiveRange(90, 130));
+          expect(mid & 0xFF, 0xFF);
+          final firstBuffer = Int32List.fromList(buffer);
+          final firstForward = vm.Vector3.copy(fp.forward);
+
+          // Rotation-only update: the camera turns (yaw +90°) at the SAME
+          // position → C, pivot and the distance buffer stay identical.
           final qYaw90 = vm.Quaternion.axisAngle(
             vm.Vector3(0, 0, 1),
             math.pi / 2,
           );
-          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw90, t: 0));
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw90, t: 0.2));
+          final turned = c.firstPersonCameraPose!;
+          expect(
+            (turned.forward - firstForward).length,
+            greaterThan(0.05),
+            reason: 'the device attitude changed the camera heading',
+          );
+          expect(turned.position.x, closeTo(4, 1e-6));
+          expect(turned.position.y, closeTo(1, 1e-6));
+          expect(turned.position.z, closeTo(0, 1e-6));
+          expect(c.cameraWorldPositionViewer.x, closeTo(4, 1e-6));
+          expect(c.cameraWorldPositionViewer.y, closeTo(1, 1e-6));
+          expect(turned.position, c.deviceCameraPose!.position);
+          expect(c.pivotViewer.x, closeTo(4, 1e-6));
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(
+            c.debugDynamicColorBuffer,
+            equals(firstBuffer),
+            reason: 'camera rotation must not change distances or colours',
+          );
+
+          // Move the device to source (10,0,1) → viewer (10,1,0); >3 m jump so
+          // the smoothed position snaps. C and the colours move with the device.
+          for (var i = 1; i <= 8; i++) {
+            c.updateDevicePose(poseAt(vm.Vector3(10, 0, 1), t: 0.2 + i * 0.1));
+          }
+          final moved = c.firstPersonCameraPose!;
+          expect(moved.position.x, closeTo(10, 1e-6));
+          expect(moved.position.y, closeTo(1, 1e-6));
+          expect(moved.position.z, closeTo(0, 1e-6));
+          expect(c.deviceCameraPose!.position.x, closeTo(10, 1e-6));
+          expect(c.cameraWorldPositionViewer.x, closeTo(10, 1e-6));
+          expect(c.cameraWorldPositionSource.x, closeTo(10, 1e-6));
+          expect(c.cameraWorldPositionSource.z, closeTo(1, 1e-6));
+          expect(c.pivotViewer.x, closeTo(10, 1e-6));
+          expect(c.pivotSource.x, closeTo(10, 1e-6));
+          expect(c.followPoseSource!.x, closeTo(10, 1e-6));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          buffer = c.debugDynamicColorBuffer!;
+          expect(buffer, hasLength(12));
+          expect(
+            buffer,
+            isNot(equals(firstBuffer)),
+            reason: 'moving the camera changes the camera→point distances',
+          );
+          // Roles invert: index 8 (2.24 m) is now the near end, index 0 (9.22 m)
+          // the far end. The ramp stays yellow→blue→light blue.
+          expect(_u32(buffer[8]), CameraDistanceColors.nearArgb);
+          expect(_u32(buffer[0]), CameraDistanceColors.farArgb);
+          expect(
+            (_u32(buffer[0]) >> 16) & 0xFF,
+            greaterThan((_u32(firstBuffer[0]) >> 16) & 0xFF),
+            reason: 'the formerly blue point becomes lighter (farther)',
+          );
+          expect(
+            _u32(buffer[8]) & 0xFF,
+            lessThan(_u32(firstBuffer[8]) & 0xFF),
+            reason: 'the formerly blue point becomes yellow (nearer)',
+          );
+
+          // Snap the anchors precisely to the (10,1,0) distribution for the
+          // remaining equality checks (the EMA above was still converging).
+          _resetDistanceAnchors(c);
+          buffer = c.debugDynamicColorBuffer!;
+          expect(_u32(buffer[8]), CameraDistanceColors.nearArgb);
+          expect(_u32(buffer[0]), CameraDistanceColors.farArgb);
+
+          // Legacy position-only updates must not override first-person.
+          c.updateLivePose(vm.Vector3(99, 99, 99));
           expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.followPoseSource!.x, closeTo(10, 1e-6));
+          expect(c.pivotViewer.x, closeTo(10, 1e-6));
+          expect(c.cameraWorldPositionViewer.x, closeTo(10, 1e-6));
+          expect(c.debugDynamicColorBuffer, equals(buffer));
+
+          // 适配 in live first-person: default zoom/orbit values, stays
+          // first-person at the current device anchor, colours unchanged.
+          c.camera.update(userScale: 2.0, rotationX: 40, rotationY: 70);
+          c.resetView();
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.rotationX, kViewerInitialRotationX);
+          expect(c.rotationY, kViewerInitialRotationY);
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.cameraWorldPositionViewer.x, closeTo(10, 1e-6));
+          expect(c.pivotViewer.x, closeTo(10, 1e-6));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          expect(c.debugDynamicColorBuffer, equals(buffer));
+
+          // Follow OFF → free global orbit (default camera, pivot origin, global
+          // bounds, orbit perspective); the device pose is kept. Distance
+          // colours now use the real orbit eye, never the pivot.
+          c.setFollowEnabled(false);
+          expect(c.firstPersonActive, isFalse);
+          expect(c.firstPersonAtOrigin, isFalse);
+          expect(c.firstPersonFollowingDevice, isFalse);
           expect(c.hasDevicePose, isTrue);
+          expect(c.followActive, isFalse);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.perspective, isFalse);
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          expect(c.deviceCameraPose!.position.x, closeTo(10, 1e-6));
+          expect(
+            (c.cameraWorldPositionViewer - c.deviceCameraPose!.position).length,
+            greaterThan(0.5),
+            reason:
+                'free orbit colours come from the orbit eye, not the device',
+          );
+          expect(c.debugDynamicColorBuffer, isNotNull);
+          expect(c.debugDynamicColorBuffer, hasLength(12));
+          expect(c.renderedPointCount, 12);
+
+          // Follow ON again → live device-follow first-person at the latest pose.
+          c.setFollowEnabled(true);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.firstPersonAtOrigin, isFalse);
           expect(c.followActive, isTrue);
-          // Camera position = device pose (viewer: source (4,0,1) → (4,1,0)).
-          expect(c.followPoseSource, isNotNull);
-          expect(c.followPoseSource!.x, closeTo(4, 1e-6));
-          expect(c.followPoseSource!.y, closeTo(0, 1e-6));
-          expect(c.followPoseSource!.z, closeTo(1, 1e-6));
-          final pose = c.deviceCameraPose!;
-          expect(pose.position.x, closeTo(4, 1e-6));
-          expect(pose.position.y, closeTo(1, 1e-6));
-          expect(pose.position.z, closeTo(0, 1e-6));
-          expect(pose.forward.x, closeTo(0, 1e-6));
-          expect(pose.forward.y, closeTo(0, 1e-6));
-          expect(pose.forward.z, closeTo(-1, 1e-6));
-          expect(pose.up.y, closeTo(1, 1e-6));
-          expect(pose.forward.dot(pose.up), closeTo(0, 1e-9));
+          expect(c.pivotViewer.x, closeTo(10, 1e-6));
+          expect(c.cameraWorldPositionViewer.x, closeTo(10, 1e-6));
           expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
           expect(c.userScale, kViewerDefaultUserScale);
           expect(c.translation, Offset.zero);
-          // 0.25: no cull — all 12 display points participate in the pose camera.
-          expect(c.renderedPointCount, 12);
-          expect(c.displayPointCount, 12);
-          expect(c.sourcePointCount, 12);
+          expect(c.perspective, isTrue);
 
-          // Pose-camera projection: right=+X(viewer), up=+Y, forward=−Z; with
-          // painter's scale (modelScale 1/30, viewScale 270, userScale 3 → 27
-          // logical px/m) viewer point (7,2,0) is 3 m right / 1 m up of the camera.
-          c.camera.viewScale = 270;
-          c.camera.modelScale = 1 / 30;
-          final p6 = c.projectToScreen(vm.Vector3(7, 2, 0))!;
-          expect(p6.dx, closeTo(600 + 27 * 3, 1e-6));
-          expect(p6.dy, closeTo(270 - 27 * 1, 1e-6));
-          final p8 = c.projectToScreen(vm.Vector3(9, 3, 0))!;
-          expect(p8.dx, closeTo(600 + 27 * 5, 1e-6));
-          expect(p8.dy, closeTo(270 - 27 * 2, 1e-6));
-
-          // Feed more samples moving the device to source (5,1,2) → camera follows.
-          for (var i = 1; i <= 12; i++) {
-            c.updateDevicePose(
-              poseAt(vm.Vector3(5, 1, 2), q: qYaw90, t: i * 0.1),
-            );
-          }
-          expect(c.poseCameraActive, isTrue);
-          expect(c.followPoseSource!.x, closeTo(5, 0.03));
-          expect(c.followPoseSource!.y, closeTo(1, 0.03));
-          expect(c.followPoseSource!.z, closeTo(2, 0.03));
-          expect(c.deviceCameraPose!.forward.z, closeTo(-1, 1e-6));
-          // Moving/turning changes the camera, never the data.
-          expect(c.renderedPointCount, 12);
-          expect(c.sourcePointCount, 12);
-
-          // Legacy position-only update must not override the pose-driven camera.
-          c.updateLivePose(vm.Vector3(99, 99, 99));
-          expect(c.poseCameraActive, isTrue);
-          expect(c.followPoseSource!.x, closeTo(5, 0.03));
-
-          // A second pose camera test: attitude from quaternion with gravity
-          // tilted in world → up = −gravity (no z-up assumption) & forward ⟂ up.
-          final c2 = PointCloudViewerController(parser: FakePcdParser());
-          addTearDown(c2.dispose);
-          await c2.loadSnapshot('/fake/a.pcd');
-          c2.setFollowEnabled(true);
-          c2.updateDevicePose(
-            ViewerDevicePose(
-              position: vm.Vector3(0, 0, 0),
-              orientation: vm.Quaternion.identity(),
-              gravityWorld: vm.Vector3(3, 0, -9.0),
-              timestamp: 0,
-            ),
-          );
-          final tilted = c2.deviceCameraPose!;
-          // source gravity (3,0,-9) → viewer (3,-9,0); up = -normalise → (−3,9,0)/√90.
-          expect(tilted.up.x, closeTo(-3 / math.sqrt(90), 1e-6));
-          expect(tilted.up.y, closeTo(9 / math.sqrt(90), 1e-6));
-          expect(tilted.up.z, closeTo(0, 1e-6));
-          expect(tilted.forward.dot(tilted.up), closeTo(0, 1e-9));
-          expect(tilted.forward.length, closeTo(1, 1e-9));
+          // resetDevicePose drops pose + follow → original global free orbit.
+          c.resetDevicePose();
+          expect(c.hasDevicePose, isFalse);
+          expect(c.followEnabled, isFalse);
+          expect(c.poseCameraActive, isFalse);
+          expect(c.firstPersonActive, isFalse);
+          expect(c.followActive, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.perspective, isFalse);
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.rotationX, kViewerInitialRotationX);
         },
       );
 
       test(
-        'manual drag in device-follow exits to orbit with same view/pivot (handoff), returns via setFollowEnabled(true); resetDevicePose returns global free view',
+        'post origin-first-person: C=(0,0,0) and pivot origin even though deviceCameraPose keeps the last device position; orientation-only pose updates keep C and the colours; moving device pose stays pinned; OFF/ON returns to origin; resetDevicePose drops the pose',
         () async {
+          final c = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          final qYaw90 = vm.Quaternion.axisAngle(
+            vm.Vector3(0, 0, 1),
+            math.pi / 2,
+          );
+
+          // Old recordings / invalid samples (no attitude, or no gravity) cannot
+          // form a first-person pose: activatePostDevicePose returns false and
+          // leaves the original free-orbit view untouched.
+          expect(
+            c.activatePostDevicePose(
+              ViewerDevicePose(
+                position: vm.Vector3(4, 0, 1),
+                orientation: null,
+                gravityWorld: vm.Vector3(0, 0, -9.81),
+                timestamp: 1,
+              ),
+            ),
+            isFalse,
+            reason: 'old sidecar without attitude → no pose camera',
+          );
+          expect(
+            c.activatePostDevicePose(
+              ViewerDevicePose(
+                position: vm.Vector3(4, 0, 1),
+                orientation: vm.Quaternion.identity(),
+                gravityWorld: null,
+                timestamp: 1,
+              ),
+            ),
+            isFalse,
+            reason: 'old sidecar without world gravity → no pose camera',
+          );
+          expect(c.poseCameraActive, isFalse);
+          expect(c.firstPersonActive, isFalse);
+          expect(c.hasDevicePose, isFalse);
+          expect(c.followEnabled, isFalse);
+          expect(c.followActive, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.perspective, isFalse);
+          expect(c.rotationY, kViewerInitialRotationY);
+          expect(c.cameraWorldPositionViewer, isNot(vm.Vector3.zero()));
+
+          // Last recorded device pose: world (4,0,1) → viewer (4,1,0), facing −Z.
+          expect(
+            c.activatePostDevicePose(
+              poseAt(vm.Vector3(4, 0, 1), q: qYaw90, t: 1),
+            ),
+            isTrue,
+          );
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.followEnabled, isTrue);
+          expect(c.followActive, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(c.hasDevicePose, isTrue);
+          // The actual last device position is retained on deviceCameraPose...
+          expect(c.deviceCameraPose!.position.x, closeTo(4, 1e-6));
+          expect(c.deviceCameraPose!.position.y, closeTo(1, 1e-6));
+          expect(c.deviceCameraPose!.position.z, closeTo(0, 1e-6));
+          expect(c.deviceCameraPose!.forward.z, closeTo(-1, 1e-6));
+          // ...but the effective camera is the world origin with that attitude.
+          final fp = c.firstPersonCameraPose!;
+          expect(fp.position, vm.Vector3.zero());
+          expect(fp.forward.z, closeTo(-1, 1e-6));
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.cameraWorldPositionSource, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.pivotSource, vm.Vector3.zero());
+          // Whole-map global bounds around the origin, NOT the ±15 live window.
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.sceneBounds.max.x, lessThan(15.0));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          expect(c.perspective, isTrue);
+          // Ring hidden: the post camera is NOT following a live position.
+          const ringColor = Color(0x6600E5FF);
+          expect(
+            _innerFigures(
+              c.buildFigures(),
+            ).whereType<Line3D>().where((l) => l.color == ringColor),
+            isEmpty,
+          );
+          expect(c.renderedPointCount, 12);
+
+          // Snap the anchors to C = origin. Distances: 1.41 m (index 0) …
+          // 12.82 m (index 11) → near yellow, far light blue.
+          _resetDistanceAnchors(c);
+          final originBuffer = Int32List.fromList(c.debugDynamicColorBuffer!);
+          expect(originBuffer, hasLength(12));
+          for (final argb in originBuffer) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          expect(_u32(originBuffer[0]), CameraDistanceColors.nearArgb);
+          expect(_u32(originBuffer[11]), CameraDistanceColors.farArgb);
+          // If the colour camera were the retained device position (4,1,0),
+          // index 0 would be 3.61 m away (t≈0.39, blue) instead of near-yellow.
+          final fromDevice = CameraDistanceColors.at(
+            (3.606 - 1.0) / (7.616 - 1.0),
+          );
+          expect(
+            _u32(originBuffer[0]),
+            isNot(fromDevice),
+            reason: 'C is the world origin, not the retained device position',
+          );
+
+          // Orientation-only update (same device position, new attitude):
+          // the heading turns but C / pivot / colours stay at the origin.
+          final beforeForward = vm.Vector3.copy(fp.forward);
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), t: 2));
+          final turned = c.firstPersonCameraPose!;
+          expect(
+            (turned.forward - beforeForward).length,
+            greaterThan(0.05),
+            reason: 'the attitude change turns the origin-first-person camera',
+          );
+          expect(turned.position, vm.Vector3.zero());
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(
+            c.debugDynamicColorBuffer,
+            equals(originBuffer),
+            reason: 'rotation-only updates must not change C or distances',
+          );
+
+          // Moving the device pose (4 → 8 m) keeps the post camera pinned at
+          // the origin: origin-first-person has no live position source.
+          c.updateDevicePose(poseAt(vm.Vector3(8, 0, 1), t: 3));
+          expect(c.deviceCameraPose!.position.x, closeTo(8, 1e-6));
+          expect(c.deviceCameraPose!.position.y, closeTo(1, 1e-6));
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.cameraWorldPositionSource, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(
+            c.debugDynamicColorBuffer,
+            equals(originBuffer),
+            reason:
+                'post origin-first-person stays at the origin as the device moves',
+          );
+
+          // Legacy position-only follow is ignored while first-person is active.
+          c.updateLivePose(vm.Vector3(99, 99, 99));
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.followPoseSource, isNull);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.debugDynamicColorBuffer, equals(originBuffer));
+
+          // 适配 stays origin-first-person: default zoom, origin pivot, colours.
+          c.camera.update(userScale: 2.0, rotationX: 35, rotationY: 80);
+          c.resetView();
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.rotationX, kViewerInitialRotationX);
+          expect(c.rotationY, kViewerInitialRotationY);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.debugDynamicColorBuffer, equals(originBuffer));
+
+          // Follow OFF → free global orbit; the pose (actual device position 8)
+          // is kept for returning.
+          c.setFollowEnabled(false);
+          expect(c.poseCameraActive, isFalse);
+          expect(c.firstPersonAtOrigin, isFalse);
+          expect(c.hasDevicePose, isTrue);
+          expect(c.followEnabled, isFalse);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.perspective, isFalse);
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.rotationY, kViewerInitialRotationY);
+          expect(c.deviceCameraPose!.position.x, closeTo(8, 1e-6));
+          expect(c.cameraWorldPositionViewer, isNot(vm.Vector3.zero()));
+          expect(c.cameraWorldPositionViewer, isNot(c.pivotViewer));
+          expect(c.debugDynamicColorBuffer, isNotNull);
+          expect(c.debugDynamicColorBuffer, hasLength(12));
+
+          // Follow ON again → back to ORIGIN-first-person (not the device at x=8).
+          c.setFollowEnabled(true);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.cameraWorldPositionSource, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          expect(c.perspective, isTrue);
+          expect(c.deviceCameraPose!.position.x, closeTo(8, 1e-6));
+
+          // resetDevicePose drops pose + follow → original global free orbit.
+          c.resetDevicePose();
+          expect(c.hasDevicePose, isFalse);
+          expect(c.followEnabled, isFalse);
+          expect(c.poseCameraActive, isFalse);
+          expect(c.firstPersonActive, isFalse);
+          expect(c.firstPersonAtOrigin, isFalse);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.followPoseSource, isNull);
+          expect(c.pivotViewer, vm.Vector3.zero());
+          expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(c.perspective, isFalse);
+          expect(c.userScale, kViewerDefaultUserScale);
+        },
+      );
+
+      test(
+        'manual drag from live first-person hands off to free orbit at the camera anchor (device position), keeps the pose for returning; origin-first-person hands off at the origin; legacy position-follow is untouched',
+        () async {
+          // ---- live device-follow part ------------------------------------
           final c = PointCloudViewerController(parser: FakePcdParser());
           addTearDown(c.dispose);
           final reported = <bool>[];
@@ -1498,13 +2158,14 @@ void main() {
           await c.loadSnapshot('/fake/a.pcd');
           c.updateViewerSize(const Size(1200, 540));
           c.setFollowEnabled(true);
-          final qYaw = vm.Quaternion.axisAngle(vm.Vector3(0, 0, 1), -0.6);
-          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 0));
-          final beforeForward = vm.Vector3.copy(c.deviceCameraPose!.forward);
-          final beforePivotSource = c.followPoseSource!;
-          expect(c.poseCameraActive, isTrue);
+          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), t: 0));
+          final beforeForward = vm.Vector3.copy(
+            c.firstPersonCameraPose!.forward,
+          );
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.pivotViewer.x, closeTo(4, 1e-6));
 
-          // Single-finger drag → exits pose follow & hands off to orbit camera.
+          // Single-finger drag → exits first-person & hands off to orbit camera.
           c.onScaleStart(
             ScaleStartDetails(
               focalPoint: const Offset(300, 270),
@@ -1524,421 +2185,423 @@ void main() {
           );
           expect(c.followEnabled, isFalse);
           expect(c.poseCameraActive, isFalse);
+          expect(c.firstPersonActive, isFalse);
           expect(
             c.hasDevicePose,
             isTrue,
-            reason: 'pose is remembered for 回到设备视角',
+            reason: 'pose is remembered for 回到第一人称',
           );
           expect(reported, <bool>[false]);
-          expect(c.followPoseSource!.x, closeTo(beforePivotSource.x, 1e-6));
-          expect(c.followPoseSource!.y, closeTo(beforePivotSource.y, 1e-6));
-          expect(c.followPoseSource!.z, closeTo(beforePivotSource.z, 1e-6));
-          // Orbit handoff reproduces the same view direction & keeps local scale.
+          // Orbit pivot = the camera anchor (live: current device position).
+          expect(c.pivotViewer.x, closeTo(4, 1e-6));
+          expect(c.pivotViewer.y, closeTo(1, 1e-6));
+          expect(c.pivotViewer.z, closeTo(0, 1e-6));
+          expect(c.followPoseSource!.x, closeTo(4, 1e-6));
+          // Same viewing direction via the Euler handoff.
           final orbitForward = ViewerPoseTracker.orbitViewForward(
             rotationXDeg: c.rotationX,
             rotationYDeg: c.rotationY,
             rotationZDeg: c.rotationZ,
           );
           expect((orbitForward - beforeForward).length, lessThan(2e-3));
-          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          // Default orbit zoom/translation; orbit projection default (ortho);
+          // whole-map bounds around the anchor (NOT the ±15 follow window).
+          expect(c.userScale, kViewerDefaultUserScale);
+          expect(c.translation, Offset.zero);
+          expect(c.perspective, isFalse);
+          expect(c.sceneBounds.max.x, closeTo(8.0, 1e-9));
           expect(c.renderedPointCount, 12);
+          // Distance colours now come from the free-orbit eye, never the pivot.
+          expect(c.cameraWorldPositionViewer, isNot(c.pivotViewer));
+          expect(c.debugDynamicColorBuffer, isNotNull);
+          expect(c.debugDynamicColorBuffer, hasLength(12));
           c.onScaleEnd(ScaleEndDetails());
           await _flush();
 
-          // Explicit ON returns to the device camera (default camera, pose pivot).
+          // Explicit ON returns to live device-follow first-person.
           c.setFollowEnabled(true);
           expect(c.poseCameraActive, isTrue);
-          expect(c.deviceCameraPose!.forward.z, closeTo(beforeForward.z, 1e-6));
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.firstPersonAtOrigin, isFalse);
+          expect(c.cameraWorldPositionViewer.x, closeTo(4, 1e-6));
+          expect(c.pivotViewer.x, closeTo(4, 1e-6));
           expect(c.userScale, kViewerDefaultUserScale);
           expect(c.translation, Offset.zero);
-
-          // resetDevicePose drops pose/follow → original global orbit view.
-          c.resetDevicePose();
-          expect(c.hasDevicePose, isFalse);
-          expect(c.followEnabled, isFalse);
-          expect(c.poseCameraActive, isFalse);
-          expect(c.followPoseSource, isNull);
-          expect(c.pivotSource, vm.Vector3.zero());
-          expect(
-            c.sceneBounds.max.x,
-            closeTo(12.0, 1e-9),
-          ); // default cloud global
-          expect(c.rotationX, kViewerInitialRotationX);
-          expect(c.renderedPointCount, 12);
-        },
-      );
-
-      test(
-        'post initial pose: activatePostDevicePose snaps to pose camera; invalid/old sample returns false and leaves free view',
-        () async {
-          final c = PointCloudViewerController(parser: FakePcdParser());
-          addTearDown(c.dispose);
-          await c.loadSnapshot('/fake/a.pcd');
-          expect(c.followEnabled, isFalse);
-          expect(c.poseCameraActive, isFalse);
-          final qYaw = vm.Quaternion.axisAngle(
-            vm.Vector3(0, 0, 1),
-            math.pi / 2,
-          );
-          expect(
-            c.activatePostDevicePose(
-              ViewerDevicePose(
-                position: vm.Vector3(4, 0, 1),
-                orientation: null,
-                gravityWorld: vm.Vector3(0, 0, -9.81),
-                timestamp: 1,
-              ),
-            ),
-            isFalse,
-          );
-          expect(c.poseCameraActive, isFalse);
-          expect(c.followEnabled, isFalse);
-          expect(c.pivotSource, vm.Vector3.zero());
-          expect(
-            c.activatePostDevicePose(
-              poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 2),
-            ),
-            isTrue,
-          );
-          expect(c.poseCameraActive, isTrue);
-          expect(c.followEnabled, isTrue);
-          expect(c.followPoseSource!.x, closeTo(4, 1e-6));
-          expect(c.followPoseSource!.z, closeTo(1, 1e-6));
-          expect(c.deviceCameraPose!.forward.z, closeTo(-1, 1e-6));
           expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
-          expect(c.userScale, kViewerDefaultUserScale);
-          expect(c.renderedPointCount, 12);
-        },
-      );
 
-      test(
-        'camera distance colour mode: dynamic P10/P90 ramp from the real camera position, all points stay opaque & rendered, colours update when the camera moves, static modes untouched',
-        () async {
-          final c = PointCloudViewerController(parser: FakePcdParser());
-          addTearDown(c.dispose);
-          await c.loadSnapshot('/fake/a.pcd');
-          c.updateViewerSize(const Size(1200, 540));
-          c.setFollowEnabled(true);
-          c.updateDevicePose(
-            poseAt(vm.Vector3(4, 0, 1), t: 0),
-          ); // camera viewer (4,1,0)
+          // ---- post origin-first-person part ------------------------------
+          final p = PointCloudViewerController(parser: FakePcdParser());
+          addTearDown(p.dispose);
+          final reportedPost = <bool>[];
+          p.onFollowEnabledChanged = reportedPost.add;
+          await p.loadSnapshot('/fake/a.pcd');
+          p.updateViewerSize(const Size(1200, 540));
+          // Last device pose at world (4,0,1), identity attitude (forward +X).
           expect(
-            c.settings.colorMode,
-            ViewerColorMode.distance,
-            reason: 'new mode must not change the default',
-          );
-          c.setColorMode(ViewerColorMode.cameraDistance);
-          expect(c.settings.colorMode, ViewerColorMode.cameraDistance);
-          expect(c.legend!.text, contains('相机距离'));
-          expect(c.legend!.colors, kCameraDistanceLegendColors);
-          var buffer = c.debugDynamicColorBuffer!;
-          expect(buffer, hasLength(12));
-          expect(c.renderedPointCount, 12);
-          expect(c.displayPointCount, 12);
-          expect(c.sourcePointCount, 12);
-          // All colours opaque; near point (index 3: 0.5 m) bright yellow; far
-          // point (index 11: 8.72 m) dark blue.
-          for (final argb in buffer) {
-            expect(
-              (argb >> 24) & 0xFF,
-              0xFF,
-              reason: 'distance colouring must never make points transparent',
-            );
-          }
-          int u32(int v) => v & 0xFFFFFFFF;
-          expect(u32(buffer[3]), CameraDistanceColors.nearArgb);
-          expect(u32(buffer[11]), CameraDistanceColors.farArgb);
-          // Continuous ramp ordering: near has more red & less blue than far.
-          final rNear = (buffer[3] >>> 16) & 0xFF;
-          final rFar = (buffer[11] >>> 16) & 0xFF;
-          final bNear = buffer[3] & 0xFF;
-          final bFar = buffer[11] & 0xFF;
-          expect(rNear, greaterThan(rFar));
-          expect(bFar, greaterThan(bNear));
-          final firstBuffer = Int32List.fromList(buffer);
-
-          // Move the camera to the far side of the cloud (source (11,0,1)).
-          for (var i = 1; i <= 16; i++) {
-            c.updateDevicePose(poseAt(vm.Vector3(11, 0, 1), t: i * 0.1));
-          }
-          buffer = c.debugDynamicColorBuffer!;
-          expect(buffer, hasLength(12));
-          expect(
-            buffer,
-            isNot(equals(firstBuffer)),
-            reason: 'colours must be recalculated when the camera moves',
-          );
-          for (final argb in buffer) {
-            expect((argb >> 24) & 0xFF, 0xFF);
-          }
-          // Now index 11 (7 m from new camera? actually close) is near-ish while
-          // index 3 is far; the roles must invert vs. the first camera.
-          final r3After = (buffer[3] >>> 16) & 0xFF;
-          final r11After = (buffer[11] >>> 16) & 0xFF;
-          expect(r11After, greaterThan(r3After));
-
-          // Static modes keep their original colours/meaning (no dynamic buffer).
-          c.setColorMode(ViewerColorMode.flat);
-          expect(c.debugDynamicColorBuffer, isNull);
-          expect(
-            c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+            p.activatePostDevicePose(poseAt(vm.Vector3(4, 0, 1), t: 1)),
             isTrue,
           );
-          c.setColorMode(ViewerColorMode.height);
-          expect(c.debugDynamicColorBuffer, isNull);
-          expect(c.legend!.text, startsWith('Z 高度'));
-          c.setColorMode(ViewerColorMode.distance);
-          expect(c.debugDynamicColorBuffer, isNull);
-          expect(c.legend!.text, startsWith('距离着色'));
+          final postForward = vm.Vector3.copy(p.firstPersonCameraPose!.forward);
+          expect(p.firstPersonAtOrigin, isTrue);
+          p.onScaleStart(
+            ScaleStartDetails(
+              focalPoint: const Offset(300, 270),
+              localFocalPoint: const Offset(300, 270),
+              pointerCount: 1,
+            ),
+          );
+          p.onScaleUpdate(
+            ScaleUpdateDetails(
+              focalPoint: const Offset(300, 270),
+              localFocalPoint: const Offset(300, 270),
+              scale: 1.0,
+              pointerCount: 1,
+            ),
+          );
+          expect(p.followEnabled, isFalse);
+          expect(p.poseCameraActive, isFalse);
+          expect(reportedPost, <bool>[false]);
+          // Anchor was the ORIGIN, so the orbit pivot is the origin — not the
+          // device position (4,1,0) that deviceCameraPose still holds.
+          expect(p.pivotViewer, vm.Vector3.zero());
+          expect(p.followPoseSource, isNull);
+          expect(p.hasDevicePose, isTrue);
+          expect(p.deviceCameraPose!.position.x, closeTo(4, 1e-6));
+          final postOrbitForward = ViewerPoseTracker.orbitViewForward(
+            rotationXDeg: p.rotationX,
+            rotationYDeg: p.rotationY,
+            rotationZDeg: p.rotationZ,
+          );
+          expect((postOrbitForward - postForward).length, lessThan(2e-3));
+          expect(p.userScale, kViewerDefaultUserScale);
+          expect(p.translation, Offset.zero);
+          expect(p.perspective, isFalse);
+          expect(p.sceneBounds.max.x, closeTo(12.0, 1e-9));
+          expect(p.renderedPointCount, 12);
+          p.onScaleEnd(ScaleEndDetails());
+          await _flush();
+
+          // Returning restores origin-first-person, not the device position.
+          p.setFollowEnabled(true);
+          expect(p.poseCameraActive, isTrue);
+          expect(p.firstPersonAtOrigin, isTrue);
+          expect(p.firstPersonFollowingDevice, isFalse);
+          expect(p.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(p.pivotViewer, vm.Vector3.zero());
+          expect(p.userScale, kViewerDefaultUserScale);
+          expect(p.translation, Offset.zero);
+          expect(p.sceneBounds.max.x, closeTo(12.0, 1e-9));
         },
       );
 
       test(
-        'focus mode: tap picking via existing _findNearestPoint, world-sphere highlight + dim, all points remain rendered, re-pick/clear/exit restore; independent from polygon selection',
+        'Focus in first-person perspective: tap-picked 1.2 m cyan highlight, non-focused distance colours dimmed with hue retained, all points rendered and anchors unchanged; re-pick/radius/clear/exit; Focus over static height colours uses the buffer',
         () async {
-          final c = PointCloudViewerController(parser: FakePcdParser());
-          addTearDown(c.dispose);
-          await c.loadSnapshot('/fake/a.pcd');
-          c.updateViewerSize(const Size(1200, 540));
-          c.setFollowEnabled(true);
-          final qYaw = vm.Quaternion.axisAngle(
-            vm.Vector3(0, 0, 1),
-            math.pi / 2,
+          final c = PointCloudViewerController(
+            parser: FakePcdParser(points: focusCloud()),
           );
-          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 0));
-          c.camera.viewScale = 270;
-          c.camera.modelScale = 1 / 30;
+          addTearDown(c.dispose);
+          await c.loadSnapshot('/fake/focus.pcd');
+          c.updateViewerSize(const Size(1200, 540));
+          expect(c.displayPointCount, 9);
+          expect(c.sourcePointCount, 9);
+          // Origin-first-person looking along +X from the world origin.
+          expect(
+            c.activatePostDevicePose(poseAt(vm.Vector3.zero(), t: 0)),
+            isTrue,
+          );
+          expect(c.firstPersonAtOrigin, isTrue);
+          _resetDistanceAnchors(c);
+          final base = Int32List.fromList(c.debugDynamicColorBuffer!);
+          expect(base, hasLength(9));
+          // Anchors: P10 = 2.0 m (f0), P90 = 9.0 m (f7): f8 is far light blue.
+          expect(_u32(base[8]), CameraDistanceColors.farArgb);
+          expect(_u32(base[0]), CameraDistanceColors.nearArgb);
+
           expect(c.focusModeEnabled, isFalse);
           expect(c.focusHasSelection, isFalse);
-
-          // Enable focus mode; no highlight until a tap.
+          expect(c.focusState.radiusMeters, 1.2);
           c.setFocusMode(true);
           expect(c.focusModeEnabled, isTrue);
-          expect(c.focusState.hasSelection, isFalse);
-          expect(
-            c.debugDynamicColorBuffer,
-            isNotNull,
-            reason: 'focus modulation uses the render-layer buffer',
-          );
-          expect(c.renderedPointCount, 12);
+          expect(c.focusHasSelection, isFalse);
+          expect(c.renderedPointCount, 9);
+          expect(c.focusState.selectedCount, 0);
 
-          // Tap exactly on point index 6 (viewer (7,2,0)) → screen (681,243).
-          expect(c.focusAt(const Offset(681, 243)), isTrue);
+          // Tap the projected f0 at (600,270). f4 shares that pixel at a
+          // greater depth → the nearer f0 wins the tie.
+          final f = 270 / math.tan(32.5 * math.pi / 180.0);
+          const tap = Offset(600, 270);
+          expect(c.projectToScreen(vm.Vector3(2, 0, 0)), tap);
+          expect(c.focusAt(tap), isTrue);
           expect(c.focusHasSelection, isTrue);
-          expect(c.focusState.centerViewer!.x, closeTo(7, 1e-6));
-          expect(c.focusState.centerViewer!.y, closeTo(2, 1e-6));
+          expect(c.focusState.centerViewer!.x, closeTo(2, 1e-6));
+          expect(c.focusState.centerViewer!.y, closeTo(0, 1e-6));
           expect(c.focusState.centerViewer!.z, closeTo(0, 1e-6));
-          expect(c.focusState.radiusMeters, 0.6);
-          expect(c.focusState.selectedCount, greaterThanOrEqualTo(1));
-          expect(
-            c.hasSelection,
-            isFalse,
-            reason: 'Focus must not use the polygon-selection filter',
-          );
+          expect(c.focusState.radiusMeters, kViewerFocusDefaultRadiusMeters);
+          expect(kViewerFocusDefaultRadiusMeters, 1.2);
+          // f0..f5 are inside the 1.2 m sphere; f6 (1.25 m) and f7/f8 are not.
+          expect(c.focusState.selectedCount, 6);
+          // Focus is independent from the polygon-selection filter.
+          expect(c.hasSelection, isFalse);
           expect(c.selectedCount, 0);
-          expect(
-            c.renderedPointCount,
-            12,
-            reason: 'Focus never removes points from the render list',
-          );
-          expect(c.displayPointCount, 12);
-          expect(c.sourcePointCount, 12);
+          expect(c.renderedPointCount, 9);
+          expect(c.displayPointCount, 9);
+          expect(c.sourcePointCount, 9);
+
           final buf = c.debugDynamicColorBuffer!;
-          expect(buf, hasLength(12));
+          expect(buf, hasLength(9));
           for (final argb in buf) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          for (var i = 0; i < 6; i++) {
             expect(
-              (argb >> 24) & 0xFF,
-              0xFF,
-              reason: 'non-focused points stay opaque (dimmed, not hidden)',
+              _u32(buf[i]),
+              FocusColorModulator.highlightArgb,
+              reason: 'focused point $i is exactly the vivid cyan highlight',
             );
           }
-          // Point 6 is inside → highlighted (not dimmed). Point 0 is far outside.
-          final base6 = c.renderedPoints[6].color!.toARGB32();
-          final base0 = c.renderedPoints[0].color!.toARGB32();
-          int u32(int v) => v & 0xFFFFFFFF;
-          final focusedExpected = FocusColorModulator.apply(
-            base6,
-            focused: true,
-          );
-          final dimExpected = FocusColorModulator.apply(base0, focused: false);
-          expect(u32(buf[6]), focusedExpected);
-          expect(u32(buf[0]), dimExpected);
-          expect(u32(buf[6]), isNot(u32(buf[0])));
-          // Build figures uses the dynamic cloud figure while focus is active.
+          expect(_u32(buf[0]), 0xFF45F2FF);
+          for (var i = 6; i < 9; i++) {
+            expect(
+              _u32(buf[i]),
+              FocusColorModulator.apply(_u32(base[i]), focused: false),
+              reason: 'non-focused point $i keeps its distance colour, dimmed',
+            );
+            expect(_u32(buf[i]), isNot(_u32(base[i])));
+            expect((_u32(buf[i]) >> 24) & 0xFF, 0xFF);
+          }
+          // f8's base is the far light blue; the non-focused version keeps the
+          // blue hue (not grey) while getting darker.
+          final dimFar = _u32(buf[8]);
+          expect((dimFar & 0xFF), greaterThan((dimFar >> 16) & 0xFF));
+          expect((dimFar >> 16) & 0xFF, greaterThan(40));
+          expect((dimFar >> 16) & 0xFF, lessThan((_u32(base[8]) >> 16) & 0xFF));
           expect(
             _innerFigures(c.buildFigures()).first,
             isA<DynamicPointCloud3D>(),
           );
 
-          // Re-pick point index 3 (viewer (4,0.5,0) → screen (600,283.5)).
-          expect(c.focusAt(const Offset(600, 283)), isTrue);
-          expect(c.focusState.centerViewer!.x, closeTo(4, 1e-6));
-          expect(c.focusState.centerViewer!.y, closeTo(0.5, 1e-6));
-          // Radius adjustable: larger radius selects >= points.
-          final smallCount = c.focusState.selectedCount;
+          // Larger radius: 2.5 m pulls in f6 (1.25 m) but not f7/f8.
           c.setFocusRadius(2.5);
           expect(c.focusState.radiusMeters, 2.5);
-          expect(c.focusState.selectedCount, greaterThanOrEqualTo(smallCount));
-          expect(c.renderedPointCount, 12);
+          expect(c.focusState.selectedCount, 7);
+          expect(c.renderedPointCount, 9);
+          expect(c.focusState.centerViewer!.x, closeTo(2, 1e-6));
+          final wide = c.debugDynamicColorBuffer!;
+          expect(_u32(wide[6]), FocusColorModulator.highlightArgb);
+          expect(
+            _u32(wide[7]),
+            FocusColorModulator.apply(_u32(base[7]), focused: false),
+          );
+          // Back to the default 1.2 m radius → f6 leaves the highlight again.
+          c.setFocusRadius(1.2);
+          expect(c.focusState.radiusMeters, 1.2);
+          expect(c.focusState.selectedCount, 6);
+          expect(
+            _u32(c.debugDynamicColorBuffer![6]),
+            FocusColorModulator.apply(_u32(base[6]), focused: false),
+          );
 
-          // Miss → no change; message emitted.
+          // Re-pick the far point f7 via its perspective-projected position.
+          final p7 = c.projectToScreen(vm.Vector3(8, 1, 4))!;
+          expect(p7.dx, closeTo(600 + f * 4 / 8, 1e-6));
+          expect(p7.dy, closeTo(270 - f * 1 / 8, 1e-6));
+          expect(c.focusAt(p7), isTrue);
+          expect(c.focusState.centerViewer!.x, closeTo(8, 1e-6));
+          expect(c.focusState.centerViewer!.y, closeTo(1, 1e-6));
+          expect(c.focusState.centerViewer!.z, closeTo(4, 1e-6));
+          expect(c.focusState.selectedCount, 1);
+          final repick = c.debugDynamicColorBuffer!;
+          expect(_u32(repick[7]), FocusColorModulator.highlightArgb);
+          for (var i = 0; i < 7; i++) {
+            expect(
+              _u32(repick[i]),
+              FocusColorModulator.apply(_u32(base[i]), focused: false),
+              reason: 're-pick highlights only f7; $i keeps its dimmed hue',
+            );
+          }
+
+          // Miss: no change, hint emitted, nothing filtered.
           final centerBefore = c.focusState.centerViewer!;
           expect(c.focusAt(const Offset(50, 50)), isFalse);
-          expect(c.focusState.centerViewer, centerBefore);
+          expect(c.focusState.centerViewer!.x, closeTo(centerBefore.x, 1e-9));
+          expect(c.focusState.centerViewer!.z, closeTo(centerBefore.z, 1e-9));
+          expect(c.debugMessages.last, '未命中点云，请点击更靠近点云的位置');
+          expect(c.renderedPointCount, 9);
 
-          // Clear keeps Focus Mode enabled, removes highlight (all base colours).
+          // Clear keeps Focus Mode enabled and restores the distance colours
+          // exactly — the anchors were never changed by focusing.
           c.clearFocus();
           expect(c.focusModeEnabled, isTrue);
           expect(c.focusHasSelection, isFalse);
           expect(c.focusState.selectedCount, 0);
-          expect(c.renderedPointCount, 12);
+          expect(c.renderedPointCount, 9);
           final cleared = c.debugDynamicColorBuffer!;
-          expect(cleared, hasLength(12));
-          for (var i = 0; i < 12; i++) {
+          expect(cleared, hasLength(9));
+          for (var i = 0; i < 9; i++) {
             expect(
-              cleared[i] & 0xFFFFFFFF,
-              c.renderedPoints[i].color!.toARGB32(),
-              reason: 'cleared focus restores base colours exactly',
+              _u32(cleared[i]),
+              _u32(base[i]),
+              reason: 'cleared focus restores distance colour $i exactly',
             );
           }
 
-          // Exit Focus Mode restores the original static colour path.
+          // Exit Focus Mode: distance colouring stays dynamic; static flat
+          // returns to the original Group3D path with no dynamic buffer.
           c.setFocusMode(false);
           expect(c.focusModeEnabled, isFalse);
           expect(c.focusHasSelection, isFalse);
+          expect(c.debugDynamicColorBuffer, isNotNull);
+          expect(c.renderedPointCount, 9);
+          c.setColorMode(ViewerColorMode.flat);
           expect(c.debugDynamicColorBuffer, isNull);
           expect(_innerFigures(c.buildFigures()).first, isA<Group3D>());
-          expect(c.renderedPointCount, 12);
+          expect(
+            c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+            isTrue,
+          );
+
+          // Focus over a static HEIGHT mode still modulates through the buffer:
+          // static base colours stay untouched, focused points are cyan, the
+          // rest are their dimmed height colour (hue retained), all opaque.
+          c.setColorMode(ViewerColorMode.height);
+          final heightBase = c.renderedPoints
+              .map((p) => p.color!.toARGB32())
+              .toList();
+          c.setFocusMode(true);
+          expect(c.focusAt(tap), isTrue);
+          expect(c.focusState.centerViewer!.x, closeTo(2, 1e-6));
+          expect(c.focusState.selectedCount, 6);
+          final heightBuf = c.debugDynamicColorBuffer!;
+          expect(heightBuf, hasLength(9));
+          for (final argb in heightBuf) {
+            expect((argb >> 24) & 0xFF, 0xFF);
+          }
+          for (var i = 0; i < 6; i++) {
+            expect(_u32(heightBuf[i]), FocusColorModulator.highlightArgb);
+          }
+          for (var i = 6; i < 9; i++) {
+            expect(
+              _u32(heightBuf[i]),
+              FocusColorModulator.apply(heightBase[i], focused: false),
+            );
+          }
+          expect(c.renderedPoints[8].color!.toARGB32(), heightBase[8]);
+          c.setFocusMode(false);
+          c.setColorMode(ViewerColorMode.distance);
+          expect(c.debugDynamicColorBuffer, isNotNull);
         },
       );
 
       test(
-        'camera distance + focus compose: focus highlights/dims the dynamic colours, all opaque; turning focus off keeps camera-distance colours',
+        'dynamic anchors follow the camera-distance distribution: the same fixed points flip between near-yellow and far-light-blue as the live camera moves from one end of the cloud to the other',
         () async {
           final c = PointCloudViewerController(parser: FakePcdParser());
           addTearDown(c.dispose);
           await c.loadSnapshot('/fake/a.pcd');
           c.updateViewerSize(const Size(1200, 540));
           c.setFollowEnabled(true);
-          final qYaw = vm.Quaternion.axisAngle(
-            vm.Vector3(0, 0, 1),
-            math.pi / 2,
-          );
-          c.updateDevicePose(poseAt(vm.Vector3(4, 0, 1), q: qYaw, t: 0));
-          c.camera.viewScale = 270;
-          c.camera.modelScale = 1 / 30;
-          c.setColorMode(ViewerColorMode.cameraDistance);
-          final base = c.debugDynamicColorBuffer!;
-          c.setFocusMode(true);
-          expect(c.focusAt(const Offset(681, 243)), isTrue);
-          final focused = c.debugDynamicColorBuffer!;
-          for (final argb in focused) {
-            expect((argb >> 24) & 0xFF, 0xFF);
+          // Live camera at the near end: source (1,0,1) → viewer (1,1,0).
+          c.updateDevicePose(poseAt(vm.Vector3(1, 0, 1), t: 0));
+          expect(c.firstPersonFollowingDevice, isTrue);
+          expect(c.cameraWorldPositionViewer.x, closeTo(1, 1e-6));
+          _resetDistanceAnchors(c);
+          final nearCamera = Int32List.fromList(c.debugDynamicColorBuffer!);
+          // Index 0 (viewer (1,-1,0), 2.0 m = P10) is the near end → yellow.
+          expect(_u32(nearCamera[0]), CameraDistanceColors.nearArgb);
+          // Index 11 (11.54 m > P90 10.44 m) is the far end → light blue.
+          expect(_u32(nearCamera[11]), CameraDistanceColors.farArgb);
+
+          // Move the camera to the other end: source (12,0,1) → viewer (12,1,0).
+          // 11 m jump → the smoothed position snaps; 30 updates let the EMA
+          // anchors converge to the new P10/P90 distribution.
+          for (var i = 1; i <= 30; i++) {
+            c.updateDevicePose(poseAt(vm.Vector3(12, 0, 1), t: i * 0.1));
           }
-          expect(focused[6], isNot(base[6]));
-          expect(focused[0], isNot(base[0]));
-          expect(c.renderedPointCount, 12);
-          c.setFocusMode(false);
-          final after = c.debugDynamicColorBuffer!;
-          expect(after, hasLength(12));
-          expect(after[6], base[6]);
-          expect(after[0], base[0]);
-          expect(c.settings.colorMode, ViewerColorMode.cameraDistance);
+          expect(c.cameraWorldPositionViewer.x, closeTo(12, 1e-6));
+          expect(c.pivotViewer.x, closeTo(12, 1e-6));
+          expect(c.sceneBounds.max.x, closeTo(15.0, 1e-9));
+          final farCamera = c.debugDynamicColorBuffer!;
+          expect(farCamera, hasLength(12));
+          // Index 0 is now 11.18 m away → far light blue.
+          expect(_u32(farCamera[0]), CameraDistanceColors.farArgb);
+          expect(_u32(nearCamera[0]), isNot(_u32(farCamera[0])));
+          // Index 11 is now 3.5 m from the camera, just above the new near
+          // anchor (3.20 m) → yellow-green on the near side, not light blue.
+          final i11 = _u32(farCamera[11]);
+          expect(i11, isNot(CameraDistanceColors.farArgb));
+          expect((i11 >> 16) & 0xFF, greaterThan(200));
+          expect((i11 >> 8) & 0xFF, greaterThan(200));
+          expect(i11 & 0xFF, inInclusiveRange(20, 110));
+          // ...while index 10 (3.16 m, the nearest sample) is pure near yellow.
+          expect(_u32(farCamera[10]), CameraDistanceColors.nearArgb);
+          // The fixed point index 0 moved from yellow to light blue; index 11
+          // moved from light blue to the yellow side. No grey anywhere.
+          for (final argb in farCamera) {
+            final c32 = _u32(argb);
+            expect((c32 >> 24) & 0xFF, 0xFF);
+            final r = (c32 >> 16) & 0xFF;
+            final g = (c32 >> 8) & 0xFF;
+            final b = c32 & 0xFF;
+            expect(
+              math.max(r, math.max(g, b)) - math.min(r, math.min(g, b)),
+              greaterThanOrEqualTo(60),
+              reason: 'camera-distance colours stay chromatic (never grey)',
+            );
+          }
         },
       );
 
       test(
-        'coverage integration: uses full raw source (not display density), updates on inputs, unavailable without gravity, overlay layer never changes points/colours; old inputs null → grey',
+        'origin-first-person keeps its origin anchor when a pose arrives while follow is OFF (post host streaming poses) — only a live position source may turn return into device-follow',
         () async {
-          // Two raw points in the same 0.08 m voxel → display 1, source 2.
-          final parser = FakePcdParser(
-            points: <Point3D>[
-              Point3D(vm.Vector3(1, 0, 0), width: 1.2, color: null),
-              Point3D(vm.Vector3(1.01, 0, 0), width: 1.2, color: null),
-            ],
-          );
-          final c = PointCloudViewerController(parser: parser);
+          final c = PointCloudViewerController(parser: FakePcdParser());
           addTearDown(c.dispose);
-          await c.loadSnapshot('/fake/coverage.pcd');
-          expect(c.sourcePointCount, 2);
+          await c.loadSnapshot('/fake/a.pcd');
+          c.updateViewerSize(const Size(1200, 540));
           expect(
-            c.displayPointCount,
-            1,
-            reason: 'ultra voxel merges the 1 cm pair',
+            c.activatePostDevicePose(poseAt(vm.Vector3(4, 0, 1), t: 0)),
+            isTrue,
           );
-          final poses = <CoveragePose>[
-            CoveragePose(position: vm.Vector3(1, 1.6, 0), time: 0),
-            CoveragePose(position: vm.Vector3(1, 1.2, 0.1), time: 1),
-          ];
-          // gravity down = viewer (0,-9.81,0) → up = +Y.
-          final gravity = vm.Vector3(0, -9.81, 0);
-          c.updateCoverageInputs(poses: poses, gravityViewer: gravity);
-          expect(c.coverageEnabled, isFalse);
-          expect(c.coverageResult, isNull);
-          c.setCoverageEnabled(true);
-          expect(c.coverageEnabled, isTrue);
-          var result = c.coverageResult!;
-          expect(result.available, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.followPoseSource, isNull);
+          // Manual free orbit, then more poses arrive (post host polling).
+          c.setFollowEnabled(false);
+          for (var i = 0; i < 10; i++) {
+            c.updateDevicePose(poseAt(vm.Vector3(6, 0, 1), t: 1 + i * 0.1));
+          }
+          expect(c.poseCameraActive, isFalse);
+          expect(c.deviceCameraPose!.position.x, closeTo(6, 1e-2));
           expect(
-            result.totalPointCount,
-            2,
-            reason: 'coverage uses full raw source, not the display subset',
+            c.followPoseSource,
+            isNull,
+            reason: 'post origin state has no live position source',
           );
-          expect(result.cells, isNotEmpty);
-          expect(
-            result.sufficientCount +
-                result.weakCount +
-                result.noEvidenceCount +
-                result.unknownCount,
-            result.cells.length,
-          );
-          expect(result.cellMeters, 1.0);
-          expect(result.evaluationRangeMeters, greaterThanOrEqualTo(3.0));
-          expect(result.baselineHeight.isFinite, isTrue);
-          // Coverage never changes data/colours (static distance mode here).
-          expect(c.renderedPointCount, 1);
-          expect(c.displayPointCount, 1);
-          expect(c.sourcePointCount, 2);
-          expect(c.debugDynamicColorBuffer, isNull);
-          // Recompute manually is idempotent for same inputs.
-          final firstCounts = result.totalPointCount;
-          c.refreshCoverageNow();
-          result = c.coverageResult!;
-          expect(result.totalPointCount, firstCounts);
-
-          // Disable hides/clears result; re-enable recomputes.
-          c.setCoverageEnabled(false);
-          expect(c.coverageEnabled, isFalse);
-          expect(c.coverageResult, isNull);
-          c.setCoverageEnabled(true);
-          expect(c.coverageResult, isNotNull);
-          expect(c.coverageResult!.available, isTrue);
-
-          // Old data without gravity → unavailable/grey reason; never fabricated.
-          c.updateCoverageInputs(poses: poses, gravityViewer: null);
-          c.refreshCoverageNow();
-          result = c.coverageResult!;
-          expect(result.available, isFalse);
-          expect(result.reason, isNotEmpty);
-          expect(result.cells, isEmpty);
-          expect(result.sufficientCount, 0);
-          expect(result.weakCount, 0);
-          expect(result.noEvidenceCount, 0);
-          expect(result.unknownCount, 0);
-
-          // Gravity restored → available again; coverage still does not touch
-          // point data (source/display/rendered counts unchanged).
-          c.updateCoverageInputs(poses: poses, gravityViewer: gravity);
-          c.refreshCoverageNow();
-          expect(c.coverageResult!.available, isTrue);
-          expect(c.sourcePointCount, 2);
-          expect(c.displayPointCount, 1);
-          expect(c.renderedPointCount, 1);
-          c.setCoverageEnabled(false);
+          // Returning to first-person must be origin-first-person, not device-follow.
+          c.setFollowEnabled(true);
+          expect(c.poseCameraActive, isTrue);
+          expect(c.firstPersonAtOrigin, isTrue);
+          expect(c.firstPersonFollowingDevice, isFalse);
+          expect(c.cameraWorldPositionViewer, vm.Vector3.zero());
+          expect(c.pivotViewer, vm.Vector3.zero());
+          // Orientation/pose still reflects the newest device position while
+          // the camera anchor stays at the world origin.
+          expect(c.deviceCameraPose!.position.x, closeTo(6, 1e-2));
+          expect(c.firstPersonCameraPose!.position, vm.Vector3.zero());
         },
       );
     },
   );
+}
+
+int _u32(int v) => v & 0xFFFFFFFF;
+
+/// Resets the dynamic camera-distance anchors (the EMA state) by leaving and
+/// re-entering distance colouring: the next buffer snaps its P10/P90 anchors
+/// to the current camera→point distance distribution (deterministic tests).
+void _resetDistanceAnchors(PointCloudViewerController c) {
+  c.setColorMode(ViewerColorMode.flat);
+  c.setColorMode(ViewerColorMode.distance);
 }
 
 Iterable<Model3D> _innerFigures(List<Model3D> figures) =>
