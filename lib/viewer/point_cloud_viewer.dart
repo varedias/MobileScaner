@@ -2182,6 +2182,27 @@ class PointCloudViewerController extends ChangeNotifier {
         ? firstPersonCameraPose?.forward
         : null;
 
+    // P2-1 — interaction-phase deferral. An active camera gesture can emit many
+    // camera updates per second (Orbit rotates the real eye C every move, so the
+    // old policy recomputed the FULL display colour layer for every update:
+    // phone baseline real 279k = 110 passes × ~11 ms for one 4-swipe drag;
+    // synthetic 1M = 29 × ~30–60 ms). While `_isInteracting` is true and C has
+    // moved, keep anchors and the previous valid colour buffer frozen, mark the
+    // colour layer GLOBALLY invalid and ask for a full pass, and do ALL of that
+    // ONCE on `_scheduleInteractionRestore` after the gesture settles (same
+    // C-change → EMA anchors + full-display pass policy as non-interactive).
+    // Data / display / plan / submitted metrics are unaffected; Focus/mode
+    // refreshes at the same C still run normally.
+    if (_isInteracting &&
+        _usesDynamicColors &&
+        _anchorCameraViewer != null &&
+        _cameraDistanceColors.hasAnchors &&
+        (camera - _anchorCameraViewer!).length >= 1e-9) {
+      _forceFullColorRefresh = true;
+      _dynamicColorsGloballyInvalid = true;
+      return;
+    }
+
     if (!useCameraDistance) {
       // Static height/flat (+ optional Focus modulation): controlled full pass;
       // distance anchors are parked until distance mode is entered again.
