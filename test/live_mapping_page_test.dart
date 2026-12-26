@@ -2608,12 +2608,12 @@ void main() {
 
   group('v0.29 快速出 PCD — 文件页一键极速出图、不出现建模过程、直接打开结果', () {
     _liveTest(
-      '文件 → 录包 → 快速出 PCD: 8×、无建模界面/无 live viewer、进度屏 → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
+      '文件 → 录包 → 快速出 PCD: 2× 安全档、无建模界面/无 live viewer、进度屏 → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
       (tester, h) async {
         await _startFastPcdFromFiles(tester, h);
         expect(h.task.isReplay, isTrue);
         expect(h.task.isFastPcdMode, isTrue);
-        expect(h.bridge.lastStartReplaySpeed, 8.0);
+        expect(h.bridge.lastStartReplaySpeed, 2.0);
         expect(h.bridge.startReplayCount, 1);
         expect(h.task.phase, TaskPhase.capturing);
 
@@ -2625,7 +2625,7 @@ void main() {
         expect(_k('fast-pcd-cancel'), findsOneWidget);
         expect(_text(tester, 'fast-pcd-title'), '正在快速生成 PCD');
         expect(_text(tester, 'fast-pcd-file'), 'fast_scan.zz');
-        expect(find.textContaining('8× 极速'), findsOneWidget);
+        expect(find.textContaining('2× 快速'), findsOneWidget);
         expect(find.textContaining('不显示实时点云与建模界面'), findsOneWidget);
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('nav-files'), findsNothing);
@@ -2659,12 +2659,13 @@ void main() {
           total: 10,
           pointSent: 8,
           imuSent: 2,
-          speed: 8.0,
+          speed: 2.0,
         );
         await _drive(
           tester,
           () => h.task.phase.isTerminal,
-          reason: 'fast replay auto-finish',
+          maxRounds: 100,
+          reason: 'fast replay auto-finish + pipeline drain',
         );
         expect(h.task.error, isNull);
         expect(h.task.phase, TaskPhase.completed);
@@ -2777,7 +2778,7 @@ void main() {
         total: 10,
         pointSent: 8,
         imuSent: 2,
-        speed: 8.0,
+        speed: 2.0,
       );
       await _drive(
         tester,

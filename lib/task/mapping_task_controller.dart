@@ -185,6 +185,15 @@ class MappingTaskController extends ChangeNotifier {
   bool _pendingFastPcd = false;
   bool _fastPcd = false;
   bool _lastReplayFast = false;
+  // v0.29-fix: fast replay drain-before-stop state. `replay.finished` only
+  // means the PCAP sender has handed the last datagram to the radar loopback;
+  // the reorder heap / loopback sockets / native ingest may still hold a tail
+  // of scans+IMU. Stopping SLAM immediately truncates/mis-times that tail and
+  // produces outlier points. Wait until native telemetry stops growing first.
+  int _fastDrainTicks = 0;
+  int _fastDrainStable = 0;
+  int _fastDrainLastTotal = -1;
+  int _fastDrainLastProcessed = -1;
   ReplayStatus _replayStatus = ReplayStatus.idle;
 
   bool get bootstrapped => _bootstrapped;
@@ -274,10 +283,17 @@ class MappingTaskController extends ChangeNotifier {
   /// Latest replay progress / finish state polled from the bridge.
   ReplayStatus get replayStatus => _replayStatus;
 
-  /// Fastest replay speed accepted by the native loopback (`startReplay` caps
-  /// at 8×). 「快速出 PCD」 uses this ceiling and skips every preview/render
-  /// path so the algorithm gets the whole time budget.
-  static const double fastReplaySpeed = 8.0;
+  /// Replay speed used by 「快速出 PCD」.
+  ///
+  /// v0.29 originally used the native ceiling 8×. Real-device validation of a
+  /// 379 s / 1.1 GB recording showed that 8× (~24 MB/s, ~18k packets/s) pushed
+  /// the radar → Dart reorder/forward → native ingest chain past its safe
+  /// capacity: packets were lost/mis-timed and the saved PCD contained sparse
+  /// wrong outlier points (the map otherwise looked correct). The fast path is
+  /// therefore capped at **2×** — the highest speed the regular replay UI has
+  /// always offered — while still skipping every preview/render path. Higher
+  /// speeds need backpressure/adaptive pacing + device validation first.
+  static const double fastReplaySpeed = 2.0;
 
   /// True while the current/last task is a 「快速出 PCD」 recording run: the
   /// replay feeds SLAM at [fastReplaySpeed] with **no live preview, no
@@ -477,6 +493,10 @@ class MappingTaskController extends ChangeNotifier {
     _speedSamples.clear();
     _lastSnapshotAt = null;
     _lastSnapshotPoints = 0;
+    _fastDrainTicks = 0;
+    _fastDrainStable = 0;
+    _fastDrainLastTotal = -1;
+    _fastDrainLastProcessed = -1;
     _taskSeq++;
     _resetPreviewState();
     _trajectoryPointCount = 0;
@@ -610,7 +630,7 @@ class MappingTaskController extends ChangeNotifier {
   /// auto-stop at end of recording). Returns false when it cannot start.
   ///
   /// With [fast] true this becomes 「快速出 PCD」: the same SLAM pipeline and
-  /// PCD save run at [fastReplaySpeed] (8×) with **no live preview / snapshot /
+  /// PCD save run at [fastReplaySpeed] (safe 2×) with **no live preview / snapshot /
   /// viewer updates**, no modeling UI, fast status polling, and the caller
   /// (AppShell) opens the result directly. Auto-stop at end of recording.
   Future<bool> startReplay(String pcapPath, {bool fast = false}) async {
@@ -808,6 +828,10 @@ class MappingTaskController extends ChangeNotifier {
     _archivePath = null;
     _isReplay = false;
     _fastPcd = false;
+    _fastDrainTicks = 0;
+    _fastDrainStable = 0;
+    _fastDrainLastTotal = -1;
+    _fastDrainLastProcessed = -1;
     _replayPath = null;
     _replayFileName = null;
     _replayStatus = ReplayStatus(speed: _replaySpeed);
@@ -1103,6 +1127,33 @@ class MappingTaskController extends ChangeNotifier {
             return;
           }
           if (status.replay.finished) {
+            if (_fastPcd) {
+              // v0.29-fix: drain the pipeline tail before stopping SLAM.
+              // `finished` = the PCAP sender finished *sending*; captured
+              // packets may still sit in the reorder heap / loopback / native
+              // ingest. Wait until native telemetry (registered points /
+              // processed frames) stops changing for at least 2 consecutive
+              // polls and at least 3 polls total (≈300 ms), or a 5 s cap.
+              // Only then stop; this avoids truncated/mis-timed tail points.
+              _fastDrainTicks++;
+              final total = status.telemetry.totalPoints;
+              final processed = status.telemetry.processed;
+              if (total == _fastDrainLastTotal &&
+                  processed == _fastDrainLastProcessed) {
+                _fastDrainStable++;
+              } else {
+                _fastDrainStable = 0;
+                _fastDrainLastTotal = total;
+                _fastDrainLastProcessed = processed;
+              }
+              if (_fastDrainTicks >= 3 && _fastDrainStable >= 2) {
+                unawaited(finishActiveTask());
+              } else if (_fastDrainTicks >= 50) {
+                // 100 ms poll × 50 = 5 s cap: never hang on a stuck tail.
+                unawaited(finishActiveTask());
+              }
+              return;
+            }
             // End of recording → normal stop/save flow (saves the final PCD).
             unawaited(finishActiveTask());
             return;

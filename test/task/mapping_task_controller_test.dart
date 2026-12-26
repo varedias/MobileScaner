@@ -841,7 +841,7 @@ void main() {
     );
 
     test(
-      '快速出 PCD: runs at 8× with no preview/snapshot/viewer work, auto-saves PCD, keeps user speed for normal replay',
+      '快速出 PCD: runs at safe 2× with no preview/snapshot/viewer work, drains tail, auto-saves PCD, keeps user speed for normal replay',
       () async {
         buildTask();
         await task.bootstrap();
@@ -856,15 +856,16 @@ void main() {
         expect(
           bridge.lastReplaySpeed,
           MappingTaskController.fastReplaySpeed,
-          reason: 'fast mode uses the native ceiling 8×',
+          reason:
+              'fast mode is capped at the safe 2× (8× dropped packets on device)',
         );
-        expect(MappingTaskController.fastReplaySpeed, 8.0);
+        expect(MappingTaskController.fastReplaySpeed, 2.0);
         expect(
           task.replaySpeed,
           0.75,
           reason: 'user speed selection is untouched',
         );
-        expect(task.replayStatus.speed, 8.0);
+        expect(task.replayStatus.speed, 2.0);
         expect(task.phase, TaskPhase.capturing);
 
         // Long enough for the normal preview (80 ms) / snapshot (20 ms) timers
@@ -881,7 +882,14 @@ void main() {
         expect(task.previewPointCount, 0);
         expect(task.isFastPcdMode, isTrue);
 
-        // End of recording → auto stop → final PCD saved, viewer STILL not loaded.
+        // v0.29-fix: `finished` only means the PCAP sender finished; the
+        // reorder/ingest tail must drain before SLAM is stopped, otherwise the
+        // saved PCD gets mis-timed outlier points. Keep telemetry growing and
+        // verify the task stays capturing until native totals settle.
+        bridge.telemetry = const MappingTelemetry(
+          totalPoints: 100,
+          processed: 9,
+        );
         bridge.replayStatus = const ReplayStatus(
           running: false,
           finished: true,
@@ -889,11 +897,28 @@ void main() {
           total: 100,
           pointSent: 90,
           imuSent: 10,
-          speed: 8.0,
+          speed: 2.0,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+        expect(
+          task.phase,
+          TaskPhase.capturing,
+          reason: 'must drain pipeline tail before stopMapping',
+        );
+        expect(bridge.stopCount, 0);
+        bridge.telemetry = const MappingTelemetry(
+          totalPoints: 120,
+          processed: 10,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(
+          task.phase,
+          TaskPhase.capturing,
+          reason: 'late tail arrivals reset the drain-stable window',
         );
         await _waitFor(
           () => task.phase == TaskPhase.completed,
-          reason: 'fast replay auto-finish',
+          reason: 'fast replay auto-finish after drain',
         );
         expect(task.error, isNull);
         expect(task.outputPath, endsWith('L_20261224_140831_H.pcd'));
@@ -935,7 +960,7 @@ void main() {
     );
 
     test(
-      '快速出 PCD failure: retryReplay keeps fast mode (8×); failure message + fast flag survive until clear',
+      '快速出 PCD failure: retryReplay keeps fast mode (2×); failure message + fast flag survive until clear',
       () async {
         buildTask();
         await task.bootstrap();
@@ -957,7 +982,7 @@ void main() {
           reason: 'retryReplay starts fast run again',
         );
         expect(bridge.startReplayCount, 2);
-        expect(bridge.lastReplaySpeed, 8.0);
+        expect(bridge.lastReplaySpeed, 2.0);
         expect(task.isFastPcdMode, isTrue);
         expect(task.statusLabel, '快速出图中');
 

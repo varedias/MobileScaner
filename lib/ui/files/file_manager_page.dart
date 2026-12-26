@@ -51,7 +51,7 @@ typedef ShareFilesCallback = Future<void> Function(List<RecordedFile> files);
 ///  * **回放测试**：仅当传入 [onReplayFile] 时，`.zz` / `.pcap` 卡片的 3 点
 ///    菜单与信息弹层出现「回放测试」，点击后关闭菜单 / 弹层并 `await` 回调；
 ///  * **快速出 PCD（v0.29）**：仅当传入 [onFastPcdFile] 时，录包卡片菜单与
-///    信息弹层额外出现「快速出 PCD」（⚡），调用后由宿主后台极速出图并直接
+///    信息弹层额外出现「快速出 PCD」（⚡），调用后由宿主后台快速出图并直接
 ///    打开结果；不显示建模过程；
 ///  * **多选 / 全选（v0.21）**：页头 `选择`（`files-select`）或长按任意卡片进入
 ///    多选；多选模式下卡片左侧变圆形勾选框、隐藏 3 点菜单，点卡片切换选中；
@@ -540,7 +540,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
     }
   }
 
-  /// 快速出 PCD：把录包路径交给宿主（后台极速出图、不显示建模过程）。
+  /// 快速出 PCD：把录包路径交给宿主（后台 2× 快速出图、不显示建模过程）。
   Future<void> _fastPcd(RecordedFile file) async {
     final callback = widget.onFastPcdFile;
     if (callback == null || !file.isArchive) return;

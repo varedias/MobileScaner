@@ -34,7 +34,8 @@ import '../ui/live/live_mapping_page.dart';
 /// re-enters fullscreen and starts the replay.
 ///
 /// **快速出 PCD (v0.29)**: `onFastPcdFile` lets a `.zz / .pcap` record run the
-/// same SLAM pipeline at the fastest replay speed (8×) with **no modeling UI**
+/// same SLAM pipeline at the safe fast replay speed (2×; 8× was removed after
+/// it produced outlier points on device) with **no modeling UI**
 /// — a dedicated lightweight progress screen replaces the whole shell; no
 /// live preview, snapshot, viewer or HUD is built. When the replay finishes
 /// the saved `.pcd` is opened directly in [PcdViewerPage]; after returning
@@ -422,7 +423,7 @@ class _AppShellState extends State<AppShell> {
 ///
 /// Deliberately contains **no** point-cloud canvas, HUD, metrics, replay-speed
 /// chips or any modeling chrome: just file name, progress, elapsed time, a
-/// short note and 取消 / 重试 / 返回文件. The replay runs at 8× in the
+/// short note and 取消 / 重试 / 返回文件. The replay runs at 2× in the
 /// background; on success AppShell opens [PcdViewerPage] directly.
 class _FastPcdScreen extends StatelessWidget {
   const _FastPcdScreen({
@@ -634,7 +635,7 @@ class _FastPcdScreen extends StatelessWidget {
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                '${speed.toStringAsFixed(0)}× 极速 · ${formatClock(task.elapsed)}',
+                                '${speed.toStringAsFixed(0)}× 快速 · ${formatClock(task.elapsed)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
