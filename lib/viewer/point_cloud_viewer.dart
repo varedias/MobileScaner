@@ -633,6 +633,49 @@ class PointCloudViewerController extends ChangeNotifier {
   List<Point3D> get debugDisplayPoints =>
       List<Point3D>.unmodifiable(_displayPoints);
 
+  /// P0/P2.7 stability diagnostics — chunks & current plan (read-only views).
+  List<ViewerChunk> get debugChunks =>
+      List<ViewerChunk>.unmodifiable(_chunkManager.chunks);
+  ViewerRenderPlan get debugRenderPlan => _renderScheduler.plan;
+
+  /// Enumerates the display indices that the current chunk plan submits, in
+  /// the same order the cloud figure paints them. P0 baseline mirrors the
+  /// legacy global-ordinal stride selection (`candidateOrdinal % stride`).
+  /// (P1 will return the explicit stable submitted list instead.) For the
+  /// chunk-less fallback the same strided/sampled active selection is used;
+  /// intended for stability benchmarks/tests only (allocates a list).
+  Uint32List debugSubmittedDisplayIndices() {
+    final plan = _renderScheduler.plan;
+    final out = <int>[];
+    if (plan.usesChunkPath && _chunkManager.chunks.isNotEmpty) {
+      final chunks = _chunkManager.chunks;
+      final vis = plan.visibleChunkIndices;
+      final mask = _selectedMask;
+      final stride = plan.submittedStride > 0 ? plan.submittedStride : 1;
+      var ordinal = 0;
+      for (var ci = 0; ci < plan.visibleChunkCount; ci++) {
+        final chunk = chunks[vis[ci]];
+        final indices = chunk.displayIndices;
+        for (var j = 0; j < indices.length; j++) {
+          final index = indices[j];
+          if (mask != null && mask[index] == 0) continue;
+          final use = (ordinal % stride) == 0;
+          ordinal++;
+          if (use) out.add(index);
+        }
+      }
+      return Uint32List.fromList(out);
+    }
+    final selected = _selectedIndices;
+    final base =
+        selected ?? List<int>.generate(_displayPoints.length, (i) => i);
+    final stride = _fallbackStrideFor(base.length);
+    for (var i = 0; i < base.length; i += stride) {
+      out.add(base[i]);
+    }
+    return Uint32List.fromList(out);
+  }
+
   /// Base colour list aligned with display indices (distance → display points;
   /// height/flat → static colour points). For tests/diagnostics.
   List<Point3D> get debugBasePoints => List<Point3D>.unmodifiable(_basePoints);
