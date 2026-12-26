@@ -31,6 +31,7 @@ import 'viewer_color_preference.dart';
 import 'viewer_pose.dart';
 import 'viewer_projection.dart';
 import 'viewer_settings.dart';
+import 'viewer_perf_probe.dart';
 import 'visibility_manager.dart';
 
 /// Initial camera of Capture's PCD viewer.
@@ -651,6 +652,23 @@ class PointCloudViewerController extends ChangeNotifier {
   /// Returns `false` (silently) when parsing fails or the load was superseded
   /// by [clear] / a newer load; the previous data is kept in that case.
   Future<bool> loadSnapshot(String path) async {
+    if (!ViewerPerfProbe.enabled) return loadSnapshotImpl(path);
+    final sw = Stopwatch()..start();
+    final ok = await loadSnapshotImpl(path);
+    ViewerPerfProbe.event(
+      'loadSnapshot',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'ok': ok ? 1 : 0,
+        'source': _sourcePoints.length,
+        'display': _displayPoints.length,
+        'chunks': _chunkManager.chunks.length,
+      },
+    );
+    return ok;
+  }
+
+  Future<bool> loadSnapshotImpl(String path) async {
     final trimmed = path.trim();
     if (_disposed || trimmed.isEmpty) return false;
     final seq = ++_loadSeq;
@@ -827,6 +845,29 @@ class PointCloudViewerController extends ChangeNotifier {
   /// geometry: the cloud grows with the scanned area, so completeness can be
   /// judged from the full shape. Camera, pivot and trajectory are preserved.
   void appendLivePreviewPoints(Uint8List bytes, {required int totalPoints}) {
+    if (!ViewerPerfProbe.enabled) {
+      appendLivePreviewPointsImpl(bytes, totalPoints: totalPoints);
+      return;
+    }
+    final before = _displayPoints.length;
+    final sw = Stopwatch()..start();
+    appendLivePreviewPointsImpl(bytes, totalPoints: totalPoints);
+    ViewerPerfProbe.event(
+      'append_live',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'added': _displayPoints.length - before,
+        'display': _displayPoints.length,
+        'fullWrites': _debugLastFullColorWriteCount,
+        'incWrites': _debugLastIncrementalColorWriteCount,
+      },
+    );
+  }
+
+  void appendLivePreviewPointsImpl(
+    Uint8List bytes, {
+    required int totalPoints,
+  }) {
     if (_disposed) return;
     final n = bytes.length ~/ 16;
     if (n <= 0) return;
@@ -1162,6 +1203,22 @@ class PointCloudViewerController extends ChangeNotifier {
   /// picking (`_findNearestPoint`) and centres a world-space Focus sphere on
   /// it. Returns true when a point was hit; re-selecting is just another tap.
   bool focusAt(Offset localPosition) {
+    if (!ViewerPerfProbe.enabled) return focusAtImpl(localPosition);
+    final sw = Stopwatch()..start();
+    final hit = focusAtImpl(localPosition);
+    ViewerPerfProbe.event(
+      'focusAt',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'hit': hit ? 1 : 0,
+        'focusCount': _focus.state.selectedCount,
+        'display': _displayPoints.length,
+      },
+    );
+    return hit;
+  }
+
+  bool focusAtImpl(Offset localPosition) {
     if (_disposed) return false;
     final picked = _findNearestPoint(localPosition);
     if (picked == null) {
@@ -1302,6 +1359,23 @@ class PointCloudViewerController extends ChangeNotifier {
   /// density restores detail because all source points are kept). Camera,
   /// pivot, active polygon selection and the trajectory are preserved.
   void setDisplayDensity(ViewerDensity density) {
+    if (!ViewerPerfProbe.enabled) {
+      setDisplayDensityImpl(density);
+      return;
+    }
+    final sw = Stopwatch()..start();
+    setDisplayDensityImpl(density);
+    ViewerPerfProbe.event(
+      'density_switch',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'display': _displayPoints.length,
+        'chunks': _chunkManager.chunks.length,
+      },
+    );
+  }
+
+  void setDisplayDensityImpl(ViewerDensity density) {
     if (density == _settings.density) return;
     _settings = _settings.copyWith(density: density);
     _rebuildDensityView();
@@ -1586,6 +1660,20 @@ class PointCloudViewerController extends ChangeNotifier {
   /// point of every occupied voxel. Coverage is spatial (point count grows
   /// with area); old occupied voxels stay represented; no point-count cap.
   void _rebuildDensityView() {
+    if (!ViewerPerfProbe.enabled) {
+      _rebuildDensityViewImpl();
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _rebuildDensityViewImpl();
+    ViewerPerfProbe.event(
+      'rebuild_density_view',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{'display': _displayPoints.length},
+    );
+  }
+
+  void _rebuildDensityViewImpl() {
     _activeVoxelKeys.clear();
     final cell = _settings.density.voxelMeters;
     final width = _settings.pointWidth;
@@ -1603,6 +1691,20 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _rebuildColorLists() {
+    if (!ViewerPerfProbe.enabled) {
+      _rebuildColorListsImpl();
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _rebuildColorListsImpl();
+    ViewerPerfProbe.event(
+      'rebuild_color_lists',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{'display': _displayPoints.length},
+    );
+  }
+
+  void _rebuildColorListsImpl() {
     final count = _displayPoints.length;
     if (count == 0) {
       _heightPoints = <Point3D>[];
@@ -1723,6 +1825,24 @@ class PointCloudViewerController extends ChangeNotifier {
   /// selection mask, interaction LOD or data. No-op before chunks/viewport
   /// exist → scheduler marks the plan as fallback (`usesChunkPath=false`).
   void _updateRenderPlan() {
+    if (!ViewerPerfProbe.enabled) {
+      _updateRenderPlanImpl();
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _updateRenderPlanImpl();
+    ViewerPerfProbe.event(
+      'update_render_plan',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'chunks': _renderScheduler.plan.visibleChunkCount,
+        'visiblePoints': _renderScheduler.plan.visibleChunkPointCount,
+        'submitted': _renderScheduler.plan.submittedPointCount,
+      },
+    );
+  }
+
+  void _updateRenderPlanImpl() {
     if (_displayPoints.isEmpty ||
         _chunkManager.chunks.isEmpty ||
         _viewerSize.width <= 0 ||
@@ -2025,6 +2145,24 @@ class PointCloudViewerController extends ChangeNotifier {
   /// * otherwise (selection, gesture, chunk visibility, viewport, width…):
   ///   leave anchors and colour entries exactly as they are.
   void _refreshDynamicColors() {
+    if (!ViewerPerfProbe.enabled) {
+      _refreshDynamicColorsImpl();
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _refreshDynamicColorsImpl();
+    ViewerPerfProbe.event(
+      'colors_refresh',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'display': _displayPoints.length,
+        'fullWrites': _debugLastFullColorWriteCount,
+        'incWrites': _debugLastIncrementalColorWriteCount,
+      },
+    );
+  }
+
+  void _refreshDynamicColorsImpl() {
     if (_disposed) return;
     _debugDynamicColorRefreshCount++;
     final n = _displayPoints.length;
@@ -2473,6 +2611,23 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _finishSelection() {
+    if (!ViewerPerfProbe.enabled) {
+      _finishSelectionImpl();
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _finishSelectionImpl();
+    ViewerPerfProbe.event(
+      'selection_finish',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'selected': _selectedIndices?.length ?? -1,
+        'display': _displayPoints.length,
+      },
+    );
+  }
+
+  void _finishSelectionImpl() {
     if (!_isSelectingRegion || _selectionPathPoints.length < 3) {
       _selectionModeEnabled = false;
       _isSelectingRegion = false;
@@ -2554,6 +2709,21 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   List<int>? _computeSelectionIndices(List<Offset> polygon) {
+    if (!ViewerPerfProbe.enabled) return _computeSelectionIndicesImpl(polygon);
+    final sw = Stopwatch()..start();
+    final result = _computeSelectionIndicesImpl(polygon);
+    ViewerPerfProbe.event(
+      'selection_indices',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'selected': result?.length ?? -1,
+        'display': _displayPoints.length,
+      },
+    );
+    return result;
+  }
+
+  List<int>? _computeSelectionIndicesImpl(List<Offset> polygon) {
     final matrix = _buildProjectionMatrix();
     if (matrix == null || _displayPoints.isEmpty || polygon.length < 3) {
       return null;
@@ -2653,6 +2823,21 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   vm.Vector3? _findNearestPoint(Offset tapPosition) {
+    if (!ViewerPerfProbe.enabled) return _findNearestPointImpl(tapPosition);
+    final sw = Stopwatch()..start();
+    final hit = _findNearestPointImpl(tapPosition);
+    ViewerPerfProbe.event(
+      'pick_nearest',
+      sw.elapsedMicroseconds,
+      fields: <String, Object>{
+        'hit': hit != null ? 1 : 0,
+        'display': _displayPoints.length,
+      },
+    );
+    return hit;
+  }
+
+  vm.Vector3? _findNearestPointImpl(Offset tapPosition) {
     if (_displayPoints.isEmpty ||
         _viewerSize.width <= 0 ||
         _viewerSize.height <= 0) {

@@ -25,6 +25,7 @@ import 'package:ditredi/ditredi.dart';
 import 'package:flutter/widgets.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
+import 'viewer_perf_probe.dart';
 import 'viewer_projection.dart';
 
 /// Counts how many [PointCloudScenePainter] instances have been constructed.
@@ -98,6 +99,23 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // P2-0 probe wrapper: the real implementation is below; without the
+    // PT_PERF_PROBE dart-define this is a single false branch and does not
+    // change paints/allocations on the disabled path.
+    if (!ViewerPerfProbe.enabled) {
+      _paintImpl(canvas, size);
+      return;
+    }
+    final sw = Stopwatch()..start();
+    _paintImpl(canvas, size);
+    ViewerPerfProbe.event(
+      'paint',
+      sw.elapsedMicroseconds,
+      fields: <String, int>{'vertices': lastVertexCount},
+    );
+  }
+
+  void _paintImpl(Canvas canvas, Size size) {
     paintCount++;
     final figures = _figuresBuilder();
     if (figures.isEmpty) {
