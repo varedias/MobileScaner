@@ -2937,23 +2937,6 @@ class PointCloudViewerController extends ChangeNotifier {
     return Rect.fromLTRB(left, top, right, bottom);
   }
 
-  bool _isPointInsidePolygon(Offset point, List<Offset> polygon) {
-    var inside = false;
-    for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-      final pi = polygon[i];
-      final pj = polygon[j];
-      final intersect =
-          ((pi.dy > point.dy) != (pj.dy > point.dy)) &&
-          (point.dx <
-              (pj.dx - pi.dx) *
-                      (point.dy - pi.dy) /
-                      ((pj.dy - pi.dy).abs() < 1e-9 ? 1e-9 : (pj.dy - pi.dy)) +
-                  pi.dx);
-      if (intersect) inside = !inside;
-    }
-    return inside;
-  }
-
   List<int>? _computeSelectionIndices(List<Offset> polygon) {
     if (!ViewerPerfProbe.enabled) return _computeSelectionIndicesImpl(polygon);
     final sw = Stopwatch()..start();
@@ -2969,6 +2952,25 @@ class PointCloudViewerController extends ChangeNotifier {
     return result;
   }
 
+  /// Same even-odd ray-cast as [_isPointInsidePolygon], but takes raw doubles
+  /// so selection does not allocate an Offset per tested point.
+  bool _isXYInsidePolygon(double x, double y, List<Offset> polygon) {
+    var inside = false;
+    for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      final pi = polygon[i];
+      final pj = polygon[j];
+      final intersect =
+          ((pi.dy > y) != (pj.dy > y)) &&
+          (x <
+              (pj.dx - pi.dx) *
+                      (y - pi.dy) /
+                      ((pj.dy - pi.dy).abs() < 1e-9 ? 1e-9 : (pj.dy - pi.dy)) +
+                  pi.dx);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
   List<int>? _computeSelectionIndicesImpl(List<Offset> polygon) {
     final matrix = _buildProjectionMatrix();
     if (matrix == null || _displayPoints.isEmpty || polygon.length < 3) {
@@ -2976,14 +2978,35 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     final bounds = _polygonBounds(polygon);
     final selected = <int>[];
-    for (var i = 0; i < _displayPoints.length; i++) {
-      final projected = _projectToScreenWithMatrix(
-        _displayPoints[i].position,
+    final points = _displayPoints;
+    final poseActive = poseCameraActive;
+    final fp = poseActive ? firstPersonCameraPose : null;
+    final forward = fp?.forward;
+    final near = _firstPersonConfig.sanitizedNear;
+    final far = _firstPersonConfig.sanitizedFar;
+    final halfW = _viewerSize.width / 2;
+    final halfH = _viewerSize.height / 2;
+    final left = bounds.left;
+    final right = bounds.right;
+    final top = bounds.top;
+    final bottom = bounds.bottom;
+    for (var i = 0; i < points.length; i++) {
+      if (!_projectToScreenFast(
+        points[i].position,
         matrix,
-      );
-      if (projected == null) continue;
-      if (!bounds.contains(projected.offset)) continue;
-      if (!_isPointInsidePolygon(projected.offset, polygon)) continue;
+        halfW: halfW,
+        halfH: halfH,
+        poseActive: poseActive,
+        forward: forward,
+        near: near,
+        far: far,
+      )) {
+        continue;
+      }
+      final x = _projScreenX;
+      final y = _projScreenY;
+      if (x < left || x > right || y < top || y > bottom) continue;
+      if (!_isXYInsidePolygon(x, y, polygon)) continue;
       selected.add(i);
     }
     return selected;
@@ -3030,33 +3053,69 @@ class PointCloudViewerController extends ChangeNotifier {
     );
   }
 
+  /// P2-4 scratch projection state (reused; no per-point Vector3/Offset/
+  /// _ProjectedPoint allocations in picking & polygon selection).
+  final vm.Vector3 _projScratch = vm.Vector3.zero();
+  double _projScreenX = 0;
+  double _projScreenY = 0;
+  double _projDepth = 0;
+
+  /// Allocation-free equivalent of [_projectToScreenWithMatrix]'s math:
+  /// world − pivot → matrix.perspectiveTransform; first-person near/far check
+  /// uses the same camera-depth formula as before (forward · (world − pivot)).
+  /// Result goes to [_projScreenX]/[_projScreenY]/[_projDepth]. Bit-for-bit the
+  /// same operations/order as the legacy helper (tests compare against an
+  /// independent reference implementation).
+  bool _projectToScreenFast(
+    vm.Vector3 worldPoint,
+    vm.Matrix4 matrix, {
+    required double halfW,
+    required double halfH,
+    required bool poseActive,
+    required vm.Vector3? forward,
+    required double near,
+    required double far,
+  }) {
+    final projected = _projScratch..setFrom(worldPoint);
+    projected.sub(_pivotCenter);
+    matrix.perspectiveTransform(projected);
+    if (poseActive && forward != null) {
+      final dx = worldPoint.x - _pivotCenter.x;
+      final dy = worldPoint.y - _pivotCenter.y;
+      final dz = worldPoint.z - _pivotCenter.z;
+      final depth = forward.x * dx + forward.y * dy + forward.z * dz;
+      if (!depth.isFinite || depth < near - 1e-6 || depth > far + 1e-6) {
+        return false;
+      }
+    }
+    _projScreenX = projected.x + halfW;
+    _projScreenY = projected.y + halfH;
+    _projDepth = projected.z;
+    return true;
+  }
+
   _ProjectedPoint? _projectToScreenWithMatrix(
     vm.Vector3 worldPoint,
     vm.Matrix4 matrix,
   ) {
     if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
-    final projected = vm.Vector3.copy(worldPoint)..sub(_pivotCenter);
-    matrix.perspectiveTransform(projected);
-    if (poseCameraActive) {
-      // First-person near/far/behind check in camera depth (metres) — more
-      // precise than the NDC z tolerance. Clipped points are not hittable/
-      // pickable, but stay in the data and render list.
-      final fp = firstPersonCameraPose;
-      if (fp != null) {
-        final depth = fp.forward.dot(worldPoint - _pivotCenter);
-        final near = _firstPersonConfig.sanitizedNear;
-        final far = _firstPersonConfig.sanitizedFar;
-        if (!depth.isFinite || depth < near - 1e-6 || depth > far + 1e-6) {
-          return null;
-        }
-      }
+    final poseActive = poseCameraActive;
+    final fp = poseActive ? firstPersonCameraPose : null;
+    if (!_projectToScreenFast(
+      worldPoint,
+      matrix,
+      halfW: _viewerSize.width / 2,
+      halfH: _viewerSize.height / 2,
+      poseActive: poseActive,
+      forward: fp?.forward,
+      near: _firstPersonConfig.sanitizedNear,
+      far: _firstPersonConfig.sanitizedFar,
+    )) {
+      return null;
     }
     return _ProjectedPoint(
-      offset: Offset(
-        projected.x + _viewerSize.width / 2,
-        projected.y + _viewerSize.height / 2,
-      ),
-      depth: projected.z,
+      offset: Offset(_projScreenX, _projScreenY),
+      depth: _projDepth,
     );
   }
 
@@ -3095,28 +3154,53 @@ class PointCloudViewerController extends ChangeNotifier {
     final points = _displayPoints;
     final stride = math.max(1, (points.length / kViewerPickPointBudget).ceil());
     final radiusSquared = kViewerPickRadius * kViewerPickRadius;
+    final tapX = tapPosition.dx;
+    final tapY = tapPosition.dy;
+    final poseActive = poseCameraActive;
+    final fp = poseActive ? firstPersonCameraPose : null;
+    final forward = fp?.forward;
+    final near = _firstPersonConfig.sanitizedNear;
+    final far = _firstPersonConfig.sanitizedFar;
+    final halfW = _viewerSize.width / 2;
+    final halfH = _viewerSize.height / 2;
 
     vm.Vector3? bestPoint;
     var bestDistanceSquared = double.infinity;
     var bestDepth = double.infinity;
 
     for (var i = 0; i < points.length; i += stride) {
-      final projected = _projectToScreenWithMatrix(points[i].position, matrix);
-      if (projected == null) continue;
-      final dx = projected.offset.dx - tapPosition.dx;
-      final dy = projected.offset.dy - tapPosition.dy;
+      if (!_projectToScreenFast(
+        points[i].position,
+        matrix,
+        halfW: halfW,
+        halfH: halfH,
+        poseActive: poseActive,
+        forward: forward,
+        near: near,
+        far: far,
+      )) {
+        continue;
+      }
+      final dx = _projScreenX - tapX;
+      final dy = _projScreenY - tapY;
       final distanceSquared = dx * dx + dy * dy;
       if (distanceSquared > radiusSquared) continue;
       if (distanceSquared < bestDistanceSquared ||
-          (distanceSquared == bestDistanceSquared &&
-              projected.depth < bestDepth)) {
+          (distanceSquared == bestDistanceSquared && _projDepth < bestDepth)) {
         bestDistanceSquared = distanceSquared;
-        bestDepth = projected.depth;
+        bestDepth = _projDepth;
         bestPoint = points[i].position;
       }
     }
     return bestPoint == null ? null : vm.Vector3.copy(bestPoint);
   }
+
+  /// Phase 2 diagnostics/bench hooks (same implementation as focusAt pick /
+  /// polygon selection computation; do not mutate controller state).
+  vm.Vector3? debugPickPointAt(Offset tapPosition) =>
+      _findNearestPoint(tapPosition);
+  List<int>? debugSelectionIndicesForPolygon(List<Offset> polygon) =>
+      _computeSelectionIndices(polygon);
 
   // ---------------------------------------------------------------------------
   // Messaging / lifecycle helpers
