@@ -736,7 +736,14 @@ void main() {
           reason: 'no fixed point-count cap for large scans',
         );
         expect(c.sourcePointCount, 26003);
-        expect(c.submittedPointCount, c.displayPointCount);
+        // Phase 2 / P2-2: data/display grow to 26,003, but the persistent
+        // render-only quality budget caps submitted points to 25,000
+        // (stride ceil(26003/25000)=2 → 13,002) without touching the sets.
+        expect(c.submittedPointCount, 13002);
+        expect(c.submittedStride, 2);
+        expect(c.isStaticRenderLodActive, isTrue);
+        expect(c.submittedPointCount, lessThanOrEqualTo(25000));
+        expect(c.displayPointCount, 26003);
         expect(c.isLivePreview, isTrue);
         expect(c.userScale, 6.0, reason: 'camera kept across the big append');
         final positions = c.debugBasePoints.map((p) => p.position).toList();

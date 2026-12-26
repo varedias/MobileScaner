@@ -250,6 +250,73 @@ void main() {
     );
 
     test(
+      'P2-2 static quality budget caps non-interacting candidates; interaction uses its own budget; <= budget stays full',
+      () {
+        final f = _fixture(); // 12 points
+        final s = PointCloudRenderScheduler();
+        // Static budget 5 on 12 candidates → stride ceil(12/5)=3 → 4 submitted.
+        var plan = s.update(
+          chunkManager: f.chunks,
+          frustum: null,
+          staticPointLimit: 5,
+        );
+        expect(plan.interacting, isFalse);
+        expect(plan.pointBudget, 5);
+        expect(plan.visibleChunkPointCount, 12);
+        expect(plan.submittedStride, 3);
+        expect(plan.submittedPointCount, 4);
+        expect(plan.submittedPointCount, lessThan(plan.visibleChunkPointCount));
+        // Candidates == budget → stride 1, submitted == visible.
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: null,
+          staticPointLimit: 12,
+        );
+        expect(plan.pointBudget, 12);
+        expect(plan.submittedStride, 1);
+        expect(plan.submittedPointCount, 12);
+        // Above budget → full again.
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: null,
+          staticPointLimit: 20,
+        );
+        expect(plan.submittedStride, 1);
+        expect(plan.submittedPointCount, 12);
+        // Interacting: interaction budget (10) wins over static budget (2):
+        // 12/10 → stride 2 → 6 submitted; visibleChunkPointCount unchanged.
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: null,
+          interacting: true,
+          interactionPointLimit: 10,
+          staticPointLimit: 2,
+        );
+        expect(plan.interacting, isTrue);
+        expect(plan.pointBudget, 10);
+        expect(plan.visibleChunkPointCount, 12);
+        expect(plan.submittedStride, 2);
+        expect(plan.submittedPointCount, 6);
+        // Static budget also applies to selected candidates only, while visible
+        // chunk count stays the full chunk-level metric.
+        final mask = Uint8List(12);
+        for (final i in <int>[0, 1, 2, 3, 4]) {
+          mask[i] = 1;
+        }
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(),
+          selectedMask: mask,
+          staticPointLimit: 3,
+        );
+        expect(plan.interacting, isFalse);
+        expect(plan.visibleChunkPointCount, 5);
+        expect(plan.submittedStride, 2, reason: 'ceil(5 selected / 3)');
+        expect(plan.submittedPointCount, 3);
+      },
+    );
+
+    test(
       'reuses the plan object and its visible-chunk index buffer across updates; generation increments',
       () {
         final f = _fixture();

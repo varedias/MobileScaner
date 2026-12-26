@@ -228,6 +228,8 @@ class MapToolsPanel extends StatelessWidget {
               value: formatThousands(c.submittedPointCount),
               trailing: c.isInteracting
                   ? '交互降采样'
+                  : c.isStaticRenderLodActive
+                  ? (c.hasSelection ? '已筛选 · 画质降采样' : '画质降采样')
                   : c.hasSelection
                   ? '已筛选'
                   : null,

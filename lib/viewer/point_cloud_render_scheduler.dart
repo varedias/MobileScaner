@@ -31,6 +31,15 @@ class ViewerRenderPlan {
   int submittedPointCount = 0;
   int submittedStride = 1;
 
+  /// Point budget applied on this frame: the interaction budget while
+  /// [interacting], otherwise the persistent render-only quality budget
+  /// ([kViewerStaticRenderPointLimit]). 0 when no chunk path exists.
+  int pointBudget = 0;
+
+  /// True when this plan came from an active camera gesture (interaction LOD
+  /// budget); false for static / live-follow persistent-budget frames.
+  bool interacting = false;
+
   Uint32List _visibleChunkIndices = Uint32List(0);
 
   /// The first [visibleChunkCount] entries are indices into
@@ -71,6 +80,7 @@ class PointCloudRenderScheduler {
     required ViewerFrustum? frustum,
     bool interacting = false,
     int interactionPointLimit = kViewerInteractionPointLimit,
+    int staticPointLimit = kViewerStaticRenderPointLimit,
     Uint8List? selectedMask,
   }) {
     plan.generation++;
@@ -81,7 +91,9 @@ class PointCloudRenderScheduler {
         ..visibleChunkCount = 0
         ..visibleChunkPointCount = 0
         ..submittedPointCount = 0
-        ..submittedStride = 1;
+        ..submittedStride = 1
+        ..pointBudget = 0
+        ..interacting = false;
       return plan;
     }
     final chunks = chunkManager.chunks;
@@ -115,13 +127,26 @@ class PointCloudRenderScheduler {
         }
       }
     }
-    final limit = interactionPointLimit > 0
-        ? interactionPointLimit
-        : kViewerInteractionPointLimit;
-    final stride = interacting && candidates > limit
-        ? (candidates / limit).ceil()
-        : 1;
+    // Phase 2 / P2-2: the render-only point budget applies on EVERY frame,
+    // not just while a touch gesture is active. Interaction uses the
+    // interaction budget; static / live-follow frames use the persistent
+    // quality budget. Only the submitted set is strided — data, display,
+    // picking, selection and Focus remain full-display. Stride rule is the
+    // existing deterministic ceil(candidates / budget).
+    final int limit;
+    if (interacting) {
+      limit = interactionPointLimit > 0
+          ? interactionPointLimit
+          : kViewerInteractionPointLimit;
+    } else {
+      limit = staticPointLimit > 0
+          ? staticPointLimit
+          : kViewerStaticRenderPointLimit;
+    }
+    final stride = candidates > limit ? (candidates / limit).ceil() : 1;
     plan
+      ..interacting = interacting
+      ..pointBudget = limit
       ..visibleChunkPointCount = visiblePoints
       ..submittedStride = stride
       ..submittedPointCount = candidates == 0
@@ -138,6 +163,8 @@ class PointCloudRenderScheduler {
       ..visibleChunkCount = 0
       ..visibleChunkPointCount = 0
       ..submittedPointCount = 0
-      ..submittedStride = 1;
+      ..submittedStride = 1
+      ..pointBudget = 0
+      ..interacting = false;
   }
 }

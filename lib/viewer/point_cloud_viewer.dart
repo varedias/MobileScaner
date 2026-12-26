@@ -555,28 +555,52 @@ class PointCloudViewerController extends ChangeNotifier {
       ? _renderScheduler.plan.visibleChunkPointCount
       : _displayPoints.length;
 
-  /// Points actually submitted to the cloud figure (selection mask + gesture
-  /// LOD applied). Fallback path = legacy active list length.
+  /// Points actually submitted to the cloud figure: visible chunks ∩ selection
+  /// mask, then the render-only LOD budget (interaction budget while gesturing,
+  /// persistent quality budget on static / live-follow frames). Fallback path =
+  /// legacy active list length / selected subset.
   int get submittedPointCount => _chunkedPlanActive
       ? _renderScheduler.plan.submittedPointCount
       : _fallbackSubmittedPointCount();
 
+  int get _activeRenderBudget => _isInteracting
+      ? kViewerInteractionPointLimit
+      : kViewerStaticRenderPointLimit;
+
+  int _fallbackStrideFor(int base) {
+    final budget = _activeRenderBudget;
+    if (base <= 0 || base <= budget) return 1;
+    return (base / budget).ceil();
+  }
+
   /// Legacy fallback count (chunks/viewport unavailable): selected subset or
-  /// full display, downsampled by the same gesture-LOD rule. Does not depend
+  /// full display, downsampled by the same render-budget rule. Does not depend
   /// on the cached `_activePoints` list (which live append no longer rebuilds).
   int _fallbackSubmittedPointCount() {
     final base = _selectedIndices?.length ?? _displayPoints.length;
     if (base <= 0) return 0;
-    if (_isInteracting && base > kViewerInteractionPointLimit) {
-      final stride = (base / kViewerInteractionPointLimit).ceil();
-      return ((base - 1) ~/ stride) + 1;
-    }
-    return base;
+    final stride = _fallbackStrideFor(base);
+    if (stride == 1) return base;
+    return ((base - 1) ~/ stride) + 1;
   }
 
-  /// Gesture LOD stride currently applied to submitted points (1 = none).
-  int get submittedStride =>
-      _chunkedPlanActive ? _renderScheduler.plan.submittedStride : 1;
+  /// Render-only LOD stride currently applied to submitted points (1 = none).
+  int get submittedStride => _chunkedPlanActive
+      ? _renderScheduler.plan.submittedStride
+      : _fallbackStrideFor(_selectedIndices?.length ?? _displayPoints.length);
+
+  /// Point budget used for this frame (interaction vs persistent quality).
+  int get renderPointBudget => _chunkedPlanActive
+      ? _renderScheduler.plan.pointBudget
+      : _activeRenderBudget;
+
+  /// True whenever submitted points are strided (interaction or static quality
+  /// budget). Data/display/picking/selection/Focus are never reduced by this.
+  bool get isRenderLodActive => submittedStride > 1;
+
+  /// True when a non-interacting frame is strided by the persistent quality
+  /// budget (UI trailing label `画质降采样`; interaction label takes precedence).
+  bool get isStaticRenderLodActive => !_isInteracting && submittedStride > 1;
 
   /// Cloud points that passed point-level clipping (`isVectorVisible`) in the
   /// most recent chunked paint; `null` when no such paint exists / fallback.
@@ -1792,8 +1816,9 @@ class PointCloudViewerController extends ChangeNotifier {
       iterable = indices.map((index) => base[index]);
     }
     final list = iterable.toList(growable: false);
-    if (_isInteracting && list.length > kViewerInteractionPointLimit) {
-      return _downsamplePoints(list, maxPoints: kViewerInteractionPointLimit);
+    final budget = _activeRenderBudget;
+    if (list.length > budget) {
+      return _downsamplePoints(list, maxPoints: budget);
     }
     return list;
   }
@@ -1873,6 +1898,7 @@ class PointCloudViewerController extends ChangeNotifier {
       frustum: frustum,
       interacting: _isInteracting,
       interactionPointLimit: kViewerInteractionPointLimit,
+      staticPointLimit: kViewerStaticRenderPointLimit,
       selectedMask: _selectedMask,
     );
   }

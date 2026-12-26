@@ -24,10 +24,29 @@ const double kViewerMaxPointWidth = 5.0;
 const double kViewerPointWidthStep = 0.1;
 
 /// While a one/two-finger camera gesture is active the cloud is drawn at most
-/// this many points (Capture `_interactionPointLimit`; a temporary gesture LOD
-/// only — the full density-sampled display set is restored ~180 ms after the
-/// gesture ends; the stored/source cloud is never modified).
-const int kViewerInteractionPointLimit = 25000;
+/// this many points (render-only LOD; display/source/picking/selection/Focus
+/// stay on the FULL display set).
+const int kViewerInteractionPointLimit = int.fromEnvironment(
+  'PT_INTERACTION_POINT_LIMIT',
+  defaultValue: 25000,
+);
+
+/// Phase 2 / P2-2 — persistent render-only point budget for non-interacting
+/// frames (post PCD viewer AND live mapping follow/free views). The phone
+/// baseline (vivo V2301A Profile) showed full-quality paint costs of 38–56 ms
+/// (real 279k Orbit, 111,841 submitted / 672k vertices) and 312–510 ms
+/// (synthetic 1M, 509,544 submitted / 3.06M vertices); the old interaction-only
+/// LOD restored that full frame on gesture end (P2-1 A/B: full restore 44–53 ms
+/// real, 367–490 ms synth). Submitted points are now capped to this budget on
+/// all frames, with deterministic stride = ceil(candidates / budget); data,
+/// display set, picking, polygon selection, Focus counting/colour-modulation and
+/// distance anchors remain FULL-display. UI reports `画质降采样` whenever a
+/// static frame is strided; `submittedPointCount` / `submittedStride` expose it.
+/// Overridable at build time only for tuning: --dart-define=PT_STATIC_POINT_LIMIT.
+const int kViewerStaticRenderPointLimit = int.fromEnvironment(
+  'PT_STATIC_POINT_LIMIT',
+  defaultValue: 25000,
+);
 
 /// Double-tap pivot picking samples at most this many display points within a
 /// 30 px screen radius (Capture `_pickPointBudget` / `_pickRadius`).
