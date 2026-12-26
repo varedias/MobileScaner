@@ -1,0 +1,274 @@
+# PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
+
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 本次显示界面整理（v0.27）
+> 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
+> 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
+> **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
+
+---
+
+## 1. 背景与数据规模
+
+- 真实数据集：279,110 原始点 → 111,841 显示点（超密 0.08 m voxel，583 chunks）。
+- 合成 1M 压力集：1,000,000 原始点 → 509,544 显示点（超密，1,048 chunks）。
+- 实时建模：10 Hz preview tick，每 tick 最多追加 8,000 raw 点；第一人称 device-follow（15 列轨迹带姿态/重力），同时叠加轨迹、跟随窗口、连续距离着色。
+- 目标：在**不丢数据、不降显示/选区/Focus 语义**的前提下，让加载、浏览拖动、实时建图的动态显示更顺、更稳；所有降质只作用于“提交/绘制”，并在 UI/指标中显式说明。
+
+---
+
+## 2. 关键结果总览
+
+### 2.1 手机基线（vivo V2301A，Android 16，1200×540 视口，Profile + opt-in probe；仅 P2-0/P2-1）
+
+| 项目 | 真实 279k | 合成 1M |
+|---|---:|---:|
+| 加载（loadSnapshot） | 215 ms | 958 ms |
+| Orbit 拖动 build p50 / p95 | 15.75 / 53.42 ms | p90 497 ms |
+| Orbit 拖动 colors_refresh | 110 次 ×~11 ms（100 次全量） | 29 次 ×30–60 ms（17 次全量） |
+| 全量 paint（Orbit） | max 56 ms（672k 顶点） | 349 ms（3,057,288 顶点） |
+| Focus 轻点总耗时 | 55.19 ms（pick 41.39 + colors 8.44） | 84.74 ms（colors 63.4 + pick 13.4） |
+| 选区完成 | 18.01 ms（indices 17.32） | — |
+| 密度切换（超密） | 172.32 ms（rebuild_density_view 117） | — |
+
+**P2-1 手机 A/B（交互中延迟全量颜色，松手一次 EMA+全量刷新）**：
+
+- 真实：全量颜色 100→4 次（4 个 adb swipe=4 手势；连续手指拖动为 1 次）；Frame total avg **42.93→23.35 ms**。
+- 合成：全量 17→4 次；total avg **227.52→103.84 ms**。
+
+### 2.2 Headless 基准（相对趋势；非设备 FPS）
+
+**Picking / 选区**（同进程旧实现→新实现，结果逐位一致）：
+
+| 场景 | pick | 选区 |
+|---|---:|---:|
+| 真实 279k / 原点第一人称 | 6.188 → **2.040 ms（3.03×）** | 5.333 → **2.259 ms（2.36×）** |
+| 合成 1M / Orbit | 15.943 → **7.530 ms（2.12×）** | 31.076 → **25.715 ms（1.21×，选 179k）** |
+
+**实时动态显示（10Hz 模拟：append 8k + follow 移动 0.5m + 轨迹 + 整场景 paint；8 ticks）**：
+
+| 指标 | real P2-1 基线 | real P2-5 | real P1 | real P1+P2 |
+|---|---:|---:|---:|---:|
+| tick avg (ms) | 41.87 | 22.50 | 26.68 | 32.82 |
+| paint avg (ms) | 8.70 | 7.73 | 11.03 | 16.14 |
+| append avg (ms) | 10.54 | 10.52 | 12.07 | 11.46 |
+| pose avg (ms) | 21.66 | 4.19 | 3.54 | 5.19 |
+| 全量颜色 pass / 8 ticks | 8 | 1 | 2 | 2 |
+| RSS (MB) | 235 | 209 | ~ | ~ |
+
+| 指标 | synth P2-1 基线 | synth P2-5 | synth P1 | synth P1+P2 |
+|---|---:|---:|---:|---:|
+| tick avg (ms) | 231.38 | 47.83 | 47.97 | 51.84 |
+| paint avg (ms) | 127.14 | 22.71 | 19.81 | 24.75 |
+| append avg (ms) | 16.73 | 11.93 | 16.13 | 15.97 |
+| pose avg (ms) | 86.97 | 13.14 | 11.96 | 11.09 |
+| 全量颜色 pass / 8 ticks | 8 | 2 | 2 | 2 |
+| RSS (MB) | 523 | 401 | ~ | ~ |
+
+> 解释：P2-1→P2-5 的下降来自交互颜色延迟、render-only LOD、live 颜色节拍、pose 路径去冗余、preview 批处理、append 热循环与 typed live source。P1 让 submitted 真正持续填满 25k 预算（此前常只提交 16.8k→5k），paint/tick 小幅上升；P2 再增加约 +5 ms synth paint（逐点颜色插值/淡入 + 小 overlay）换视觉平滑；均无持续额外帧率（见 §4.8）。相对 P2-1 基线仍显著降低。
+
+**时间稳定性（P0 基线 → P1；候选范围为“仍为当前可见候选的旧提交点”）**：
+
+| 场景 | oldRetention | **仍为候选的旧提交留存** | Jaccard | 旧点被换 | 新点立刻显示（/36,000） |
+|---|---:|---:|---:|---:|---:|
+| real / combined | 0.553 → **0.909** | 0.644 → **0.956** | 0.403 → **0.786** | 71,222 → **18,159** | 50% → **61%** |
+| real / pose_only | 0.586 → **0.898** | 0.837 → **1.000** | 0.476 → **0.813** | 51,462 → **18,801** | — |
+| synth / combined | 0.309 → **0.924** | 0.314 → **0.941** | 0.252 → **0.861** | 129,319 → **15,114** | 10% → **42%** |
+| synth / pose_only | 0.332 → **0.987** | 0.337 → **1.000** | 0.293 → **0.976** | 127,217 → **2,518** | — |
+
+- **只移动相机、不追加新点**时，仍为候选的旧提交点 100% 保留（P0：real 83.7% / synth 33.7%）；旧点减少只来自真正离开视锥。
+- 因为优化前是全局 `candidateOrdinal % stride` 重排，相机一移动/新点一追加，旧点就成批被换——这是用户反馈“点云一直跳动的出现”的主因，P1/P2 专门解决。
+
+---
+
+## 3. 优化项（按阶段）
+
+### 3.1 投影 / 渲染基础（Phase 0.5 + Phase 1）
+
+- **共享投影与矩阵**：picking、选区、frustum、painter 使用同一套 Orbit/第一人称投影（`viewer_projection.dart`、`first_person_camera.dart`）；避免各处公式漂移。
+- **空间分块**：`ChunkManager` 固定 2m 世界网格（校准默认；real 583 / synth 1,048 chunks）；`ViewerFrustum` + `VisibilityManager` 做保守 AABB/frustum 剔除（第一人称+live AABB cull 均值 real 57.2% / synth 78.2%）。
+- **渲染调度**：`PointCloudRenderScheduler` 产出复用 plan（可见 chunks、计数、预算）；`ChunkedPointCloud3D` 只写入选中的点；**单次 `drawVertices`、typed buffer 复用**保持（不使用 indexed quads——P2-0 证据：Flutter `Vertices.raw` 索引为 Uint16 上限 65,536，无法单 draw 覆盖 67 万/306 万顶点）。
+- **指标拆分**：`visibleChunkPointCount` / `submittedPointCount` / `visiblePointCount` / `displayPointCount` / `sourcePointCount` / `selectedCount` / Focus 计数严格区分；删除 `renderedPointCount/renderedPoints`；UI 用“提交点数”。见 §5。
+
+### 3.2 P2-1 — 交互期间延迟全量颜色/锚点刷新
+
+- 问题：Orbit 拖动每帧全量距离颜色（real ~11 ms、synth 30–60 ms）。
+- 做法：手势中 C 相对锚点变化时**不**重算锚点/不写全量颜色缓冲；只标 `_dynamicColorsGloballyInvalid`、`_forceFullColorRefresh`；旧缓冲继续显示；手势结束（180 ms restore）同一 C-change 分支做**一次 EMA 锚点 + 全量 display pass**。同 C 的 pinch/旋转不做颜色工作；非交互相机更新仍立即刷新。
+- 收益：手机 real 全量颜色 100→4、total 42.93→23.35 ms；synth 17→4、227.52→103.84 ms。
+
+### 3.3 P2-2 — Render-only 点预算 / LOD（所有帧）
+
+- 问题：松手后全量恢复 paint（real 51–56 ms / synth 358–510 ms）与 live follow 提交 200k+ 顶点。
+- 做法：`kViewerStaticRenderPointLimit = 25000`（`PT_STATIC_POINT_LIMIT` 可调）、`kViewerInteractionPointLimit = 25000`；**静止、交互、live follow 所有帧统一预算**；只减少“提交/绘制”的点，不改变 source/display/base/颜色缓冲/锚点/picking/选区/Focus。
+- UI：`画质降采样` / `交互降采样` / `已筛选 · 画质降采样` 显式标注；无效/空候选不误标。
+- 收益：synth live paint 127→21 ms；submitted 206–235k→~24k；real 前段 33.6k→16.8k；后续 P1 改为连续配额填满 25k。
+- 说明：P2-2 采用“全局 ordinal stride”，虽然降本但引入时间不稳定 → 被 P2.7-P1 的稳定世界单元配额取代（`submittedStride` 仅保留为有效派生展示值）。
+
+### 3.4 P2-3 — 实时建模（live）动态显示管线
+
+- **Live 颜色/锚点节拍**：`kViewerLiveColorRefreshIntervalMs = 200`（`PT_LIVE_COLOR_INTERVAL_MS` 可调）。device-follow C 移动时：首动立即；间隔内继续移动则合并，冻结锚点/上一有效颜色缓冲，显式 `_dynamicColorsGloballyInvalid`、`_liveColorRefreshPending`；到节拍由 timer 或同 C settle 执行一次 full display pass。同 C 静止 pose 流的 EMA 锚点仍逐 tick 更新，但 full pass 同样合并到节拍。Focus/颜色模式/数据/非交互相机更新不节流。
+- **延迟期 append 安全**：`_appendDistanceColors` 识别延迟（`_liveColorRefreshPending || _isInteracting`）：只写新增 display 索引（冻结锚点 + 当前 C），旧索引逐位不变，invalid 保持，待节拍/手势结束统一重着色。
+- **Pose 路径去冗余**：`updateDevicePose` 在 chunk plan 生效时只 `_updateRenderPlan + _refreshDynamicColors`，跳过 `_activePoints` 全量拷贝与 Focus 全量 recount（pose 不改 display/选区/Focus 成员；append 已增量维护 Focus 计数）；fallback 路径保留旧逻辑。
+- **MappingTaskController 管线**：
+  - `_previewOnce` 同一 10Hz tick 最多 drain 4 × 8,192 点的 preview chunks，合并为**一次 `BytesBuilder` append**（原最多 4 次 append/notify）→ 每 tick 一次 notify；语义/重置/边界保持。
+  - `_readTrajectory` 先 `File.stat`，大小+mtime 未变且非 force → 跳过 I/O+CSV 解析；stop/finalize `force` 仍全读。
+  - 15 列完整 pose 直接 `updateDevicePose`（不再先 `updateLivePose` 造成首个 pose 双重刷新）；旧 12 列仍走 legacy `updateLivePose`。
+- **Append 热循环**（8k raw/tick）：
+  - 对齐时 `Float32List.view` 直读 raw payload（避免每点 3 次 `ByteData.getFloat32`）；内联坐标轴转换 `(x,z,-y)`；保留非有限点过滤。
+  - `ChunkManager.appendDisplayRange` 显式 `touched[key]` 查找（去掉每点 `putIfAbsent` 闭包分配）。
+  - `_appendDistanceColors` / `_fullDynamicColorPass` 内联 `colorFor` 的 span/t/`CameraDistanceColors.at(t)`（与 mapper 同运算、同 clamp；颜色逐位测试一致）。
+- 收益：headless synth pose avg 80.31→10.37 ms、fullColor 8→2、tick 117.43→45.80 ms；real tick 47.22→28.08 ms；P2-5 后 append synth 16.73→11.93 ms。
+
+### 3.5 P2-4 — Picking / 选区零分配加速
+
+- 旧 `_projectToScreenWithMatrix` 每候选点分配 `Vector3.copy` + sub + perspectiveTransform + `Offset` + `_ProjectedPoint`，picking（120k 预算）与多边形选区（全 display）产生大量短命对象。
+- 新 `_projectToScreenFast`：复用 `vm.Vector3 _projScratch`，结果写 `_projScreenX/Y/_projDepth`；第一人称深度用同一 `forward·(world−pivot)` 展开式；`poseActive/forward/near/far/halfW/halfH` 每次操作缓存一次；`_projectToScreenWithMatrix` 与公开 `projectToScreen` 委托它（数值不变）。
+- `_findNearestPointImpl`：同 `kViewerPickPointBudget=120000` stride、`kViewerPickRadius=30`、最近屏幕距离优先、等距深度小者优先、仅返回 `Vector3.copy(best)`。
+- `_computeSelectionIndicesImpl`：double 版偶奇射线法 `_isXYInsidePolygon`（同公式/同 1e-9 保护/同顶点顺序）；bounds 用 double；索引按 display 升序；<3 顶点/无矩阵返回 null。
+- 始终基于**全 display 集**（与 LOD 无关）；新增诊断 `debugPickPointAt` / `debugSelectionIndicesForPolygon`。
+- 测试：`test/viewer_pick_selection_parity_test.dart` 用独立重写的 legacy oracle 对 Orbit 正交/旋转/透视 + 第一人称透视/正交覆盖 picking taps 与 4 种多边形+退化，逐点/逐索引一致。
+- 收益：real pick 6.188→2.040 ms、选区 5.333→2.259 ms；synth pick 15.943→7.530 ms、选区 31.076→25.715 ms（选 179k）。
+
+### 3.6 P2-5 — Live 源点紧凑 typed 存储
+
+- 旧：每 raw 点创建 `Point3D(vm.Vector3(...))` 存入 `_sourcePoints`（即使重复 voxel 不产生显示点也分配）；10Hz 8k/tick 造成分配/GC/内存压力。
+- 新：`Float32List _liveSourceXyz`（growable，x,y,z / 有限点；raw source 轴）+ `_liveSourceCount`；append 不再为 raw 源点分配对象，只为新 voxel 创建 display `Point3D`。`_previewSourceCount = max(totalPoints, snapshotSourceCount + liveSourceCount)`；不淘汰点。
+- 密度切换/重建：`_rebuildDensityViewImpl` 先遍历 snapshot `_sourcePoints`，再按注册顺序遍历 live typed source（同 voxel key/cell、每 voxel 首点代表、同 viewer 轴、当前宽度）；NaN/Inf 仍跳过、不计。
+- 测试：`test/viewer_live_source_storage_test.dart`（纯 live 批次含重复/新 voxel/NaN/Inf；标准↔超密位置/计数 parity；snapshot+live 混合重建）。
+- 收益：synth append 16.73→11.93 ms；headless RSS real 230→209 MB、synth 494→401 MB；密度/显示/颜色完整性不变。
+
+### 3.7 P2.7 — 稳定性（用户反馈“点云一直跳动的出现”）
+
+**P0 诊断**：新增只读 `debugSubmittedDisplayIndices()` 与 `live_stability_bench.dart`（可见前沿追加 8k/tick + follow 移动；`combined` vs `pose_only`）。证明主因是**移动相机下每帧全局 ordinal stride 重排 + 整数 stride 悬崖 + 硬 chunk 剔除**（pose-only 也大量换旧点），append 只是叠加。基线见 §2.2。
+
+**P1 稳定世界单元选点**（`chunk_manager.dart` / `point_cloud_render_scheduler.dart` / `chunked_cloud_figure.dart` / `point_cloud_viewer.dart`）：
+
+1. **稳定 hash 顺序**：`ViewerChunk.displayIndices` 保持到达顺序（Phase 1 全可见 fast path 与 Dynamic fallback 逐字节一致）；新增 `samplingOrder`：chunk 内 `stablePriority(index) = (index * 0x9E3779B1) & 0xFFFFFFFF`（奇数乘法置换，均匀无并列）升序。build 时生成；append 仅对本 chunk 线性归并（旧相对顺序不变）；其它 chunk 完全不动。
+2. **显式提交列表**：`ViewerRenderPlan.submittedDisplayIndices`（复用 `Uint32List`，`submittedIndexCount`）；figure 的 `stableSampling` 分支只遍历这份列表（no global ordinal/stride）；legacy 手建 plan/fallback 保留旧行为。`submittedStride` 变为有效派生值 `ceil(candidates / submitted)`（仅 UI/诊断展示）。
+3. **连续配额（替换 stride）**：
+   - 候选 ≤ 预算：全部提交（到达顺序，保持既有一致性）。
+   - 超预算：每 chunk 分配 `samplingOrder` 的**前缀配额**；base = 1（每 raw-visible 非空 chunk 保底覆盖；chunk 数超预算时 base=0）；
+   - **sticky**：上一 plan 的该 chunk 配额保留；新可见 chunk 从 base 开始；不每帧按比例重算旧 chunk；
+   - **frontier 份额**：被最新 live append 触碰的 chunk 至少获得 `kViewerLiveFrontierBudgetPermille = 100`（10%；`PT_LIVE_FRONTIER_PERMILLE` 可调）× 预算的共享份额（按候选数分配 + round 余数）；`kViewerLiveFrontierWeight=1.5` 用于 headroom 增长加权；
+   - **headroom 增长**：仅追加配额（只加不减），按剩余容量加权（frontier 权重）；旧前缀保留。
+   - **超预算裁剪顺序**：① 仅被可见性 hold 保留的 held chunk → 0；② 非 frontier raw-visible chunk 中配额最大的先裁到 base；③ frontier chunk 裁到 base；④ 兜底。只动尾部，不重排旧前缀。
+   - **滞回/驻留**：sticky 配额 = 配额滞回；`kViewerLiveChunkVisibilityHoldFrames = 3`（~300ms @10Hz）仅 live-follow：刚离开视锥的 chunk 保留几帧（`rawVisibleChunkCount` 记录原始通过 AABB/frustum 的 chunk 数）；静态 Orbit/post `hold=0`，Phase 1 精确剔除/测试不变。
+   - selection mask 改变或 chunk generation 改变（load/clear/density rebuild）→ sticky 配额重置。
+4. **调参取舍**（同一 bench；`p2-7-p1/logs/tuning_frontier_*.log`）：10% → real 旧候选留存 0.956 / synth 0.941，新点立刻显示 61% / 42%；15% → 0.938 / 0.901、75% / 62%；20% → 0.933 / 0.878、83% / 75%。**默认 10%**（优先旧云稳定；未立刻显示的新点仍保留在 display 中，随 headroom 渐进出现）。
+5. 结果见 §2.2：P0→P1 旧候选留存 real .644→.956、synth .314→.941，pose-only 1.000；旧点被换 real 71,222→18,159、synth 129,319→15,114；新点立刻显示 50→61% / 10→42%。
+
+**P2 live 视觉平滑**（live-only；静态 PCD 浏览保持立即切换、无 timer/overlay）：
+
+- 可行性：`tool/phase2_bench/alpha_fade_probe_test.dart` 验证 `drawVertices(..., BlendMode.dst)` 逐顶点 alpha 生效（alpha 128 红点在白底读回 (255,127,127)）；无需换 painter/拆 draw。
+- **新点淡入**：`_displayRevealMs`（aligned display）；首 live batch 立即 revealed；新点首次进入提交集时记录时间 → 220 ms（`kViewerNewPointFadeInMs`）alpha 0→1；被预算隐藏的点真正出现时才起算。`colorModulator` 在写顶点色时乘 alpha，不写回 base 颜色缓冲。
+- **旧点淡出 overlay**：paint 时比较上次/当前提交集；被移出且仍在显示的点进入 `_fadeOutIndices`（≤`kViewerMaxFadeOutPoints=4096`），180 ms（`kViewerPointFadeOutMs`）alpha 1→0；与 active 点在同一次 `drawVertices` 的同一顶点缓冲（`verticesCount = (submitted + transition) × 6`）；**不占 25k 预算、不计入 submitted/visible/选区/Focus**；显式 `transitionPointCount`。
+- **距离颜色插值**：`_fullDynamicColorPass` 覆盖前快照上一有效缓冲到 `_prevColorBuffer`；`_modulateSubmittedColor` 在 180 ms（`kViewerLiveColorTransitionMs`）内以整数 0..256 权重 lerp prev→current；t=0 返回旧色（与上一帧连续）；base buffer 始终是新全量 pass 结果；只作用于 ≤25k 提交点，不增加全量 pass。
+- **防抖 settle**：无持续动画 Timer；每次 paint 若仍有 fade/颜色过渡，把单个 trailing settle Timer 重置为 `now + 240 ms`（`kViewerVisualSettleDelayMs`）；连续 10Hz tick 时 timer 不断后推 → **不增加绘制帧率**，fade 在正常 tick paint 上推进；数据流停止后一次 settle repaint（`_sceneNotifier`，不触发宿主 setState）补终值；dispose/reset 取消。
+- 视觉平滑只在 `_livePreview`；静态/legacy/fallback 不启用；P2 测试 `test/viewer_live_visual_smoothing_test.dart` 3 项；P1 测试 `test/viewer_stable_submission_live_test.dart` 2 项 + scheduler P2.7 4 项。
+- 成本：headless paint real +~3–5ms、synth +~5ms；无持续额外帧率；见 §2.2。
+
+### 3.8 v0.27 — 显示界面整理（本次）
+
+- **移除实时建模第一人称画面中央的蓝线**：根因是“跟随位姿参考环”——`buildFigures` 里以相机/pose 为圆心、在重力水平面画 40 段 `0x6600E5FF` 圆环；第一人称相机正好在该平面内，圆环投影成横贯画面中央的蓝/青色细线（见 0.26 截图）。v0.27 删除 follow ring 绘制（`point_cloud_viewer.dart`）；跟随位姿/局部 5m 窗口/轨迹/坐标轴保留；PCD Orbit 视图中的坐标轴不动。
+- **实时建模移除「聚焦」**：`ViewerAnalysisBar` 新增 `showFocus`（默认 true，PCD 查看器保留 Focus）；live 页面传 `showFocus:false` → 不再有 聚焦/清除/退出/状态提示；跟随态无工具栏，手动拖动离开第一人称后只显示「回到第一人称」；点击恢复跟随。Focus 的 controller API 保留（PCD 查看器/程序化使用）。
+- **移除「视野模式」1m/5m/10m 选项**：删除 `FollowRangeRow`、range chips 与跟随行 trailing 的 `标准 5m`；`FollowControls` 只保留「跟随位姿」开关（trailing `跟随中` / `全局`）；内部默认仍为 standard 5m（`kViewerFollowRangeMeters`），`ViewerFollowRange` / `setFollowRange` API 保留但 UI 不再暴露；窗口 HUD 与 terminal dock 仍可用跟随开关。
+- **全屏「显示」直接替代「控制」**（用户确认方案 A）：删除全屏控制面板（`LiveActiveControlPanel` / `LiveTerminalControlPanel` / `ControlActions` / `live_control_panel.dart`）与 `_LiveOverlay.control`；左上角由「控制」改为 **「显示」**（key `live-display-button`），点击直接打开「显示设置」overlay；原控制面板里的 **停止** 保留为独立琥珀色悬浮按钮（`live-stop`，active/starting/stopping 时显示；terminal 无）；「退出全屏」仍独立；原全屏跟随位姿/状态/适配/回放速度入口移除（窗口模式仍保留 HUD 跟随/状态/回放速度与 viewer 适配/显示 rail）。
+- 测试：更新/重写 live 页面测试（旧的 v0.19 控制面板、v0.21 全屏回放速度、v0.23 全屏跟随、v0.24 视野模式、v0.26 live 聚焦、全屏控制面板布局组已替换为 v0.27 测试）；新增/保留 v0.27 全屏显示直开、独立停止、布局、跟随窗口、Focus 移除 + 回到第一人称、range 移除断言；PCD Focus 测试保留；controller 环测试改为断言 ring 为空。全量 **387 tests all pass**（旧的已废弃 UI 用例删除，新 UI 用例覆盖）；analyze clean。
+  - 说明：实时建模 UI 大幅简化使 live 页面测试数量减少（从 400 总测试降至 387）；PCD 查看器的 Focus/显示设置测试仍保留。
+
+---
+
+## 4. 参数与开关（构建期 `--dart-define`）
+
+| 常量 | 默认 | 说明 |
+|---|---:|---|
+| `kViewerStaticRenderPointLimit` / `PT_STATIC_POINT_LIMIT` | 25000 | 静止/live follow 的 render-only 提交预算 |
+| `kViewerInteractionPointLimit` / `PT_INTERACTION_POINT_LIMIT` | 25000 | 手势交互提交预算 |
+| `kViewerLiveColorRefreshIntervalMs` / `PT_LIVE_COLOR_INTERVAL_MS` | 200 ms | live follow 颜色/锚点 full pass 节拍 |
+| `kViewerLiveFrontierBudgetPermille` / `PT_LIVE_FRONTIER_PERMILLE` | 100 (10%) | 最新 append frontier 的预算份额（旧云稳定 vs 新点即时） |
+| `kViewerLiveFrontierWeight` | 1.5 | headroom 增长时 frontier 权重 |
+| `kViewerLiveChunkVisibilityHoldFrames` | 3 | live-follow chunk 可见性 hold（≈300ms@10Hz）；静态为 0 |
+| `kViewerPickPointBudget` / `kViewerPickRadius` | 120000 / 30 px | picking 采样预算 / 半径 |
+| `kViewerNewPointFadeInMs` | 220 ms | 新点首次显示淡入 |
+| `kViewerPointFadeOutMs` | 180 ms | 移除点淡出 overlay |
+| `kViewerLiveColorTransitionMs` | 180 ms | 全量颜色 pass 间插值 |
+| `kViewerVisualSettleDelayMs` | 240 ms | 防抖 trailing settle（非持续帧率） |
+| `kViewerMaxFadeOutPoints` | 4096 | 淡出 overlay 上限 |
+| `PT_PERF_PROBE` | false | opt-in 手机/诊断探针（FrameTiming + 阶段事件；默认关闭无开销） |
+
+> 实时稳定性的调参建议：更看重旧点稳定 → `PT_LIVE_FRONTIER_PERMILLE` 调到 50；更看重新点即时出现 → 150–200。新点淡入过快/过慢可改 `kViewerNewPointFadeInMs`（150–260）。这些是显式取舍，不是静默降质。
+
+---
+
+## 5. 指标语义与不变量
+
+- **数据完整**：`sourcePointCount` 只增不减（snapshot + live raw 全部保留，含重复 voxel；NaN/Inf 跳过）；`displayPointCount` 完整密度集；`base`/全 display 颜色缓冲长度 = display；picking、选区、Focus 始终基于**全 display**。
+- **渲染指标**：`visibleChunkPointCount` = AABB/frustum 通过（live 含 hold 的 chunk）；`rawVisibleChunkCount` = 真正通过原始剔除；`submittedPointCount` = active 稳定提交/legacy stride 后的点数，**≤25k 预算**；`submittedStride` = 有效派生除数（UI 降采样标签用）；`visiblePointCount` = 最近 chunked paint 中点级裁剪通过数（不含 overlay/坐标轴/轨迹）；`transitionPointCount` = 淡出 overlay 数（live-only、≤4096、不占预算、不计入 visible/Focus/选区）；`selectedCount` / Focus 计数全 display。
+- **颜色/锚点**：手势/live 节拍延迟中旧缓冲保持、invalid/pending 显式；延迟期 append 仅写新索引（冻结锚点+当前 C）、旧索引逐位不变；到期/手势结束/同 C settle 一次全 display pass；锚点/颜色最终一致；Focus 高亮全 display。
+- **稳定性**：追加只影响本 chunk 的 hash 前缀/相邻 chunk 配额尾部；不再全局换相位；live P1 测试断言 steady churn 0、新 frontier 1000 点全部出现且旧 24,000/25,000 保留、pose-only 旧候选 0 丢弃。
+- **显示平滑**：静态 PCD 浏览无 fade/overlay/timer（Phase 1 精确输出保持）；live-only；overlay 显式计数。
+- **不重排/不丢数据的降质**：所有 LOD/降采样仅作用于提交/绘制层；UI 显式 `画质降采样`/`交互降采样`/`已筛选`。
+
+---
+
+## 6. 验证与测试
+
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **387 tests all pass**（P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
+- **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
+
+---
+
+## 7. 文件地图（主要改动）
+
+| 模块 | 文件 |
+|---|---|
+| 分块/稳定顺序 | `lib/viewer/chunk_manager.dart`（stablePriority、samplingOrder、generation/appendEpoch、lastAppendEpoch） |
+| 调度/配额/滞回 | `lib/viewer/point_cloud_render_scheduler.dart`（ViewerRenderPlan 显式提交列表、sticky 配额、frontier、hold） |
+| 渲染图元 | `lib/viewer/chunked_cloud_figure.dart`（stable 前缀迭代、colorModulator、outgoing overlay） |
+| 查看器控制器 | `lib/viewer/point_cloud_viewer.dart`（投影/颜色/锚点/选区/Focus/P2/P2.7 状态与管线、live 批处理、视觉平滑、ring 移除） |
+| 颜色管线 | `lib/viewer/viewer_color_pipeline.dart`、`viewer_settings.dart`（常量/调参） |
+| 投影/剔除/调度依赖 | `viewer_projection.dart`、`first_person_camera.dart`、`visibility_manager.dart`、`viewer_pose.dart`、`scene_painter.dart` |
+| 任务管线 | `lib/task/mapping_task_controller.dart`（preview 批处理、trajectory stat 跳过、pose 路径） |
+| Live UI | `lib/ui/live/live_mapping_page.dart`（v0.27 显示/独立停止/无控制面板）、`live_widgets.dart`（无视野模式）、`live_control_panel.dart` 已删除 |
+| 分析条 | `lib/ui/viewer_analysis_bar.dart`（`showFocus`；live=false，PCD=true） |
+| 基准 | `tool/phase2_bench/{live_display_bench,live_stability_bench,pick_selection_bench,alpha_fade_probe_test}.dart` |
+| 测试 | `test/{point_cloud_render_scheduler,viewer_live_color_cadence,viewer_live_incremental_anchor,viewer_live_source_storage,viewer_stable_submission_live,viewer_live_visual_smoothing,viewer_render_lod,viewer_pick_selection_parity,viewer_chunked_cloud_figure,viewer_chunk_manager,viewer_chunk_metrics,point_cloud_viewer_controller,live_mapping_page,...}_test.dart` |
+
+---
+
+## 8. 已知限制与后续候选
+
+- **H3/P3 未做**：相机 pose 样本间插值（位置 linear / 朝向 slerp）+ 移动时条件性更高重绘率；当前 live 相机/点云仍随 10Hz tick 更新（fade/颜色在 tick 上推进，无持续额外帧率）。需要真机体感与功耗评估后再决定。
+- **视觉平滑成本**：P2 的逐点调制/小 overlay 使 headless paint real ~+3–5ms、synth ~+5ms；真实手机 GPU/光栅/功耗未测。可将 `kViewerNewPointFadeInMs`、`kViewerPointFadeOutMs` 调短或关闭 overlay 以回到更轻量状态（需改常量/特性开关）。
+- **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
+- **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
+- **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **UI v0.27**：全屏不再有跟随位姿/状态/适配/回放速度入口（窗口模式保留）；live 不再有 Focus（PCD 保留）；视野模式固定默认 5m。若后续需要可在窗口模式/独立入口恢复。
+- **基准噪声**：headless 单次 8 ticks、Dart JIT、Windows host；同一指标多次运行有 ±几 ms 波动（real paint 13.5–16.1ms 等）；不把单次 avg 当设备 FPS。手机数据为 P2-0/P2-1 旧基线，不代表当前版本真机表现。
+
+---
+
+## 9. 快速复现基准
+
+```powershell
+# 实时动态显示（headless；非设备 FPS）
+flutter --no-version-check test --no-pub tool/phase2_bench/live_display_bench.dart --plain-name LIVE_REAL --reporter expanded
+flutter --no-version-check test --no-pub tool/phase2_bench/live_display_bench.dart --plain-name LIVE_1M --reporter expanded
+# 时间稳定性（P0 基线 / P1 验收：oldRetention / oldCandidateRetention / Jaccard / oldDropped / newShown）
+flutter --no-version-check test --no-pub tool/phase2_bench/live_stability_bench.dart --reporter expanded
+# Picking / 选区 A/B
+flutter --no-version-check test --no-pub tool/phase2_bench/pick_selection_bench.dart --plain-name PICK_REAL --reporter expanded
+flutter --no-version-check test --no-pub tool/phase2_bench/pick_selection_bench.dart --plain-name PICK_1M --reporter expanded
+# alpha 可行性探针（新点 fade-in）
+flutter --no-version-check test --no-pub tool/phase2_bench/alpha_fade_probe_test.dart --reporter expanded
+# 全量测试
+flutter --no-version-check test --no-pub
+```
+
+更细的参数说明、对照表与限制见：
+
+- [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)
+- [P2.7-P0 诊断](../docs/evidence/phase2/p2-7-p0/README.md)
+- [P2.7-P1 稳定选点](../docs/evidence/phase2/p2-7-p1/README.md)
+- [P2.7-P2 视觉平滑](../docs/evidence/phase2/p2-7-p2/README.md)
+- [Phase 2.1/P2-2/P2-3/P2-4/P2-5 证据索引](../docs/evidence/phase2/README.md)

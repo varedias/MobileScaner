@@ -12,7 +12,6 @@ import '../../viewer/point_cloud_viewer.dart';
 import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
-import 'live_control_panel.dart';
 import 'live_controls.dart';
 import 'live_hud.dart';
 import 'live_start_card.dart';
@@ -23,7 +22,7 @@ import 'task_status_panel.dart';
 /// What is currently open over the canvas. At most one at a time; all are
 /// non-modal in-page `Stack` children (no routes / barriers / BottomSheets), so
 /// the uncovered canvas stays interactive and a tap on it closes the overlay.
-enum _LiveOverlay { display, status, result, control }
+enum _LiveOverlay { display, status, result }
 
 /// Live capture / mapping page — Capture-style, landscape-only fusion of radar
 /// acquisition and the shared PCD viewer.
@@ -233,13 +232,7 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
     }
   }
 
-  void _openControl() => _openOverlay(_LiveOverlay.control);
-
   void _openDisplay() => _openOverlay(_LiveOverlay.display);
-
-  void _openStatus() => _openOverlay(_LiveOverlay.status);
-
-  void _fitViewer() => _task.viewer.resetView();
 
   /// 退出全屏 from the floating control panel: close the panel, then let
   /// AppShell show the tab bar + windowed left-panel layout again.
@@ -332,18 +325,11 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       w = box.size.width;
       h = box.size.height;
     }
-    if (_overlay == _LiveOverlay.control && _fullscreenActive) {
-      // Left-docked 控制 panel + right info rail both stay visible: float the
-      // toast in the uncovered centre-band canvas between them.
-      final panelW = _overlayWidthFor(w, _LiveOverlay.control);
-      final railW = _infoWidthFor(w);
-      return EdgeInsets.fromLTRB(10 + panelW + 12, 0, 10 + railW + 12, 12);
-    }
     if (_overlay == null && _fullscreenActive) {
-      // v0.25: the shared analysis toolbar lives bottom-left over the canvas
-      // (聚焦 / 回到第一人称 + focus status). Float fullscreen
-      // toasts near the top centre instead — below the 控制 / 退出全屏 row and
-      // left of the right info corner — so they never cover the toolbar.
+      // The shared analysis toolbar lives bottom-left over the canvas
+      // (live: 回到第一人称 only; Focus removed). Float fullscreen toasts near
+      // the top centre instead — below the 显示 / 停止 / 退出全屏 row and left
+      // of the right info corner — so they never cover the toolbar.
       final bottom = math.max(60.0, h - 84.0);
       return EdgeInsets.fromLTRB(206, 0, 220, bottom);
     }
@@ -411,8 +397,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
       case _LiveOverlay.display:
       case _LiveOverlay.status:
         return (pageWidth * 0.40).clamp(310.0, 420.0).toDouble();
-      case _LiveOverlay.control:
-        return (pageWidth * 0.40).clamp(320.0, 380.0).toDouble();
       case _LiveOverlay.result:
         return _resultWidthFor(pageWidth);
     }
@@ -460,10 +444,9 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
   Widget _buildStack(BuildContext context, Size size) {
     if (_overlay != null) {
       // Overlay open: the canvas (or the light waiting placeholder) fills the
-      // page behind the floating panel and stays tappable. The right info rail
-      // stays visible only while the left-docked 控制 panel is open (状态 / 显示 /
-      // result overlays sit on the right and cover it, so it is hidden there).
-      final keepRail = _overlay == _LiveOverlay.control && _fullscreenActive;
+      // page behind the floating panel and stays tappable. All remaining
+      // overlays (显示 / 状态 / result) are right-docked and cover the info
+      // rail area, so the rail is hidden while they are open.
       return Stack(
         children: <Widget>[
           Positioned.fill(child: _canvasBackdrop(onTap: _closeOverlay)),
@@ -472,15 +455,9 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
               minimum: EdgeInsets.zero,
               child: Stack(
                 children: <Widget>[
-                  if (keepRail)
-                    Positioned(
-                      top: 8,
-                      right: 10,
-                      child: _buildRightInfoCorner(size.width),
-                    ),
                   // Standalone 退出全屏 — always visible in fullscreen, including
-                  // while the 控制 panel, 状态 / 显示 overlays or the result card
-                  // are open. (Right-docked overlays never cover this corner.)
+                  // while 显示 / 状态 overlays or the result card are open.
+                  // (Right-docked overlays never cover this corner.)
                   if (_fullscreenActive)
                     Positioned(
                       top: 8,
@@ -540,9 +517,24 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      _FullscreenControlButton(onTap: _openControl),
+                      // v0.27: fullscreen 控制 panel removed — the top-left
+                      // primary pill is now 显示 and opens display settings
+                      // directly. Stop is a standalone amber pill while a task
+                      // is active; 退出全屏 stays standalone.
+                      _FullscreenDisplayButton(onTap: _openDisplay),
+                      if (_task.isActive) ...<Widget>[
+                        const SizedBox(width: 6),
+                        LiveActionButton(
+                          key: const ValueKey<String>('live-stop'),
+                          label: liveStopLabel(_task),
+                          icon: liveStopIcon(_task),
+                          warning: true,
+                          height: 34,
+                          expand: false,
+                          onPressed: liveCanStop(_task) ? _stop : null,
+                        ),
+                      ],
                       const SizedBox(width: 6),
-                      // Standalone 退出全屏 pill (v0.24) — never inside 控制.
                       _ExitFullscreenButton(onTap: _exitFullscreen),
                     ],
                   ),
@@ -569,6 +561,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                           controller: _task.viewer,
                           onReturnToFirstPerson: () =>
                               _task.setFollowPose(true),
+                          // Live mapping: 聚焦 removed (PCD viewer keeps it).
+                          showFocus: false,
                         ),
                       ),
                     ),
@@ -673,6 +667,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                   child: ViewerAnalysisBar(
                     controller: viewer,
                     onReturnToFirstPerson: () => _task.setFollowPose(true),
+                    // Live mapping: 聚焦 removed (PCD viewer keeps it).
+                    showFocus: false,
                   ),
                 ),
               ),
@@ -720,51 +716,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             child: TaskStatusPanel(task: task),
           ),
           width,
-        );
-      case _LiveOverlay.control:
-        final Widget content;
-        if (task.isActive) {
-          content = LiveActiveControlPanel(
-            task: task,
-            onStop: _stop,
-            onStatus: _openStatus,
-            onDisplay: _openDisplay,
-            onFit: _fitViewer,
-          );
-        } else {
-          content = LiveTerminalControlPanel(
-            task: task,
-            onAgain: _againOrRetry,
-            onOpen: _terminalOpenCallback,
-            onChangeMode: _changeMode,
-            onStatus: _openStatus,
-            onDisplay: _openDisplay,
-            onFit: _fitViewer,
-          );
-        }
-        // Floating control card: **left-docked**, content-sized white card.
-        // Leaves the top-left strip free for the standalone 退出全屏 button
-        // (stays visible & tappable while the panel is open): top = 46, below
-        // the 控制 / 退出全屏 pills (top 8 + 32 high + 6 gap). Scrolls inside at
-        // 800×360 / 1.3×. The right info corner stays visible beside it; the
-        // canvas centre between the two stays clear.
-        final controlTop = 46.0;
-        return Positioned(
-          left: 10,
-          top: controlTop,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: width,
-              maxHeight: math.max(120.0, size.height - controlTop - 10.0),
-            ),
-            child: OverlayPanel(
-              key: const ValueKey<String>('live-overlay-control'),
-              title: '控制',
-              onBack: _closeOverlay,
-              onClose: _closeOverlay,
-              child: content,
-            ),
-          ),
         );
       case _LiveOverlay.result:
         // Right-docked compact result card: title header with back/X, file +
@@ -1216,9 +1167,11 @@ class _InfoToggleButton extends StatelessWidget {
   }
 }
 
-/// Floating white 「控制」 pill at the top-left of the fullscreen canvas.
-class _FullscreenControlButton extends StatelessWidget {
-  const _FullscreenControlButton({required this.onTap});
+/// Floating white 「显示」 pill at the top-left of the fullscreen canvas
+/// (v0.27: replaces the old 控制 pill). Tapping it opens the display settings
+/// overlay directly; the old fullscreen control panel was removed.
+class _FullscreenDisplayButton extends StatelessWidget {
+  const _FullscreenDisplayButton({required this.onTap});
 
   final VoidCallback onTap;
 
@@ -1226,7 +1179,7 @@ class _FullscreenControlButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: '打开控制面板',
+      label: '打开显示设置',
       child: ExcludeSemantics(
         child: Material(
           color: const Color(0xF7FFFFFF),
@@ -1238,7 +1191,7 @@ class _FullscreenControlButton extends StatelessWidget {
           shadowColor: Colors.black.withValues(alpha: 0.45),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            key: const ValueKey<String>('live-control-button'),
+            key: const ValueKey<String>('live-display-button'),
             onTap: onTap,
             child: const Padding(
               padding: EdgeInsets.fromLTRB(10, 8, 11, 8),
@@ -1248,7 +1201,7 @@ class _FullscreenControlButton extends StatelessWidget {
                   Icon(Icons.tune_rounded, size: 16, color: PtColors.accent),
                   SizedBox(width: 5),
                   Text(
-                    '控制',
+                    '显示',
                     maxLines: 1,
                     style: TextStyle(
                       fontSize: 12.5,

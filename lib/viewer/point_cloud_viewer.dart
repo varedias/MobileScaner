@@ -50,7 +50,9 @@ const double kViewerDefaultUserScale = 3.0;
 
 /// Follow-view range presets (0.24). At the default 3.0× zoom the visible
 /// short-side radius equals [meters] (scene half-extent = meters × 3.0 at
-/// 3.0×; the actual window is wider), the cyan reference ring has radius
+/// 3.0×; the actual window is wider). The former cyan follow ring (which
+/// projected as a blue line across live first-person video) was removed in
+/// v0.27.
 /// [meters], and — new in 0.24 — only a local sphere around the current pose
 /// is rendered while following (radius = max(meters, 3.5 m); far overlapping
 /// surfaces are hidden; the full cloud stays in the display set and returns
@@ -66,7 +68,7 @@ enum ViewerFollowRange {
   final String label;
 
   /// Visible short-side near-field radius in metres at the default zoom, and
-  /// the radius of the local rendered sphere + reference ring.
+  /// the radius of the local follow window (ring removed; no UI range chips).
   final double meters;
 
   /// Compact chip label, e.g. `室内 1m`.
@@ -77,16 +79,12 @@ enum ViewerFollowRange {
   double get sceneHalfExtent => meters * kViewerDefaultUserScale;
 }
 
-/// Standard (5 m) follow range — kept for the 0.23 default/ring references.
+/// Standard (5 m) follow range — internal default (UI range chips removed v0.27).
 const double kViewerFollowRangeMeters = 5.0;
 
 /// Standard (5 m) follow scene half-extent (15 m at 3.0×).
 const double kViewerFollowSceneHalfExtent =
     kViewerFollowRangeMeters * kViewerDefaultUserScale;
-
-/// Number of segments of the follow reference ring drawn around the current
-/// pose while following (cyan, semi-transparent; shown when axes are enabled).
-const int kViewerFollowRingSegments = 40;
 
 /// How long after a camera gesture the full (non-downsampled) display set is
 /// restored (Capture: 180 ms).
@@ -3142,41 +3140,6 @@ class PointCloudViewerController extends ChangeNotifier {
           : (Group3D(_activePoints) as Model3D);
     }
     final figures = <Model3D>[cloud];
-    if (_followActive && _settings.showAxes) {
-      // Reference ring around the current pose; its radius is the current
-      // follow range (室内 1 m / 标准 5 m / 室外 10 m). It is only a scale
-      // reference — points outside it are still drawn in 0.25. With a device
-      // pose camera the ring lies in the **gravity-horizontal plane** (using
-      // pose right/forward); the legacy position-follow uses viewer XZ.
-      const ringColor = Color(0x6600E5FF);
-      final radius = followRangeMeters;
-      const segments = kViewerFollowRingSegments;
-      final pose = poseCameraActive ? _devicePoseCamera : null;
-      vm.Vector3 ringPoint(double a) {
-        if (pose != null) {
-          final ca = math.cos(a) * radius;
-          final sa = math.sin(a) * radius;
-          return vm.Vector3(
-            center.x + pose.right.x * ca + pose.forward.x * sa,
-            center.y + pose.right.y * ca + pose.forward.y * sa,
-            center.z + pose.right.z * ca + pose.forward.z * sa,
-          );
-        }
-        return vm.Vector3(
-          center.x + math.cos(a) * radius,
-          center.y,
-          center.z + math.sin(a) * radius,
-        );
-      }
-
-      for (var i = 0; i < segments; i++) {
-        final a0 = i * 2 * math.pi / segments;
-        final a1 = (i + 1) * 2 * math.pi / segments;
-        figures.add(
-          Line3D(ringPoint(a0), ringPoint(a1), color: ringColor, width: 1.4),
-        );
-      }
-    }
     if (_settings.showTrajectory && _trajectory.length >= 2) {
       // Trajectory overlay (the original PointTrail algorithm showed a path).
       // Warm gold polyline + a brighter marker at the newest pose; drawn under

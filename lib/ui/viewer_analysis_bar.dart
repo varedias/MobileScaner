@@ -3,7 +3,12 @@ import 'package:flutter/material.dart';
 import '../theme.dart';
 import '../viewer/point_cloud_viewer.dart';
 
-/// Shared lightweight Focus toolbar over a point-cloud canvas (v0.26).
+/// Shared lightweight analysis toolbar over a point-cloud canvas (v0.26+).
+///
+/// PCD viewer keeps **Focus** + 回到第一人称. Live mapping (v0.27) passes
+/// `showFocus: false`: 聚焦 was removed from live mapping; only 回到第一人称 is
+/// rendered when the camera has left first-person, and the bar collapses to
+/// nothing otherwise.
 ///
 /// 0.26 removes the Coverage Heatmap completely: there is no heat/coverage
 /// toggle, legend, analyzer/grid input or percentage anywhere in the viewer.
@@ -23,7 +28,6 @@ import '../viewer/point_cloud_viewer.dart';
 ///
 /// Intended placement: bottom-left floating over the viewer canvas. The caller
 /// constrains the width (Wrap handles narrow / 1.3× text without overflow).
-/// Separate from the live 控制 panel, which stays controls-only / zero-data.
 ///
 /// Keys: `viewer-analysis-bar`, `viewer-focus-toggle`, `viewer-focus-status`,
 /// `viewer-focus-clear`, `viewer-focus-exit`, `viewer-return-first-person`.
@@ -33,6 +37,7 @@ class ViewerAnalysisBar extends StatelessWidget {
     required this.controller,
     this.onReturnToFirstPerson,
     this.compact = false,
+    this.showFocus = true,
   });
 
   final PointCloudViewerController controller;
@@ -44,6 +49,12 @@ class ViewerAnalysisBar extends StatelessWidget {
   /// Tighter paddings/fonts for narrow placements (all controls and the focus
   /// status remain present).
   final bool compact;
+
+  /// Live mapping removes Focus entirely (the 聚焦 toolbar + status are not
+  /// shown); the PCD viewer keeps the default Focus toolbar. When false the
+  /// bar only renders 回到第一人称 (if applicable) and collapses to nothing
+  /// when that is not available either.
+  final bool showFocus;
 
   @override
   Widget build(BuildContext context) {
@@ -59,6 +70,10 @@ class ViewerAnalysisBar extends StatelessWidget {
         // pose can drive it and the camera is currently in manual free view.
         final showReturn =
             controller.hasDevicePose && !controller.poseCameraActive;
+        // Live mapping hides Focus; if there is also nothing to return from,
+        // render nothing at all (no empty toolbar card / key).
+        if (!showFocus && !showReturn) return const SizedBox.shrink();
+        final focusVisible = showFocus && focus.enabled;
         return Column(
           key: const ValueKey<String>('viewer-analysis-bar'),
           mainAxisSize: MainAxisSize.min,
@@ -69,16 +84,17 @@ class ViewerAnalysisBar extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                _AnalysisPill(
-                  buttonKey: const ValueKey<String>('viewer-focus-toggle'),
-                  icon: Icons.center_focus_weak_rounded,
-                  label: '聚焦',
-                  selected: focus.enabled,
-                  compact: compact,
-                  onTap: () =>
-                      controller.setFocusMode(!controller.focusModeEnabled),
-                ),
-                if (focus.enabled) ...<Widget>[
+                if (showFocus)
+                  _AnalysisPill(
+                    buttonKey: const ValueKey<String>('viewer-focus-toggle'),
+                    icon: Icons.center_focus_weak_rounded,
+                    label: '聚焦',
+                    selected: focus.enabled,
+                    compact: compact,
+                    onTap: () =>
+                        controller.setFocusMode(!controller.focusModeEnabled),
+                  ),
+                if (focusVisible) ...<Widget>[
                   _AnalysisPill(
                     buttonKey: const ValueKey<String>('viewer-focus-clear'),
                     icon: Icons.backspace_outlined,
@@ -112,7 +128,7 @@ class ViewerAnalysisBar extends StatelessWidget {
                   ),
               ],
             ),
-            if (focus.enabled) ...<Widget>[
+            if (focusVisible) ...<Widget>[
               const SizedBox(height: 5),
               _AnalysisCard(
                 padding: compact

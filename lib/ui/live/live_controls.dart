@@ -233,7 +233,7 @@ class LiveTerminalDock extends StatelessWidget {
                     value: elapsed,
                     valueKey: const ValueKey<String>('live-dock-elapsed'),
                   ),
-                  // 跟随位姿 + 视野模式 — windowed terminal dock for
+                  // 跟随位姿 — windowed terminal dock for (视野模式 removed v0.27)
                   // live-mapping tasks only (hidden for 保存录包 archive).
                   if (live) ...<Widget>[
                     const SizedBox(height: 6),

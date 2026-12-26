@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（用户后续反馈“点云一直跳动的出现”）按 P0 诊断 → P1 稳定选点 → P2 视觉平滑推进，P0/P1/P2 已实现/测试，P3（相机 pose 插值/更高重绘率）待用户体感确认。** 全量测试最终 **400 pass**；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式/聚焦）已完成。** 全量测试最终 **387 pass**（v0.27 移除旧废弃 UI 用例后；此前 P2.7 为 400），format 111 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -95,6 +95,15 @@
 - P2.7 代码位于：`lib/viewer/chunk_manager.dart`（stablePriority、samplingOrder、generation/appendEpoch）、`point_cloud_render_scheduler.dart`（显式提交列表、sticky 配额、frontier、hold）、`chunked_cloud_figure.dart`（stable 前缀迭代、colorModulator、outgoing overlay）、`point_cloud_viewer.dart`（接线、reveal/fade/颜色过渡/settle、debug getters）、`viewer_settings.dart`（调参常量）。基准：`tool/phase2_bench/live_stability_bench.dart`、`alpha_fade_probe_test.dart`；证据：`p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`。
 - 保持不变量：数据/source/display/base/全 display 颜色缓冲/选区/Focus/锚点完整；picking/选区/Focus 基于全 display；active submitted ≤25k；overlay 显式且不计预算；静态 PCD 浏览无 fade/timer/overlay（Phase 1/2 精确输出保持）；legacy 手建 plan 的 ordinal stride 路径保留（fallback/旧测试）。
 - 限制：**无真机/模拟器复测**；headless 单次 JIT 噪声大；P2 增加 ~5ms synth paint 成本；P3 未做；frontier 10% 是“旧云稳定 vs 新点即时”显式取舍（调 `PT_LIVE_FRONTIER_PERMILLE`）；未做 5M+。
+
+## 10. v0.27 — 显示界面整理（用户 21:40 反馈；本次）
+
+- **蓝线**：第一人称跟随参考环（`0x6600E5FF` 40 段圆环）在相机水平面内投影为横贯画面中央的蓝/青色细线；`point_cloud_viewer.dart` 已删除 ring 绘制（轴线/轨迹/跟随窗口保留）；controller 两个 ring 测试改为断言 ring 为空。
+- **全屏「控制」→「显示」直接替代（用户选 A）**：删除 `live_control_panel.dart`/`LiveActiveControlPanel`/`LiveTerminalControlPanel`/`ControlActions`/`_LiveOverlay.control`；左上角 `live-display-button`（显示）直接打开显示设置 overlay（`live-overlay-display`）；**独立琥珀色停止** `live-stop`（active/starting/stopping；terminal 无）；退出全屏仍独立。全屏不再有跟随位姿/状态/适配/回放速度（窗口 HUD/terminal dock/rail 保留）；回到第一人称仍在左下角（手动 Orbit 后）。
+- **视野模式 1m/5m/10m 移除**：删除 `FollowRangeRow`/`_RangeChip`/`followRangeLabel`；`FollowPoseRow` trailing=跟随中/全局；`FollowControls` 仅 follow toggle（窗口 HUD/terminal dock）；内部默认 standard 5m；`ViewerFollowRange`/`setFollowRange` API 保留但无 UI；全屏无跟随行。
+- **实时建模聚焦移除**：`ViewerAnalysisBar(showFocus:false)` 用于 live（fullscreen/windowed）；无 focus 控件/状态/文本，跟随中不渲染空 bar，手动 Orbit 后仅 `回到第一人称`；PCD 查看器默认 `showFocus:true` 保留 Focus（原 PCD 测试全过）。
+- **测试**：`test/live_mapping_page_test.dart` 旧 v0.19 控制面板、v0.21 全屏回放、v0.23 全屏跟随、v0.24 视野模式、v0.26 live Focus、旧全屏控制面板布局组已替换为 v0.27 新用例（全屏显示直开/独立停止/布局、窗口回放速度、窗口跟随、range 移除、live Focus 移除 + 回到第一人称）；responsive/AppShell/等改为新 UI；最终 **387 tests all pass**（`p2-8-ui/logs/full-test-387.log`，旧废弃 UI 用例移除；此前 400）、analyze clean、format 111 files 0 changed。证据：`p2-8-ui/README.md`、`MD/PCD优化说明.md`。
+- **未做/说明**：未跑手机/模拟器（无截图）；全屏不再有跟随/状态/适配/回放速度入口（窗口模式保留）；视野模式固定内部 5m；live 无 Focus（PCD 保留）；需用户真机确认蓝线消失、显示直达、独立停止可用。
 
 ## 8. 归档
 

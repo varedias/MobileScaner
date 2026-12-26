@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../task/mapping_task_controller.dart';
 import '../../theme.dart';
-import '../../viewer/point_cloud_viewer.dart';
 
 /// Shared visual primitives for the live capture / mapping page (Capture-style
 /// light UI: white cards, light borders, blue accents, green primary, amber
@@ -420,11 +419,12 @@ String _replaySpeedKey(double speed) {
 /// 2×). Selected chip = light-blue fill + bold blue text. No prose / no toast.
 ///
 /// Only shown while an active replay is capturing: in the fullscreen `控制`
-/// panel (`live-control-speed-*`) and the windowed HUD (`live-hud-speed-*`).
+/// (v0.27: fullscreen control panel removed; the windowed HUD uses
+/// `live-hud-speed-*` only).
 /// Never in idle / terminal states.
 ///
-/// Keys: `<keyPrefix><value>`, e.g. `live-control-speed-0.5`,
-/// `live-hud-speed-1.5`; the row itself is `<keyPrefix>row`.
+/// Keys: `<keyPrefix><value>`, e.g. `live-hud-speed-1.5`; the row itself is
+/// `<keyPrefix>row`.
 class ReplaySpeedRow extends StatelessWidget {
   const ReplaySpeedRow({
     super.key,
@@ -548,39 +548,34 @@ class _SpeedChip extends StatelessWidget {
 }
 
 /// Compact `跟随位姿` switch row for live-mapping tasks (Capture light style):
-/// pin icon + label + trailing small state value (`约5m` while following the
-/// current pose / `全局` for the global overview) + a small switch. Whole row
-/// is the tap target (`live-follow-toggle`); the switch itself is decorative
-/// (pointer-ignored) so one tap toggles exactly once. No prose.
+/// pin icon + label + trailing state (`跟随中` while following / `全局` for the
+/// overview) + a small switch. Whole row is the tap target
+/// (`live-follow-toggle`); the switch itself is decorative (pointer-ignored) so
+/// one tap toggles exactly once. No prose.
 ///
-/// Shown in the fullscreen 控制 panel (active + terminal), the windowed HUD
-/// and the windowed terminal dock — live-mapping (real capture + replay) only;
-/// hidden for 保存录包 (archive) tasks and idle. Semantics: `跟随当前位姿（局部约5m）`
-/// when on / `切换为全局视角` when off.
+/// Shown in the windowed HUD and windowed terminal dock — live-mapping (real
+/// capture + replay) only; hidden for 保存录包 (archive) tasks and idle. The
+/// former `视野模式` range chips (室内 1m / 标准 5m / 室外 10m) were removed;
+/// follow uses the fixed standard local range. Semantics: `跟随当前位姿` when
+/// on / `切换为全局视角` when off.
 class FollowPoseRow extends StatelessWidget {
   const FollowPoseRow({
     super.key,
     required this.following,
     required this.onChanged,
-    this.rangeLabel = '',
   });
 
   final bool following;
   final ValueChanged<bool> onChanged;
 
-  /// Current follow-range label (e.g. `标准 5m`), shown as the trailing value
-  /// while following is ON. Empty → generic `约5m`.
-  final String rangeLabel;
-
   @override
   Widget build(BuildContext context) {
-    final range = rangeLabel.isEmpty ? '约5m' : rangeLabel;
-    final value = following ? range : '全局';
+    final value = following ? '跟随中' : '全局';
     return Semantics(
       key: const ValueKey<String>('live-follow-row'),
       container: true,
       toggled: following,
-      label: following ? '跟随当前位姿（局部$range）' : '切换为全局视角',
+      label: following ? '跟随当前位姿' : '切换为全局视角',
       child: ExcludeSemantics(
         child: InkWell(
           key: const ValueKey<String>('live-follow-toggle'),
@@ -651,136 +646,9 @@ class FollowPoseRow extends StatelessWidget {
   }
 }
 
-/// Label for a live follow range: `室内 1m` / `标准 5m` / `室外 10m`.
-String followRangeLabel(ViewerFollowRange range) =>
-    '${range.label} ${range.meters.toStringAsFixed(0)}m';
-
-/// Compact `视野模式` chips row (live-mapping only): 室内 1m / 标准 5m / 室外 10m.
-/// Shown directly under [FollowPoseRow] while following is ON; when following
-/// is OFF the view is the 全局 overview and this row is hidden. Whole chip is
-/// the tap target; selected = light-blue fill + bold accent text.
-///
-/// Keys: `live-follow-range-indoor`, `live-follow-range-standard`,
-/// `live-follow-range-outdoor`; row key `live-follow-range-row`.
-class FollowRangeRow extends StatelessWidget {
-  const FollowRangeRow({
-    super.key,
-    required this.selected,
-    required this.onSelected,
-  });
-
-  final ViewerFollowRange selected;
-  final ValueChanged<ViewerFollowRange> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final options = ViewerFollowRange.values;
-    return Row(
-      key: const ValueKey<String>('live-follow-range-row'),
-      children: <Widget>[
-        const Text(
-          '视野模式',
-          maxLines: 1,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w500,
-            height: 1.2,
-            color: PtColors.muted,
-          ),
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Row(
-            children: <Widget>[
-              for (var i = 0; i < options.length; i++) ...<Widget>[
-                if (i > 0) const SizedBox(width: 4),
-                Expanded(
-                  child: _RangeChip(
-                    range: options[i],
-                    selected: options[i] == selected,
-                    onTap: () => onSelected(options[i]),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _RangeChip extends StatelessWidget {
-  const _RangeChip({
-    required this.range,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final ViewerFollowRange range;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final label = followRangeLabel(range);
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '视野模式 $label',
-      child: ExcludeSemantics(
-        child: Material(
-          color: selected ? PtColors.accentSurface : PtColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: BorderSide(
-              color: selected ? const Color(0xFFBBD9F5) : PtColors.border,
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: ValueKey<String>('live-follow-range-${range.name}'),
-            onTap: onTap,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 26),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
-                child: Center(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        height: 1.15,
-                        color: selected ? PtColors.accent : PtColors.textSoft,
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Follow pose row + (while ON) the 视野模式 range chips. Used in the fullscreen
-/// 控制 panel (active + terminal), the windowed HUD and the windowed terminal
-/// dock for live-mapping tasks only. Hidden entirely for archive tasks.
-///
-/// `跟随位姿` OFF → only the `全局` row is shown (range chips hidden); ON again
-/// reveals the chips with the remembered range. The range persists across new
-/// tasks; followPose resets to ON.
+/// Follow pose row for live-mapping tasks only (windowed HUD and windowed
+/// terminal dock). The former `视野模式` range chips were removed; follow uses
+/// the fixed standard local range. Hidden entirely for archive tasks.
 class FollowControls extends StatelessWidget {
   const FollowControls({super.key, required this.task});
 
@@ -788,23 +656,9 @@ class FollowControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        FollowPoseRow(
-          following: task.followPose,
-          rangeLabel: followRangeLabel(task.followRange),
-          onChanged: task.setFollowPose,
-        ),
-        if (task.followPose) ...<Widget>[
-          const SizedBox(height: 3),
-          FollowRangeRow(
-            selected: task.followRange,
-            onSelected: task.setFollowRange,
-          ),
-        ],
-      ],
+    return FollowPoseRow(
+      following: task.followPose,
+      onChanged: task.setFollowPose,
     );
   }
 }

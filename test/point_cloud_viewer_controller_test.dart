@@ -1090,7 +1090,7 @@ void main() {
     );
 
     test(
-      'follow: 5 m cyan reference ring only while following + axes on; trajectory kept; preview session reset keeps pose/local window',
+      'follow: blue follow ring REMOVED (v0.27) while axes/trajectory kept; preview session reset keeps pose/local window',
       () async {
         final c = PointCloudViewerController(parser: FakePcdParser());
         addTearDown(c.dispose);
@@ -1106,18 +1106,20 @@ void main() {
         final ringColor = const Color(0x6600E5FF);
         var inner = _innerFigures(c.buildFigures());
         expect(
-          inner.whereType<Line3D>().length,
-          40 + 2 + 3,
-          reason: '40 ring segments + 2 trajectory lines + 3 axes',
+          inner.whereType<Line3D>().where((l) => l.color == ringColor),
+          isEmpty,
+          reason:
+              'v0.27: the blue follow ring (horizontal blue line in live first-person) is removed',
         );
         expect(
-          inner.whereType<Line3D>().where((l) => l.color == ringColor).length,
-          40,
+          inner.whereType<Line3D>().length,
+          2 + 3,
+          reason: '2 trajectory lines + 3 axes (no ring)',
         );
         expect(
           inner.length,
-          48,
-          reason: 'Group3D + ring40 + traj2 + marker + axes3 + pivot',
+          8,
+          reason: 'Group3D + traj2 + marker + axes3 + pivot (no ring40)',
         );
         expect(c.trajectoryVisible, isTrue);
         expect(c.trajectoryPointCount, 3);
@@ -1154,8 +1156,8 @@ void main() {
         expect(
           _innerFigures(
             c.buildFigures(),
-          ).whereType<Line3D>().where((l) => l.color == ringColor).length,
-          40,
+          ).whereType<Line3D>().where((l) => l.color == ringColor),
+          isEmpty,
         );
 
         // A preview session/revision reset must keep the current pose as pivot
@@ -1307,16 +1309,10 @@ void main() {
           expect(c.displayPointCount, 12);
           expect(c.sourcePointCount, 12);
           var figures = c.buildFigures();
-          expect(ringOf(figures), hasLength(40));
-          final ring5 = ringOf(figures).first;
           expect(
-            math.sqrt(
-              math.pow(ring5.a.x - 4, 2) +
-                  math.pow(ring5.a.y - 1, 2) +
-                  math.pow(ring5.a.z, 2),
-            ),
-            closeTo(5.0, 1e-9),
-            reason: 'ring centred on the current pose with radius = range',
+            ringOf(figures),
+            isEmpty,
+            reason: 'v0.27: follow ring removed (blue line in first-person)',
           );
           final axis5 = redAxis(figures);
           expect(
@@ -1350,15 +1346,7 @@ void main() {
           );
           expect(c.displayPointCount, 12);
           figures = c.buildFigures();
-          final ring1 = ringOf(figures).first;
-          expect(
-            math.sqrt(
-              math.pow(ring1.a.x - 4, 2) +
-                  math.pow(ring1.a.y - 1, 2) +
-                  math.pow(ring1.a.z, 2),
-            ),
-            closeTo(1.0, 1e-9),
-          );
+          expect(ringOf(figures), isEmpty);
           expect(
             (redAxis(figures).b - redAxis(figures).a).length,
             closeTo(0.8, 1e-9),
@@ -1372,15 +1360,7 @@ void main() {
           expect(c.submittedPointCount, 12);
           expect(c.displayPointCount, 12);
           figures = c.buildFigures();
-          final ring10 = ringOf(figures).first;
-          expect(
-            math.sqrt(
-              math.pow(ring10.a.x - 4, 2) +
-                  math.pow(ring10.a.y - 1, 2) +
-                  math.pow(ring10.a.z, 2),
-            ),
-            closeTo(10.0, 1e-9),
-          );
+          expect(ringOf(figures), isEmpty);
           expect(
             (redAxis(figures).b - redAxis(figures).a).length,
             closeTo(8.0, 1e-9),

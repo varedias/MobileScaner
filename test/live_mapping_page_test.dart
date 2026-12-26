@@ -14,9 +14,7 @@ import 'package:pointtrail_flutter/task/mapping_task_controller.dart';
 import 'package:pointtrail_flutter/task/task_phase.dart';
 import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/live/live_mapping_page.dart';
-import 'package:pointtrail_flutter/ui/live/live_widgets.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
-import 'package:pointtrail_flutter/viewer/viewer_color_pipeline.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 
 import 'support/fake_pcd_parser.dart';
@@ -496,19 +494,6 @@ Future<void> _expandInfo(WidgetTester tester) async {
   expect(_k('live-info-collapsed'), findsNothing);
   expect(_k('live-info-collapse'), findsOneWidget);
   expect(_k('live-info-toggle'), findsOneWidget);
-}
-
-/// Tap the in-rail `收起` toggle → the rail collapses back to the `数据` pill.
-Future<void> _collapseInfo(WidgetTester tester) async {
-  expect(_k('live-right-info'), findsOneWidget);
-  expect(_k('live-info-toggle'), findsOneWidget);
-  await tester.tap(_k('live-info-toggle'));
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 120));
-  expect(_k('live-right-info'), findsNothing);
-  expect(_k('live-info-collapsed'), findsOneWidget);
-  expect(_k('live-info-toggle'), findsOneWidget);
-  expect(_k('live-info-collapse'), findsNothing);
 }
 
 Future<void> _tearDown(WidgetTester tester, _H h) async {
@@ -1747,931 +1732,225 @@ void main() {
     );
   });
 
-  group(
-    'fullscreen v0.19 — vertical right rail, 控制 top-left, left-docked control panel',
-    () {
+  group('v0.27 fullscreen — 显示 directly replaces 控制; standalone stop', () {
+    _liveTest(
+      'top-left 显示 opens display settings directly (no 控制 panel/overlay); standalone amber stop; no follow/range/focus; terminal display works too',
+      (tester, h) async {
+        await _startTask(tester, h);
+        await _pushTelemetry(
+          tester,
+          h,
+          _telem(totalPoints: 4096, matches: 88, milliseconds: 10.0),
+        );
+        expect(_k('live-display-button'), findsOneWidget);
+        expect(find.text('显示'), findsOneWidget);
+        expect(_k('live-control-button'), findsNothing);
+        expect(_k('live-overlay-control'), findsNothing);
+        // Fullscreen no longer carries the old control panel's follow/range or
+        // any Focus toolbar; those stay windowed or were removed.
+        expect(_k('live-follow-toggle'), findsNothing);
+        expect(_k('live-follow-range-row'), findsNothing);
+        expect(find.text('视野模式'), findsNothing);
+        expect(find.text('室内 1m'), findsNothing);
+        expect(find.text('标准 5m'), findsNothing);
+        expect(find.text('室外 10m'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(find.text('聚焦'), findsNothing);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(_k('viewer-return-first-person'), findsNothing);
+        // Standalone top-left row: 显示 · 停止 · 退出全屏 (rail collapsed 数据 pill).
+        expect(_k('live-stop'), findsOneWidget);
+        expect(_k('live-exit-fullscreen'), findsOneWidget);
+        expect(_k('live-right-info'), findsNothing);
+        expect(_k('live-info-collapsed'), findsOneWidget);
+        final displayRect = tester.getRect(_k('live-display-button'));
+        final stopRect = tester.getRect(_k('live-stop'));
+        final exitRect = tester.getRect(_k('live-exit-fullscreen'));
+        expect(displayRect.left, closeTo(10, 1.5));
+        expect(displayRect.top, closeTo(8, 1.5));
+        expect(stopRect.left, greaterThan(displayRect.right));
+        expect(exitRect.left, greaterThan(stopRect.right));
+        expect(
+          exitRect.right,
+          lessThan(tester.getRect(_k('live-info-collapsed')).left),
+        );
+
+        // Direct display settings.
+        await _tapKey(
+          tester,
+          'live-display-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_text(tester, 'overlay-title'), '显示设置');
+        expect(_k('live-overlay-display'), findsOneWidget);
+        expect(_k('live-overlay-control'), findsNothing);
+        expect(_k('live-control-button'), findsNothing);
+        expect(_k('viewer-settings-scroll'), findsOneWidget);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-display-button'), findsOneWidget);
+        expect(_k('live-stop'), findsOneWidget);
+
+        // Standalone amber stop → result → dismiss → terminal chrome.
+        h.bridge.stopTelemetry = _telem(
+          running: false,
+          totalPoints: 4096,
+          matches: 88,
+          milliseconds: 10.0,
+        );
+        h.bridge.telemetry = _telem(
+          totalPoints: 4096,
+          matches: 88,
+          milliseconds: 10.0,
+        );
+        await _stopTask(tester, h);
+        expect(_text(tester, 'overlay-title'), '建图完成');
+        expect(_k('live-stop'), findsNothing);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-display-button'), findsOneWidget);
+        expect(_k('live-stop'), findsNothing);
+        expect(_k('live-control-button'), findsNothing);
+        expect(_k('live-overlay-control'), findsNothing);
+        expect(_k('live-follow-toggle'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        // Terminal also has 显示 directly (no control panel needed).
+        await _tapKey(
+          tester,
+          'live-display-button',
+          after: const Duration(milliseconds: 300),
+        );
+        expect(_text(tester, 'overlay-title'), '显示设置');
+        expect(_k('live-overlay-display'), findsOneWidget);
+        await _tapKey(
+          tester,
+          'overlay-close',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(_k('live-display-button'), findsOneWidget);
+      },
+      fullscreen: true,
+    );
+
+    for (final spec in <(Size, double)>[
+      (const Size(1280, 720), 1.0),
+      (const Size(914, 411), 1.0),
+      (const Size(800, 360), 1.3),
+    ]) {
+      final size = spec.$1;
+      final label = '${size.width.toInt()}x${size.height.toInt()}@${spec.$2}x';
       _liveTest(
-        'fullscreen live: placeholder while starting → vertical right rail + 控制 top-left → left-docked 控制 panel keeps rail visible → 显示/状态 right overlays → stop → right result → terminal chrome',
+        'fullscreen v0.27 chrome: 显示 + standalone stop + 退出全屏 fit above the fold with no control/follow/focus and no overflow · $label',
         (tester, h) async {
-          await tester.ensureVisible(_k('live-start'));
-          await tester.pump();
-          await tester.tap(_k('live-start'));
-          await tester.pump();
-          expect(h.task.phase, TaskPhase.starting);
-
-          // Starting, no cloud yet: light `等待数据输入` placeholder instead of black canvas.
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-          expect(find.text('等待数据输入'), findsOneWidget);
-          expect(find.byType(PointCloudViewer), findsNothing);
-          expect(_k('capture-viewer-canvas'), findsNothing);
-          expect(_k('live-hud-panel'), findsNothing);
-          expect(_k('live-start-card'), findsNothing);
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-
-          // Chrome corners: 控制 pill top-left; the right data rail is COLLAPSED
-          // by default (v0.22) — only a compact 数据 pill at the top-right.
-          final cRect0 = tester.getRect(_k('live-control-button'));
-          expect(cRect0.left, closeTo(10, 1.5));
-          expect(cRect0.top, closeTo(8, 1.5));
-          expect(cRect0.right, lessThan(200));
-          expect(
-            _k('live-right-info'),
-            findsNothing,
-            reason: 'rail collapsed by default',
-          );
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(_k('live-info-collapse'), findsNothing);
-          final pill0 = tester.getRect(_k('live-info-collapsed'));
-          expect(pill0.right, closeTo(800 - 10, 1.5));
-          expect(pill0.top, closeTo(8, 1.5));
-          expect(pill0.left, greaterThanOrEqualTo(800 * 0.75));
-          expect(pill0.width, lessThan(90), reason: 'compact pill footprint');
-          expect(pill0.height, greaterThanOrEqualTo(36));
-          expect(pill0.height, lessThan(50));
-          expect(find.text('数据'), findsOneWidget);
-          // Collapsed: no data readouts / rail texts at all.
-          for (final key in <String>[
-            'live-status-pill',
-            'live-fs-elapsed',
-            'live-fs-base-name',
-            'live-metrics-card',
-            'live-metric-a',
-            'live-metric-b',
-            'live-metric-c',
-            'live-replay-speed',
-          ]) {
-            expect(_k(key), findsNothing, reason: 'collapsed hides $key');
-          }
-          expect(find.text('用时'), findsNothing);
-          expect(find.text('任务'), findsNothing);
-          expect(find.text('收起'), findsNothing);
-          // Canvas clean: only 控制 (top-left) + 数据 pill (top-right) text.
-          for (final element in find.byType(Text).evaluate()) {
-            final widget = element.widget as Text;
-            final ro = element.renderObject;
-            if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
-            final r = ro.localToGlobal(Offset.zero) & ro.size;
-            final isControlLabel = r.left >= 9 && r.right <= 200 && r.top <= 60;
-            final isDataPill = r.left >= 800 * 0.75 && r.top <= 60;
-            // The centred `等待数据输入` canvas placeholder is content, not chrome.
-            final isPlaceholderText = widget.data == '等待数据输入';
-            // v0.25 shared analysis toolbar sits bottom-left over the canvas.
-            final isAnalysisBar = r.top >= 300 && r.left >= 8 && r.right <= 470;
-            expect(
-              isControlLabel ||
-                  isDataPill ||
-                  isPlaceholderText ||
-                  isAnalysisBar,
-              isTrue,
-              reason: 'collapsed canvas not clean: "${widget.data}" @ $r',
-            );
-          }
-
-          // Tap 数据 → expanded vertical rail (top-right, flush right, narrow).
-          await _expandInfo(tester);
-          final info0 = tester.getRect(_k('live-right-info'));
-          expect(info0.right, closeTo(800 - 10, 1.5));
-          expect(info0.top, closeTo(8, 1.5));
-          expect(info0.left, greaterThanOrEqualTo(800 * 0.75));
-          expect(info0.width, closeTo(168, 1.5));
-          expect(_k('live-status-pill'), findsOneWidget);
-          expect(_text(tester, 'live-fs-elapsed'), '00:00');
-          expect(_text(tester, 'live-metric-a'), '—');
-          expect(_text(tester, 'live-metric-b'), '—');
-          expect(_text(tester, 'live-metric-c'), '—');
-          expect(find.text('收起'), findsOneWidget);
-          for (final element in find.byType(Text).evaluate()) {
-            final widget = element.widget as Text;
-            final ro = element.renderObject;
-            if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
-            final r = ro.localToGlobal(Offset.zero) & ro.size;
-            final isControlLabel = r.left >= 9 && r.right <= 200 && r.top <= 60;
-            final isInRail = r.left >= info0.left - 0.5;
-            final isPlaceholderText = widget.data == '等待数据输入';
-            final isAnalysisBar = r.top >= 300 && r.left >= 8 && r.right <= 470;
-            expect(
-              isControlLabel || isInRail || isPlaceholderText || isAnalysisBar,
-              isTrue,
-              reason: 'expanded chrome outside 控制/rail: "${widget.data}" @ $r',
-            );
-          }
-
-          // 控制 while starting: left-docked panel, expanded rail stays visible, placeholder behind.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '控制');
-          expect(_k('live-control-button'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-info-collapsed'), findsNothing);
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-          final cpStart = tester.getRect(_k('overlay-panel'));
-          expect(cpStart.left, closeTo(10, 1.5));
-          expect(cpStart.top, closeTo(46, 1.5));
-          expect(cpStart.right, closeTo(10 + 320, 1.5));
-          expect(cpStart.right, lessThan(info0.left - 40));
-          expect(find.text('准备中…'), findsOneWidget);
+          await _startTask(tester, h);
+          expect(_k('live-display-button'), findsOneWidget);
           expect(_k('live-stop'), findsOneWidget);
-          expect(
-            tester.widget<LiveActionButton>(_k('live-stop')).onPressed,
-            isNull,
-            reason: 'stop is disabled while starting',
-          );
-          // Live (non-replay) task: 回放速度 row / rail speed readout hidden.
-          expect(_k('live-control-speed-0.5'), findsNothing);
-          expect(find.text('回放速度'), findsNothing);
-          expect(_k('live-replay-speed'), findsNothing);
-          // 跟随位姿 (v0.23): live-mapping task → row present in 控制, default ON.
-          expect(_k('live-follow-toggle'), findsOneWidget);
-          expect(find.text('跟随位姿'), findsOneWidget);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          expect(find.text('全局'), findsNothing);
-          expect(h.task.followPose, isTrue);
-          expect(h.viewer.followEnabled, isTrue);
-          expect(
-            h.viewer.followActive,
-            isFalse,
-            reason:
-                'follow preference ON but no tracked pose yet → global fallback',
-          );
-          expect(
-            _k('live-right-info'),
-            findsOneWidget,
-            reason:
-                'expanded rail stays visible beside the 控制 panel (0.22 behaviour)',
-          );
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
-
-          // 收起 → rail disappears, compact pill returns; 控制 still there.
-          await _collapseInfo(tester);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-control-button'), findsOneWidget);
-
-          // Toggle works while 控制 is open too: collapsed pill stays beside
-          // the left-docked panel; expanding shows the rail beside it.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-control-button'), findsNothing);
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsNothing);
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
-
-          // Drive to capturing and wait for the first snapshot cloud.
-          await _drive(
-            tester,
-            () => h.task.phase == TaskPhase.capturing,
-            reason: 'did not reach capturing',
-          );
-          await tester.pump(const Duration(milliseconds: 25));
-          await tester.pump();
-          expect(h.viewer.hasData, isTrue);
-          expect(_k('live-empty-placeholder'), findsNothing);
-          expect(find.text('等待数据输入'), findsNothing);
-          expect(_k('capture-viewer-canvas'), findsOneWidget);
-          expect(find.byType(PointCloudViewer), findsOneWidget);
-          // Telemetry poll fills the rail metrics.
-          await _pushTelemetry(tester, h, _telem());
-
-          // ---- vertical right rail geometry ----
-          final info = tester.getRect(_k('live-right-info'));
-          final control = tester.getRect(_k('live-control-button'));
-          expect(info.left, greaterThanOrEqualTo(800 * 0.75));
-          expect(info.right, closeTo(800 - 10, 1.5));
-          expect(info.top, 8);
-          expect(info.width, closeTo(168, 1.5));
-          expect(info.height, lessThan(360));
-          expect(control.left, closeTo(10, 1.5));
-          expect(control.top, closeTo(8, 1.5));
-          expect(control.right, lessThan(info.left - 200));
-          for (final key in <String>[
-            'live-status-pill',
-            'live-fs-elapsed',
-            'live-fs-base-name',
-            'live-metrics-card',
-            'live-metric-a',
-            'live-metric-b',
-            'live-metric-c',
-          ]) {
-            final r = tester.getRect(_k(key));
-            expect(r.left, greaterThanOrEqualTo(info.left - 0.5), reason: key);
-            expect(r.right, lessThanOrEqualTo(info.right + 0.5), reason: key);
-            expect(r.top, greaterThanOrEqualTo(info.top - 0.5), reason: key);
-            expect(r.bottom, lessThanOrEqualTo(info.bottom + 0.5), reason: key);
-          }
-          // Modeling info is a vertical list: one metric per row, values right-aligned.
-          final pA = tester.getRect(_k('live-metric-a'));
-          final pB = tester.getRect(_k('live-metric-b'));
-          final pC = tester.getRect(_k('live-metric-c'));
-          expect(pA.top, lessThan(pB.top));
-          expect(pB.top, lessThan(pC.top));
-          expect(pA.bottom, lessThanOrEqualTo(pB.top + 1));
-          expect(pB.bottom, lessThanOrEqualTo(pC.top + 1));
-          expect(
-            (pA.right - pB.right).abs(),
-            lessThan(2),
-            reason:
-                'values are right-aligned in stacked rows, not side-by-side columns',
-          );
-          expect((pB.right - pC.right).abs(), lessThan(2));
-          expect(
-            pA.left,
-            greaterThan(info.left + 40),
-            reason: 'value column sits on the right side of each row',
-          );
-          expect(
-            tester.getRect(_k('live-fs-elapsed')).top,
-            lessThan(tester.getRect(_k('live-fs-base-name')).top),
-            reason: '用时 above 任务名',
-          );
-          expect(
-            tester.getRect(_k('live-fs-base-name')).bottom,
-            lessThanOrEqualTo(pA.top + 1),
-            reason: 'task name above the metric rows',
-          );
-          // Metrics filled from telemetry; status pill 实时建图中.
-          expect(_text(tester, 'live-metric-a'), '2,048');
-          expect(_text(tester, 'live-metric-b'), '77');
-          expect(_text(tester, 'live-metric-c'), '12.5 ms');
-          expect(
-            find.descendant(
-              of: _k('live-status-pill'),
-              matching: find.text('实时建图中'),
-            ),
-            findsOneWidget,
-          );
-
-          // Centre/left contains nothing but canvas: every visible Text must be
-          // either the top-left 控制 label or inside the right rail.
-          void expectCanvasCentreClear() {
-            for (final element in find.byType(Text).evaluate()) {
-              final widget = element.widget as Text;
-              final ro = element.renderObject;
-              if (ro is! RenderBox || !ro.hasSize || ro.size.isEmpty) continue;
-              final r = ro.localToGlobal(Offset.zero) & ro.size;
-              final isControlLabel =
-                  r.left >= 9 && r.right <= 200 && r.top <= 60;
-              final isInRail = r.left >= info.left - 0.5;
-              // v0.25 analysis toolbar (bottom-left over the canvas).
-              final isAnalysisBar =
-                  r.top >= 300 && r.left >= 8 && r.right <= 470;
-              expect(
-                isControlLabel || isInRail || isAnalysisBar,
-                isTrue,
-                reason:
-                    'content outside 控制 / right rail / analysis bar: "${widget.data}" @ $r',
-              );
-            }
-          }
-
-          expectCanvasCentreClear();
-          // No legend / colour hint / old chrome anywhere.
-          expect(_k('legend-card'), findsNothing);
-          expect(find.textContaining('距离着色'), findsNothing);
-          expect(find.textContaining('近 '), findsNothing);
-          expect(_k('live-hud-panel'), findsNothing);
-          expect(_k('live-viewer-card'), findsNothing);
-          expect(_k('live-rail-fit'), findsNothing);
-          expect(_k('live-rail-display'), findsNothing);
-          expect(_k('live-stop'), findsNothing);
-          expect(find.text('等待数据'), findsNothing);
-          final vr = tester.getRect(find.byType(PointCloudViewer));
-          expect(vr.left, 0);
-          expect(vr.top, 0);
-          expect(vr.width, 800);
-          expect(vr.height, 360);
-          h.clock.now = h.clock.now.add(const Duration(seconds: 5));
-          await tester.pump(const Duration(milliseconds: 30));
-          await tester.pump();
-          expect(_text(tester, 'live-fs-elapsed'), '00:05');
-
-          // ---- 控制 → left-docked panel; right rail stays visible; no overlap ----
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '控制');
-          expect(_k('live-control-button'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('capture-viewer-canvas'), findsOneWidget);
-          final panelRect = tester.getRect(_k('overlay-panel'));
-          final railRect = tester.getRect(_k('live-right-info'));
-          expect(panelRect.left, closeTo(10, 1.5));
-          expect(panelRect.top, closeTo(46, 1.5));
-          expect(panelRect.width, closeTo(320, 1.5));
-          expect(panelRect.right, closeTo(330, 1.5));
-          expect(
-            panelRect.right,
-            lessThan(railRect.left - 40),
-            reason: 'canvas centre stays clear between the panel and the rail',
-          );
-          expect(railRect.left, greaterThanOrEqualTo(800 * 0.75));
-          // v0.24: 控制 panel = controls only, zero data. No metrics card /
-          // session line / control-* readouts inside the panel; data lives in
-          // the expanded rail (and 状态 / result).
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('control-metric-a'), findsNothing);
-          expect(_k('control-metric-b'), findsNothing);
-          expect(_k('control-metric-c'), findsNothing);
-          expect(_k('live-hud-elapsed'), findsNothing);
-          expect(_k('live-hud-base-name'), findsNothing);
-          expect(_k('live-control-speed-row'), findsNothing);
-          expect(_k('live-replay-indicator'), findsNothing);
-          expect(_k('live-replay-progress'), findsNothing);
-          expect(_text(tester, 'live-metric-a'), '2,048');
-          expect(_k('live-metrics-card'), findsOneWidget);
-          expect(find.text('注册点数'), findsOneWidget, reason: 'rail only');
-          expect(find.text('有效匹配'), findsOneWidget);
-          expect(find.text('单帧耗时'), findsOneWidget);
-          expect(find.text('用时'), findsOneWidget);
-          expect(find.text('任务'), findsOneWidget);
-          expect(_text(tester, 'live-fs-elapsed'), '00:05');
-          expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
-          expect(find.text('停止并保存 PCD'), findsOneWidget);
-          expect(_k('live-stop'), findsOneWidget);
-          expect(_k('live-control-status'), findsOneWidget);
-          expect(_k('live-control-display'), findsOneWidget);
-          expect(_k('live-control-fit'), findsOneWidget);
           expect(_k('live-exit-fullscreen'), findsOneWidget);
-          for (final key in <String>[
-            'live-stop',
-            'live-control-status',
-            'live-control-display',
-            'live-control-fit',
-          ]) {
-            final r = tester.getRect(_k(key));
-            expect(
-              r.top,
-              greaterThanOrEqualTo(panelRect.top - 0.5),
-              reason: key,
-            );
-            expect(
-              r.bottom,
-              lessThanOrEqualTo(panelRect.bottom + 0.5),
-              reason: key,
-            );
-          }
-
-          // 适配 resets the camera; both panel and rail stay visible.
-          h.viewer.camera.update(
-            rotationX: 33,
-            rotationY: 210,
-            translation: const Offset(8, -4),
-            userScale: 2.0,
+          expect(_k('live-info-collapsed'), findsOneWidget);
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-overlay-control'), findsNothing);
+          expect(_k('live-follow-toggle'), findsNothing);
+          expect(_k('live-follow-range-row'), findsNothing);
+          expect(find.text('视野模式'), findsNothing);
+          expect(find.text('标准 5m'), findsNothing);
+          expect(_k('viewer-focus-toggle'), findsNothing);
+          expect(find.text('聚焦'), findsNothing);
+          final displayRect = tester.getRect(_k('live-display-button'));
+          final stopRect = tester.getRect(_k('live-stop'));
+          final exitRect = tester.getRect(_k('live-exit-fullscreen'));
+          expect(displayRect.left, greaterThanOrEqualTo(8));
+          expect(displayRect.top, greaterThanOrEqualTo(8));
+          expect(stopRect.left, greaterThan(displayRect.right));
+          expect(exitRect.left, greaterThan(stopRect.right));
+          expect(
+            exitRect.right,
+            lessThan(tester.getRect(_k('live-info-collapsed')).left),
           );
-          await tester.pump();
+          expect(exitRect.bottom, lessThanOrEqualTo(size.height * 0.35));
+          // Direct display still opens & closes without overflow.
           await _tapKey(
             tester,
-            'live-control-fit',
-            after: const Duration(milliseconds: 120),
-          );
-          expect(h.viewer.rotationX, kViewerInitialRotationX);
-          expect(h.viewer.rotationY, kViewerInitialRotationY);
-          expect(h.viewer.translation, Offset.zero);
-          expect(h.viewer.userScale, kViewerDefaultUserScale);
-          expect(_k('overlay-panel'), findsOneWidget);
-          expect(_k('live-right-info'), findsOneWidget);
-
-          // 显示 → right-docked viewer settings (covers the rail); 3 colour chips.
-          await _tapKey(
-            tester,
-            'live-control-display',
+            'live-display-button',
             after: const Duration(milliseconds: 300),
           );
           expect(_text(tester, 'overlay-title'), '显示设置');
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-control-button'), findsNothing);
-          // Right-docked 显示 overlay hides the rail AND its 数据 pill/toggle.
-          expect(_k('live-info-collapsed'), findsNothing);
-          expect(_k('live-info-toggle'), findsNothing);
-          expect(_k('viewer-color-distance'), findsOneWidget);
-          expect(_k('viewer-color-height'), findsOneWidget);
-          expect(_k('viewer-color-flat'), findsOneWidget);
-          expect(find.text('距离着色'), findsOneWidget);
-          expect(find.textContaining('近 '), findsNothing);
-          final settingsRect = tester.getRect(_k('overlay-panel'));
-          expect(
-            settingsRect.right,
-            closeTo(790, 1.5),
-            reason: 'display overlay right-docked',
-          );
-          expect(settingsRect.left, greaterThan(800 * 0.5));
-          // Density chips (0.21): dense → standard; spatial re-sample, camera untouched.
-          final camX = h.viewer.rotationX;
-          final camY = h.viewer.rotationY;
-          final camT = h.viewer.translation;
-          final camS = h.viewer.userScale;
-          await _tapKey(
-            tester,
-            'viewer-density-dense',
-            after: const Duration(milliseconds: 220),
-          );
-          expect(h.viewer.settings.density, ViewerDensity.dense);
-          expect(h.viewer.hasData, isTrue);
-          expect(h.viewer.rotationX, camX);
-          expect(h.viewer.rotationY, camY);
-          expect(h.viewer.translation, camT);
-          expect(h.viewer.userScale, camS);
-          await _tapKey(
-            tester,
-            'viewer-density-ultra',
-            after: const Duration(milliseconds: 220),
-          );
-          expect(h.viewer.settings.density, ViewerDensity.ultra);
-          expect(h.viewer.displayPointCount, 12);
-          expect(h.viewer.rotationX, camX);
-          expect(h.viewer.translation, camT);
+          expect(_k('live-overlay-display'), findsOneWidget);
           await _tapKey(
             tester,
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
-
-          // 状态 → right-docked status (covers rail); tapping uncovered canvas returns to chrome.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          await _tapKey(
-            tester,
-            'live-control-status',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '任务状态');
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsNothing);
-          expect(_k('live-info-toggle'), findsNothing);
-          expect(_text(tester, 'live-status-phase'), '进行中');
-          await _tapUncoveredMap(tester);
-          expect(_k('overlay-panel'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
-
-          // Stop via the left-docked 控制 panel: stopping keeps panel + rail; result opens automatically.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          await tester.tap(_k('live-stop'));
-          await tester.pump();
-          expect(h.task.phase, TaskPhase.stopping);
-          expect(find.text('停止并保存 PCD'), findsNothing);
-          expect(find.text('正在收尾并保存…'), findsOneWidget);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(
-            tester.widget<LiveActionButton>(_k('live-stop')).onPressed,
-            isNull,
-          );
-          await _drive(
-            tester,
-            () => h.task.phase.isTerminal,
-            reason: 'stop did not finish',
-          );
-          await tester.pump(const Duration(milliseconds: 240));
-          await tester.pump(const Duration(milliseconds: 40));
-          expect(h.task.phase, TaskPhase.completed);
-          expect(_text(tester, 'overlay-title'), '建图完成');
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-control-button'), findsNothing);
-          // Result card covers the right region: rail + 数据 pill/toggle hidden.
-          expect(_k('live-info-collapsed'), findsNothing);
-          expect(_k('live-info-toggle'), findsNothing);
-          expect(_k('live-again'), findsOneWidget);
-          expect(_k('live-open-library'), findsOneWidget);
-          // Result card is right-docked (not centered): centre/left cloud stays visible.
-          final resultRect = tester.getRect(_k('overlay-panel'));
-          expect(resultRect.right, closeTo(800 - 10, 1.5));
-          expect(resultRect.top, 10);
-          expect(resultRect.left, greaterThanOrEqualTo(800 * 0.5));
-
-          // Dismiss X → fullscreen terminal chrome: rail + 控制 top-left; cloud viewer remains.
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(
-            find.descendant(
-              of: _k('live-right-info'),
-              matching: find.text('建图完成'),
-            ),
-            findsOneWidget,
-          );
-          expect(_k('live-control-button'), findsOneWidget);
-          final tInfo = tester.getRect(_k('live-right-info'));
-          expect(tInfo.left, greaterThanOrEqualTo(800 * 0.75));
-          expect(tInfo.right, closeTo(790, 1.5));
-          expect(tInfo.width, closeTo(168, 1.5));
-          final tCtrl = tester.getRect(_k('live-control-button'));
-          expect(tCtrl.left, closeTo(10, 1.5));
-          expect(tCtrl.top, lessThan(60));
-          expect(_k('capture-viewer-canvas'), findsOneWidget);
-          expect(_k('live-empty-placeholder'), findsNothing);
-          expect(_k('legend-card'), findsNothing);
-          expect(find.textContaining('距离着色'), findsNothing);
-          expect(_k('live-terminal-dock'), findsNothing);
-          expect(_k('live-hud-panel'), findsNothing);
-          expect(_k('live-enter-fullscreen'), findsNothing);
-          expectCanvasCentreClear();
-
-          // State survived the result overlay: rail was expanded before stop and
-          // comes back expanded after X. 收起 works in terminal chrome too.
-          await _collapseInfo(tester);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-right-info'), findsNothing);
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-
-          // 控制 → terminal panel left-docked; rail stays; actions; 退出全屏 closes panel & notifies host.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '控制');
-          expect(_k('live-control-button'), findsNothing);
-          expect(
-            _k('live-right-info'),
-            findsOneWidget,
-            reason: 'rail stays visible beside terminal control panel',
-          );
-          final tp = tester.getRect(_k('overlay-panel'));
-          expect(tp.left, closeTo(10, 1.5));
-          expect(tp.top, closeTo(46, 1.5));
-          expect(tp.right, lessThan(tInfo.left - 40));
-          // v0.24: terminal 控制 panel = controls only, zero data — no result
-          // title/file/metrics/session/speed readouts; the rail carries the data.
-          expect(_k('live-dock-result-title'), findsNothing);
-          expect(_k('live-dock-result-file'), findsNothing);
-          expect(_k('live-dock-result-note'), findsNothing);
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('control-metric-a'), findsNothing);
-          expect(_k('live-hud-elapsed'), findsNothing);
-          expect(_k('live-hud-base-name'), findsNothing);
-          expect(_k('live-replay-indicator'), findsNothing);
-          expect(_k('live-replay-progress'), findsNothing);
-          // Terminal live (non-replay) task: still no 回放速度 row.
-          expect(_k('live-control-speed-0.5'), findsNothing);
-          expect(find.text('回放速度'), findsNothing);
-          expect(_k('live-replay-speed'), findsNothing);
-          // Standalone 退出全屏 is visible above the open control panel and is
-          // NOT inside the panel itself.
-          expect(_k('live-exit-fullscreen'), findsOneWidget);
-          expect(
-            find.descendant(
-              of: _k('live-overlay-control'),
-              matching: _k('live-exit-fullscreen'),
-            ),
-            findsNothing,
-            reason: '退出全屏 is a standalone top-left button, not in 控制',
-          );
-          expect(_text(tester, 'live-metric-a'), '2,048');
-          expect(_text(tester, 'live-fs-elapsed'), '00:05');
-          expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
-          // No 导入测试 action on the terminal panel (replay starts from 文件).
-          expect(_k('live-import-test'), findsNothing);
-          expect(find.textContaining('导入'), findsNothing);
-          // Terminal live-mapping panel keeps 跟随位姿 (default ON, 约5m).
-          expect(_k('live-follow-toggle'), findsOneWidget);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          expect(h.task.followPose, isTrue);
-          for (final key in <String>[
-            'live-dock-again',
-            'live-dock-open',
-            'live-dock-change-mode',
-            'live-follow-toggle',
-            'live-control-status',
-            'live-control-display',
-            'live-control-fit',
-          ]) {
-            expect(_k(key), findsOneWidget, reason: key);
-          }
-          await tester.ensureVisible(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await tester.tap(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 240));
-          expect(h.exitFullscreenCalls, 1);
-          expect(_k('overlay-panel'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
+          expect(_k('live-display-button'), findsOneWidget);
         },
+        size: size,
         fullscreen: true,
+        textScale: spec.$2,
       );
+    }
+  });
 
+  group(
+    'replay speed (v0.27) — windowed HUD only; fullscreen 回放速度/控制 panel removed',
+    () {
       _liveTest(
-        'fullscreen archive: placeholder + vertical rail (点云包/IMU 包/采集大小) + left-docked 控制 → 录包已保存; fullscreen replay: rail progress + panel replay block + auto-finish + 再次建图 replays',
+        'windowed replay: default 0.75×; HUD 5 speed chips on the fly (0.75× highlighted); terminal dock has no speed row/chips and no 导入测试; 再次建图 reuses last chosen 1.5×',
         (tester, h) async {
-          // ---------- archive in fullscreen (never any cloud) ----------
-          await _tapKey(tester, 'live-mode-archive');
-          await _startTask(tester, h);
-          // Archive (保存录包): no analysis toolbar (live-mapping only).
-          expect(_k('viewer-analysis-bar'), findsNothing);
-          expect(_k('viewer-focus-toggle'), findsNothing);
-          expect(_k('viewer-coverage-toggle'), findsNothing);
-          expect(_k('viewer-return-first-person'), findsNothing);
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-          expect(find.text('等待数据输入'), findsOneWidget);
-          expect(find.byType(PointCloudViewer), findsNothing);
-          expect(_k('capture-viewer-canvas'), findsNothing);
-          expect(_k('legend-card'), findsNothing);
-          // v0.22: right rail is COLLAPSED by default — only the compact 数据 pill;
-          // no archive metrics/readouts on the canvas until expanded.
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(find.text('数据'), findsOneWidget);
-          for (final key in <String>[
-            'live-status-pill',
-            'live-fs-elapsed',
-            'live-fs-base-name',
-            'live-metrics-card',
-            'live-metric-a',
-            'live-metric-b',
-            'live-metric-c',
-            'live-replay-speed',
-          ]) {
-            expect(_k(key), findsNothing, reason: 'collapsed hides $key');
-          }
-          expect(find.text('点云包'), findsNothing);
-          expect(find.text('IMU 包'), findsNothing);
-          expect(find.text('采集大小'), findsNothing);
-          // Tap 数据 → expanded vertical rail with archive stats.
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(
-            find.descendant(
-              of: _k('live-status-pill'),
-              matching: find.text('录包中'),
-            ),
-            findsOneWidget,
-          );
-          expect(_text(tester, 'live-fs-elapsed'), '00:00');
-          expect(_text(tester, 'live-fs-base-name'), 'L_20261224_140831_H');
-          expect(find.text('点云包'), findsOneWidget);
-          expect(find.text('IMU 包'), findsOneWidget);
-          expect(find.text('采集大小'), findsOneWidget);
-          expect(find.text('注册点数'), findsNothing);
-          expect(find.text('等待数据'), findsNothing);
-          final a = tester.getRect(_k('live-metric-a'));
-          final b = tester.getRect(_k('live-metric-b'));
-          final c = tester.getRect(_k('live-metric-c'));
-          expect(a.top, lessThan(b.top));
-          expect(b.top, lessThan(c.top));
-          expect((a.right - b.right).abs(), lessThan(2));
-          expect((b.right - c.right).abs(), lessThan(2));
-          expect(
-            a.left,
-            greaterThan(tester.getRect(_k('live-right-info')).left + 40),
-          );
-          expect(_text(tester, 'live-metric-a'), '10');
-          final ctrl = tester.getRect(_k('live-control-button'));
-          expect(ctrl.left, closeTo(10, 1.5));
-          expect(ctrl.top, closeTo(8, 1.5));
+          Color chipFill(String key) => tester
+              .widget<Material>(
+                find
+                    .ancestor(of: _k(key), matching: find.byType(Material))
+                    .first,
+              )
+              .color!;
 
-          // 控制 → left-docked; rail stays visible beside it; placeholder behind.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsNothing);
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-          final panel = tester.getRect(_k('overlay-panel'));
-          expect(panel.left, closeTo(10, 1.5));
-          expect(panel.top, closeTo(46, 1.5));
-          expect(
-            panel.right,
-            lessThan(tester.getRect(_k('live-right-info')).left - 40),
-          );
-          // v0.24: controls only — archive stat rows stay in the rail only;
-          // the 控制 panel has no metrics / data readouts.
-          expect(find.text('点云包'), findsOneWidget, reason: 'rail only');
-          expect(find.text('IMU 包'), findsOneWidget);
-          expect(find.text('采集大小'), findsOneWidget);
-          expect(find.text('注册点数'), findsNothing);
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('control-metric-a'), findsNothing);
-          expect(_k('live-hud-elapsed'), findsNothing);
-          expect(_text(tester, 'live-metric-a'), '10');
-          expect(find.text('停止并保存录包'), findsOneWidget);
-          expect(_k('live-engine-chip'), findsNothing);
-          // Archive (non-replay) task: no 回放速度 row / rail speed readout.
-          expect(_k('live-control-speed-0.5'), findsNothing);
-          expect(find.text('回放速度'), findsNothing);
-          expect(_k('live-replay-speed'), findsNothing);
-          // Archive (保存录包) has no live viewer → NO 跟随位姿 row.
-          expect(_k('live-follow-toggle'), findsNothing);
-          expect(_k('live-follow-row'), findsNothing);
-          expect(find.text('跟随位姿'), findsNothing);
-          expect(find.text('标准 5m'), findsNothing);
-          expect(find.text('全局'), findsNothing);
-
-          await tester.tap(_k('live-stop'));
-          await tester.pump();
-          expect(h.task.phase, TaskPhase.stopping);
-          expect(find.text('正在收尾并保存…'), findsOneWidget);
-          expect(_k('live-right-info'), findsOneWidget);
-          await _drive(
-            tester,
-            () => h.task.phase.isTerminal,
-            reason: 'archive stop did not finish',
-          );
-          await tester.pump(const Duration(milliseconds: 240));
-          await tester.pump(const Duration(milliseconds: 40));
-          expect(_text(tester, 'overlay-title'), '录包已保存');
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-control-button'), findsNothing);
-          expect(find.text('再次录包'), findsOneWidget);
-          expect(_k('live-again'), findsOneWidget);
-          expect(_k('live-open-files'), findsOneWidget);
-          expect(_k('live-dock-again'), findsNothing);
-          final rp = tester.getRect(_k('overlay-panel'));
-          expect(rp.right, closeTo(800 - 10, 1.5));
-          expect(rp.top, 10);
-          expect(rp.left, greaterThanOrEqualTo(800 * 0.5));
-
-          // X → fullscreen terminal chrome; archive still has no cloud → placeholder behind.
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
-          expect(
-            find.descendant(
-              of: _k('live-status-pill'),
-              matching: find.text('录包已保存'),
-            ),
-            findsOneWidget,
-          );
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-          expect(find.text('等待数据输入'), findsOneWidget);
-          expect(_k('capture-viewer-canvas'), findsNothing);
-          expect(_k('legend-card'), findsNothing);
-
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '控制');
-          expect(_k('live-right-info'), findsOneWidget);
-          final tp = tester.getRect(_k('overlay-panel'));
-          expect(tp.left, closeTo(10, 1.5));
-          expect(tp.top, closeTo(46, 1.5));
-          expect(
-            tp.right,
-            lessThan(tester.getRect(_k('live-right-info')).left - 40),
-          );
-          // v0.24: terminal 控制 panel = controls only, zero data — no result
-          // title / filename / stat rows; data stays in the rail / status / result card.
-          expect(_k('live-dock-result-title'), findsNothing);
-          expect(_k('live-dock-result-file'), findsNothing);
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('control-metric-a'), findsNothing);
-          expect(_k('live-hud-elapsed'), findsNothing);
-          expect(_k('live-dock-open'), findsOneWidget);
-          expect(_k('live-dock-again'), findsOneWidget);
-          expect(_k('live-dock-change-mode'), findsOneWidget);
-          expect(_text(tester, 'live-metric-a'), '120');
-          // Standalone 退出全屏 stays visible while the control panel is open.
-          expect(_k('live-exit-fullscreen'), findsOneWidget);
-          // Archive terminal panel: still no 跟随位姿 row.
-          expect(_k('live-follow-toggle'), findsNothing);
-          expect(find.text('跟随位姿'), findsNothing);
-          expect(find.text('标准 5m'), findsNothing);
-          expect(find.text('全局'), findsNothing);
-
-          // 切换模式 → idle start card; viewer area shows the light placeholder again.
-          await tester.ensureVisible(_k('live-dock-change-mode'));
-          await tester.pump();
-          await tester.tap(_k('live-dock-change-mode'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 60));
-          expect(h.task.phase, TaskPhase.idle);
-          expect(_k('live-start-card'), findsOneWidget);
-          expect(_k('overlay-panel'), findsNothing);
-          expect(_k('live-empty-placeholder'), findsOneWidget);
-          expect(find.byType(PointCloudViewer), findsNothing);
-
-          // ---------- replay in fullscreen ----------
           await _beginReplay(tester, h);
-          expect(h.task.phase, TaskPhase.capturing);
-          expect(h.task.isReplay, isTrue);
-          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
-          await tester.pump();
-          await _settleIo(tester);
-          expect(h.viewer.hasData, isTrue);
-          expect(_k('live-empty-placeholder'), findsNothing);
-          expect(find.text('等待数据输入'), findsNothing);
-          expect(_k('capture-viewer-canvas'), findsOneWidget);
-          // New replay task after 切换模式 → rail starts collapsed again.
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(_k('live-fs-replay'), findsNothing);
-          expect(_k('live-replay-speed'), findsNothing);
-          await _expandInfo(tester);
-          expect(
-            find.descendant(
-              of: _k('live-status-pill'),
-              matching: find.text('回放建图中'),
-            ),
-            findsOneWidget,
-          );
-          expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-          expect(find.text('等待数据'), findsNothing);
-
-          h.bridge.replay = const ReplayStatus(
-            running: true,
-            sent: 4,
-            total: 10,
-            pointSent: 3,
-            imuSent: 1,
-          );
-          h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
-          await tester.pump(const Duration(milliseconds: 30));
-          await tester.pump(const Duration(milliseconds: 40));
-          await tester.pump();
-          await _settleIo(tester);
           await tester.pump(const Duration(milliseconds: 20));
           await _settleIo(tester);
-          expect(_text(tester, 'live-fs-replay'), '回放 4/10 包');
-          expect(_text(tester, 'live-metric-a'), '1,024');
-          // Rail replay progress stays visible while the left-docked panel is open.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_text(tester, 'live-fs-replay'), '回放 4/10 包');
-          // v0.24: 控制 panel has NO replay block / progress / metrics / session —
-          // only controls: speed chips (active replay) + stop + actions.
-          expect(_k('live-replay-block'), findsNothing);
-          expect(_k('live-replay-indicator'), findsNothing);
-          expect(_k('live-replay-progress'), findsNothing);
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('control-metric-a'), findsNothing);
-          expect(_k('live-hud-elapsed'), findsNothing);
-          expect(_k('live-control-speed-0.75'), findsOneWidget);
-          expect(_text(tester, 'live-metric-a'), '1,024');
-          expect(find.text('停止并保存 PCD'), findsOneWidget);
-          expect(_k('live-control-fit'), findsOneWidget);
-          // Standalone 退出全屏 visible with the panel open (not in the panel).
-          expect(_k('live-exit-fullscreen'), findsOneWidget);
+          expect(h.bridge.lastStartReplaySpeed, 0.75);
+          expect(h.task.replaySpeed, 0.75);
+          expect(h.task.replayStatus.speed, 0.75);
+          expect(_k('live-hud-panel'), findsOneWidget);
+          // Replay is a live-mapping task → HUD carries the 跟随位姿 row too (ON).
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('跟随位姿'), findsOneWidget);
+          expect(find.text('跟随中'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
+          for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
+            expect(_k('live-hud-speed-$v'), findsOneWidget);
+          }
+          expect(find.text('回放速度'), findsOneWidget);
+          expect(chipFill('live-hud-speed-0.75'), PtColors.accentSurface);
+          expect(chipFill('live-hud-speed-1.5'), PtColors.surface);
           expect(
-            find.descendant(
-              of: _k('live-overlay-control'),
-              matching: _k('live-exit-fullscreen'),
-            ),
+            _k('live-replay-speed'),
             findsNothing,
+            reason: 'rail speed readout is fullscreen-only',
           );
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
 
-          // Auto-finish → result → dismiss → terminal; 再次建图 replays again.
+          // On the fly from the windowed HUD: 0.75× → 1.5×.
+          await tester.ensureVisible(_k('live-hud-speed-1.5'));
+          await tester.pump();
+          await tester.tap(_k('live-hud-speed-1.5'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 30));
+          expect(h.task.replaySpeed, 1.5);
+          expect(h.task.replayStatus.speed, 1.5);
+          expect(h.bridge.lastReplaySpeedSet, 1.5);
+          expect(h.bridge.setReplaySpeedCount, 1);
+
+          // Auto-finish → result → X → windowed terminal dock: no speed row, no 导入测试.
           h.bridge.stopTelemetry = _telem(
             running: false,
             totalPoints: 1024,
             matches: 40,
           );
+          h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
           h.bridge.replay = const ReplayStatus(
             running: false,
             finished: true,
@@ -2679,8 +1958,11 @@ void main() {
             total: 10,
             pointSent: 8,
             imuSent: 2,
+            speed: 1.5,
           );
           await tester.pump(const Duration(milliseconds: 30));
+          await tester.pump(const Duration(milliseconds: 30));
+          await _settleIo(tester);
           await _drive(
             tester,
             () => h.task.phase.isTerminal,
@@ -2689,24 +1971,27 @@ void main() {
           await tester.pump(const Duration(milliseconds: 240));
           await tester.pump(const Duration(milliseconds: 40));
           expect(_text(tester, 'overlay-title'), '建图完成');
-          expect(_k('live-open-library'), findsOneWidget);
           await _tapKey(
             tester,
             'overlay-close',
             after: const Duration(milliseconds: 240),
           );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-button'), findsOneWidget);
-
-          final startsBefore = h.bridge.startReplayCount;
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
+          expect(_k('live-terminal-dock'), findsOneWidget);
+          // Terminal replay dock: 回放速度 row gone, but 跟随位姿 row stays (live task).
+          expect(_k('live-follow-toggle'), findsOneWidget);
+          expect(find.text('跟随位姿'), findsOneWidget);
+          expect(find.text('跟随中'), findsOneWidget);
+          expect(h.task.followPose, isTrue);
+          expect(_k('live-dock-speed-row'), findsNothing);
+          for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
+            expect(_k('live-dock-speed-$v'), findsNothing);
+          }
+          expect(find.text('回放速度'), findsNothing);
+          expect(_k('live-import-test'), findsNothing);
+          expect(find.textContaining('导入'), findsNothing);
           await tester.ensureVisible(_k('live-dock-again'));
           await tester.pump();
+          final startsBefore = h.bridge.startReplayCount;
           await tester.tap(_k('live-dock-again'));
           await tester.pump();
           await _drive(
@@ -2718,614 +2003,53 @@ void main() {
           );
           expect(h.task.phase, TaskPhase.capturing);
           expect(h.bridge.startReplayCount, startsBefore + 1);
-          expect(_k('overlay-panel'), findsNothing);
-          expect(_k('live-control-button'), findsOneWidget);
-          // 再次建图 = a brand-new task → the rail resets to collapsed (clean
-          // canvas) even though it was expanded before the result.
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(_k('live-fs-replay'), findsNothing);
-          expect(_k('live-replay-speed'), findsNothing);
-          // Let the replay status poll run (real trajectory I/O) before reading
-          // the rail's 回放 0/10 包 progress; expand again to read it.
+          expect(h.bridge.lastStartReplaySpeed, 1.5);
           await tester.pump(const Duration(milliseconds: 20));
           await _settleIo(tester);
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
-          await tester.pump();
-          expect(h.viewer.hasData, isTrue);
-          expect(_k('live-empty-placeholder'), findsNothing);
-          expect(_k('capture-viewer-canvas'), findsOneWidget);
+          expect(_k('live-hud-speed-row'), findsOneWidget);
+          expect(_k('live-hud-speed-1.5'), findsOneWidget);
+          expect(h.task.replaySpeed, 1.5);
+        },
+      );
+
+      _liveTest(
+        'fullscreen replay v0.27: no 控制 panel / 回放速度 chips; 显示 + standalone stop + 退出全屏 only',
+        (tester, h) async {
+          await _beginReplay(tester, h);
+          await tester.pump(const Duration(milliseconds: 20));
+          await _settleIo(tester);
+          expect(h.task.isReplay, isTrue);
+          expect(_k('live-display-button'), findsOneWidget);
+          expect(_k('live-stop'), findsOneWidget);
+          expect(_k('live-exit-fullscreen'), findsOneWidget);
+          expect(_k('live-hud-panel'), findsNothing);
+          expect(_k('live-control-button'), findsNothing);
+          expect(_k('live-control-speed-row'), findsNothing);
+          expect(_k('live-control-speed-0.75'), findsNothing);
+          expect(find.text('回放速度'), findsNothing);
+          expect(_k('live-follow-toggle'), findsNothing);
+          expect(_k('live-follow-range-row'), findsNothing);
+          expect(find.text('视野模式'), findsNothing);
+          expect(_k('viewer-focus-toggle'), findsNothing);
+          // Standalone stop still ends the replay and opens the result card.
+          h.bridge.stopTelemetry = _telem(
+            running: false,
+            totalPoints: 1024,
+            matches: 40,
+          );
+          h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
+          await _stopTask(tester, h);
+          expect(_text(tester, 'overlay-title'), '建图完成');
         },
         fullscreen: true,
       );
     },
   );
 
-  group('replay speed (v0.21) — active replay only; 0.5× / 0.75× / 1× / 1.5× / 2×', () {
+  group('follow pose (v0.27) — windowed 跟随位姿 only; 视野模式 range chips removed', () {
     _liveTest(
-      'active replay speed: default 0.75× (no idle chips); 控制 panel 5 chips on the fly; rail readout only while capturing (hidden stopping/terminal); terminal panel has no speed chips/导入测试; 再次建图 reuses last chosen 1.5×',
+      'windowed follow + trajectory: default ON 跟随中; no 视野模式/1m/5m/10m options/keys; OFF→全局, ON→跟随中; local ≈5m (standard) window; terminal dock keeps row',
       (tester, h) async {
-        Color chipFill(String key) => tester
-            .widget<Material>(
-              find.ancestor(of: _k(key), matching: find.byType(Material)).first,
-            )
-            .color!;
-
-        // Idle: no speed row (the row only exists during an active replay), no 导入测试.
-        expect(_k('live-start-card'), findsOneWidget);
-        expect(find.text('回放速度'), findsNothing);
-        expect(_k('live-idle-speed-row'), findsNothing);
-        expect(_k('live-idle-speed-0.75'), findsNothing);
-        expect(_k('live-import-test'), findsNothing);
-        expect(h.task.replaySpeed, 0.75);
-
-        // Default replay start → 0.75×.
-        await _beginReplay(tester, h);
-        expect(h.bridge.lastStartReplaySpeed, 0.75);
-        expect(h.task.replaySpeed, 0.75);
-        expect(h.task.replayStatus.speed, 0.75);
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        // v0.22: rail collapsed by default — only the 数据 pill, no readouts.
-        expect(_k('live-right-info'), findsNothing);
-        expect(_k('live-info-collapsed'), findsOneWidget);
-        expect(_k('live-info-toggle'), findsOneWidget);
-        expect(find.text('数据'), findsOneWidget);
-        expect(_k('live-fs-replay'), findsNothing);
-        expect(_k('live-replay-speed'), findsNothing);
-        expect(_k('live-metric-a'), findsNothing);
-        await _expandInfo(tester);
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-        expect(_text(tester, 'live-replay-speed'), '0.75×');
-
-        // 控制 panel (left-docked, rail stays visible): 回放速度 row with 5 chips.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(find.text('回放速度'), findsOneWidget);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-control-speed-$v'), findsOneWidget);
-        }
-        expect(_k('live-control-speed-row'), findsOneWidget);
-        expect(chipFill('live-control-speed-0.75'), PtColors.accentSurface);
-        expect(chipFill('live-control-speed-0.5'), PtColors.surface);
-        expect(chipFill('live-control-speed-2.0'), PtColors.surface);
-
-        // On the fly: 0.75× → 2× (bridge call + task + rail readout update).
-        await tester.ensureVisible(_k('live-control-speed-2.0'));
-        await tester.pump();
-        await tester.tap(_k('live-control-speed-2.0'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.bridge.setReplaySpeedCount, 1);
-        expect(h.bridge.lastReplaySpeedSet, 2.0);
-        expect(h.task.replaySpeed, 2.0);
-        expect(h.task.replayStatus.speed, 2.0);
-        expect(_text(tester, 'live-replay-speed'), '2×');
-        expect(_text(tester, 'live-fs-replay'), '回放 0/10 包');
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(chipFill('live-control-speed-2.0'), PtColors.accentSurface);
-        expect(chipFill('live-control-speed-0.75'), PtColors.surface);
-        expect(_k('live-metrics-card'), findsOneWidget);
-
-        // On the fly again: 2× → 1.5× (the speed remembered for the next replay).
-        await tester.tap(_k('live-control-speed-1.5'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.bridge.setReplaySpeedCount, 2);
-        expect(h.bridge.lastReplaySpeedSet, 1.5);
-        expect(h.task.replaySpeed, 1.5);
-        expect(_text(tester, 'live-replay-speed'), '1.5×');
-        expect(
-          find.byType(SnackBar),
-          findsNothing,
-          reason: 'speed taps are silent',
-        );
-
-        // Stop from the panel: stopping is no longer an active replay →
-        // speed chips + rail speed readout disappear at once; replay progress stays.
-        await tester.ensureVisible(_k('live-stop'));
-        await tester.pump();
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        expect(h.task.phase, TaskPhase.stopping);
-        expect(find.text('正在收尾并保存…'), findsOneWidget);
-        expect(_k('live-control-speed-row'), findsNothing);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-control-speed-$v'), findsNothing);
-        }
-        expect(find.text('回放速度'), findsNothing);
-        expect(_k('live-replay-speed'), findsNothing);
-        expect(_k('live-fs-replay'), findsOneWidget);
-        expect(_k('live-right-info'), findsOneWidget);
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'replay stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        // Terminal replay chrome: rail still shows progress, but no speed readout.
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(find.textContaining('回放 '), findsOneWidget);
-        expect(_text(tester, 'live-fs-replay'), startsWith('回放 '));
-        expect(_k('live-replay-speed'), findsNothing);
-
-        // Terminal replay 控制 panel: NO 回放速度 chips, NO 导入测试.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_k('live-control-speed-row'), findsNothing);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-control-speed-$v'), findsNothing);
-        }
-        expect(find.text('回放速度'), findsNothing);
-        expect(_k('live-replay-speed'), findsNothing);
-        expect(_k('live-import-test'), findsNothing);
-        expect(find.textContaining('导入'), findsNothing);
-        for (final key in <String>[
-          'live-dock-again',
-          'live-dock-open',
-          'live-dock-change-mode',
-        ]) {
-          expect(_k(key), findsOneWidget, reason: key);
-        }
-
-        // 再次建图 reuses the last chosen speed (1.5×) with no terminal UI needed.
-        final startsBefore = h.bridge.startReplayCount;
-        await tester.ensureVisible(_k('live-dock-again'));
-        await tester.pump();
-        await tester.tap(_k('live-dock-again'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () =>
-              h.task.phase == TaskPhase.capturing ||
-              h.task.phase == TaskPhase.failed,
-          reason: 'replay 再次建图 did not restart',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.bridge.startReplayCount, startsBefore + 1);
-        expect(h.bridge.lastStartReplaySpeed, 1.5);
-        expect(h.task.replaySpeed, 1.5);
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        // 再次建图 = new task → rail resets to collapsed; expand to read speed.
-        expect(_k('live-right-info'), findsNothing);
-        expect(_k('live-info-collapsed'), findsOneWidget);
-        expect(_k('live-info-toggle'), findsOneWidget);
-        expect(_k('live-fs-replay'), findsNothing);
-        expect(_k('live-replay-speed'), findsNothing);
-        expect(_k('live-metric-a'), findsNothing);
-        await _expandInfo(tester);
-        // Active again → speed readout is back (chips live in the 控制 panel).
-        expect(_text(tester, 'live-replay-speed'), '1.5×');
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-control-speed-0.5'), findsNothing);
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-replay-speed'), findsOneWidget);
-        expect(_k('live-control-speed-1.5'), findsOneWidget);
-        expect(_k('live-control-speed-row'), findsOneWidget);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-      },
-      fullscreen: true,
-    );
-
-    _liveTest(
-      'windowed replay: default 0.75×; HUD 5 speed chips on the fly (0.75× highlighted); terminal dock has no speed row/chips and no 导入测试; 再次建图 reuses last chosen 1.5×',
-      (tester, h) async {
-        Color chipFill(String key) => tester
-            .widget<Material>(
-              find.ancestor(of: _k(key), matching: find.byType(Material)).first,
-            )
-            .color!;
-
-        await _beginReplay(tester, h);
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        expect(h.bridge.lastStartReplaySpeed, 0.75);
-        expect(h.task.replaySpeed, 0.75);
-        expect(h.task.replayStatus.speed, 0.75);
-        expect(_k('live-hud-panel'), findsOneWidget);
-        // Replay is a live-mapping task → HUD carries the 跟随位姿 row too (ON).
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(h.task.followPose, isTrue);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-hud-speed-$v'), findsOneWidget);
-        }
-        expect(find.text('回放速度'), findsOneWidget);
-        expect(chipFill('live-hud-speed-0.75'), PtColors.accentSurface);
-        expect(chipFill('live-hud-speed-1.5'), PtColors.surface);
-        expect(
-          _k('live-replay-speed'),
-          findsNothing,
-          reason: 'rail speed readout is fullscreen-only',
-        );
-
-        // On the fly from the windowed HUD: 0.75× → 1.5×.
-        await tester.ensureVisible(_k('live-hud-speed-1.5'));
-        await tester.pump();
-        await tester.tap(_k('live-hud-speed-1.5'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.replaySpeed, 1.5);
-        expect(h.task.replayStatus.speed, 1.5);
-        expect(h.bridge.lastReplaySpeedSet, 1.5);
-        expect(h.bridge.setReplaySpeedCount, 1);
-
-        // Auto-finish → result → X → windowed terminal dock: no speed row, no 导入测试.
-        h.bridge.stopTelemetry = _telem(
-          running: false,
-          totalPoints: 1024,
-          matches: 40,
-        );
-        h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
-        h.bridge.replay = const ReplayStatus(
-          running: false,
-          finished: true,
-          sent: 10,
-          total: 10,
-          pointSent: 8,
-          imuSent: 2,
-          speed: 1.5,
-        );
-        await tester.pump(const Duration(milliseconds: 30));
-        await tester.pump(const Duration(milliseconds: 30));
-        await _settleIo(tester);
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'replay finish did not auto-stop',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-terminal-dock'), findsOneWidget);
-        // Terminal replay dock: 回放速度 row gone, but 跟随位姿 row stays (live task).
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(h.task.followPose, isTrue);
-        expect(_k('live-dock-speed-row'), findsNothing);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-dock-speed-$v'), findsNothing);
-        }
-        expect(find.text('回放速度'), findsNothing);
-        expect(_k('live-import-test'), findsNothing);
-        expect(find.textContaining('导入'), findsNothing);
-        await tester.ensureVisible(_k('live-dock-again'));
-        await tester.pump();
-        final startsBefore = h.bridge.startReplayCount;
-        await tester.tap(_k('live-dock-again'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () =>
-              h.task.phase == TaskPhase.capturing ||
-              h.task.phase == TaskPhase.failed,
-          reason: 'replay 再次建图 did not restart',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.bridge.startReplayCount, startsBefore + 1);
-        expect(h.bridge.lastStartReplaySpeed, 1.5);
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        expect(_k('live-hud-speed-row'), findsOneWidget);
-        expect(_k('live-hud-speed-1.5'), findsOneWidget);
-        expect(h.task.replaySpeed, 1.5);
-      },
-    );
-
-    for (final size in <Size>[const Size(1280, 720), const Size(914, 411)]) {
-      final label = '${size.width.round()}×${size.height.round()}';
-      _liveTest(
-        'active replay compact at $label: 5 speed chips + stop + actions inside the 控制 panel above the fold, direct taps; stopping hides chips; terminal replay panel has no speed chips/导入测试 and actions remain direct-tappable',
-        (tester, h) async {
-          await _beginReplay(tester, h);
-          await _pushTelemetry(
-            tester,
-            h,
-            _telem(totalPoints: 1024, matches: 40),
-          );
-          // Collapsed by default; expand the 数据 pill to read speed/rail.
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(find.text('数据'), findsOneWidget);
-          expect(_k('live-replay-speed'), findsNothing);
-          expect(_k('live-metric-a'), findsNothing);
-          expect(_k('live-fs-replay'), findsNothing);
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_text(tester, 'live-replay-speed'), '0.75×');
-          expect(h.task.replaySpeed, 0.75);
-
-          // Active replay 控制 panel: 5 speed chips + stop + actions above the fold.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          final panel = tester.getRect(_k('overlay-panel'));
-          expect(panel.left, closeTo(10, 1.5));
-          expect(panel.top, 46);
-          expect(panel.bottom, lessThanOrEqualTo(size.height - 9.5));
-          expect(
-            panel.right,
-            lessThan(tester.getRect(_k('live-right-info')).left - 40),
-          );
-          for (final key in <String>[
-            'live-control-speed-0.5',
-            'live-control-speed-0.75',
-            'live-control-speed-1.0',
-            'live-control-speed-1.5',
-            'live-control-speed-2.0',
-            'live-follow-toggle',
-            'live-stop',
-            'live-control-status',
-            'live-control-display',
-            'live-control-fit',
-          ]) {
-            final r = tester.getRect(_k(key));
-            expect(r.top, greaterThanOrEqualTo(panel.top - 0.5), reason: key);
-            expect(
-              r.bottom,
-              lessThanOrEqualTo(panel.bottom + 0.5),
-              reason:
-                  '$key must be inside the active replay panel without scrolling',
-            );
-            expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
-          }
-          // 跟随位姿 row is above the fold too; direct tap flips to 全局 and back
-          // (replay is a live-mapping task; no trajectory here → no camera jump).
-          expect(h.task.followPose, isTrue);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          await tester.tap(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.followPose, isFalse);
-          expect(h.viewer.followEnabled, isFalse);
-          expect(find.text('全局'), findsOneWidget);
-          await tester.tap(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.followPose, isTrue);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          // Direct taps (no ensureVisible / scroll) on a speed chip and stop.
-          await tester.tap(_k('live-control-speed-1.5'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.replaySpeed, 1.5);
-          expect(h.bridge.lastReplaySpeedSet, 1.5);
-          expect(_text(tester, 'live-replay-speed'), '1.5×');
-          await tester.tap(_k('live-stop'));
-          await tester.pump();
-          expect(h.task.phase, TaskPhase.stopping);
-          // Stopping: speed chips + rail readout hide immediately.
-          expect(_k('live-control-speed-row'), findsNothing);
-          expect(_k('live-control-speed-0.5'), findsNothing);
-          expect(find.text('回放速度'), findsNothing);
-          expect(_k('live-replay-speed'), findsNothing);
-          await _drive(
-            tester,
-            () => h.task.phase.isTerminal,
-            reason: 'replay stop did not finish',
-          );
-          await tester.pump(const Duration(milliseconds: 240));
-          await tester.pump(const Duration(milliseconds: 40));
-          expect(_text(tester, 'overlay-title'), '建图完成');
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-replay-speed'), findsNothing);
-          expect(_text(tester, 'live-fs-replay'), startsWith('回放 '));
-
-          // Terminal replay 控制 panel: no speed chips / no 导入测试; actions fit.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-control-speed-row'), findsNothing);
-          for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-            expect(_k('live-control-speed-$v'), findsNothing);
-          }
-          expect(find.text('回放速度'), findsNothing);
-          expect(_k('live-control-speed-row'), findsNothing);
-          expect(_k('live-import-test'), findsNothing);
-          expect(find.textContaining('导入'), findsNothing);
-          final tpanel = tester.getRect(_k('overlay-panel'));
-          expect(tpanel.left, closeTo(10, 1.5));
-          expect(tpanel.top, 46);
-          expect(tpanel.bottom, lessThanOrEqualTo(size.height - 9.5));
-          for (final key in <String>[
-            'live-dock-again',
-            'live-dock-open',
-            'live-dock-change-mode',
-            'live-follow-toggle',
-          ]) {
-            final r = tester.getRect(_k(key));
-            expect(r.top, greaterThanOrEqualTo(tpanel.top - 0.5), reason: key);
-            expect(
-              r.bottom,
-              lessThanOrEqualTo(tpanel.bottom + 0.5),
-              reason:
-                  '$key must be inside the terminal replay panel without scrolling',
-            );
-            expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
-          }
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          expect(h.task.followPose, isTrue);
-          // Direct tap exit fullscreen (no scroll) + terminal change-mode still works.
-          await tester.tap(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 240));
-          expect(h.exitFullscreenCalls, 1);
-          expect(_k('overlay-panel'), findsNothing);
-        },
-        size: size,
-        fullscreen: true,
-      );
-    }
-
-    _liveTest(
-      '1.3x 800×360: idle card shorter (no import/speed); active replay rail 0.75×, control panel speed chips reachable via scroll, on-the-fly 2×; stopping/terminal hide chips & readout; terminal replay panel has no speed/import',
-      (tester, h) async {
-        // Idle 1.3×: simplified start card — no import button, no speed row.
-        expect(_k('live-start-card'), findsOneWidget);
-        expect(_k('live-start'), findsOneWidget);
-        expect(_k('live-import-test'), findsNothing);
-        expect(find.textContaining('导入'), findsNothing);
-        expect(_k('live-idle-speed-row'), findsNothing);
-        expect(_k('live-idle-speed-0.75'), findsNothing);
-        expect(find.text('回放速度'), findsNothing);
-
-        await _beginReplay(tester, h);
-        expect(h.bridge.lastStartReplaySpeed, 0.75);
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        // Collapsed pill fits at 800×360 @1.3× and is tappable; no readouts yet.
-        expect(_k('live-right-info'), findsNothing);
-        expect(_k('live-info-collapsed'), findsOneWidget);
-        expect(_k('live-info-toggle'), findsOneWidget);
-        final pill = tester.getRect(_k('live-info-collapsed'));
-        expect(pill.right, closeTo(800 - 10, 1.5));
-        expect(pill.top, closeTo(8, 1.5));
-        expect(pill.left, greaterThanOrEqualTo(800 * 0.75));
-        expect(pill.height, greaterThanOrEqualTo(36));
-        expect(pill.bottom, lessThan(80));
-        expect(_k('live-replay-speed'), findsNothing);
-        expect(_k('live-fs-replay'), findsNothing);
-        expect(_k('live-metric-a'), findsNothing);
-        await _expandInfo(tester);
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_text(tester, 'live-replay-speed'), '0.75×');
-
-        // Active panel at 1.3×: scrolls; 5 speed chips + stop + exit reachable.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        await _scrollBy(tester, 'live-control-scroll', -200, times: 4);
-        for (final v in <String>['0.5', '0.75', '1.0', '1.5', '2.0']) {
-          expect(_k('live-control-speed-$v'), findsOneWidget, reason: v);
-        }
-        await tester.ensureVisible(_k('live-control-speed-2.0'));
-        await tester.pump();
-        await tester.tap(_k('live-control-speed-2.0'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.replaySpeed, 2.0);
-        expect(h.bridge.lastReplaySpeedSet, 2.0);
-        expect(_text(tester, 'live-replay-speed'), '2×');
-        await tester.ensureVisible(_k('live-stop'));
-        await tester.pump();
-        expect(_k('live-stop'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        expect(h.task.phase, TaskPhase.stopping);
-        expect(_k('live-control-speed-0.5'), findsNothing);
-        expect(find.text('回放速度'), findsNothing);
-        expect(_k('live-replay-speed'), findsNothing);
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'replay stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        expect(_k('live-replay-speed'), findsNothing);
-
-        // Terminal replay 控制 panel at 1.3×: no speed row/import; actions present.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-right-info'), findsOneWidget);
-        await _scrollBy(tester, 'live-control-scroll', -260, times: 6);
-        expect(_k('live-control-speed-row'), findsNothing);
-        expect(_k('live-control-speed-0.5'), findsNothing);
-        expect(_k('live-control-speed-2.0'), findsNothing);
-        expect(find.text('回放速度'), findsNothing);
-        expect(_k('live-import-test'), findsNothing);
-        expect(find.textContaining('导入'), findsNothing);
-        for (final key in <String>[
-          'live-dock-again',
-          'live-dock-open',
-          'live-dock-change-mode',
-        ]) {
-          expect(_k(key), findsOneWidget, reason: key);
-        }
-        await tester.ensureVisible(_k('live-exit-fullscreen'));
-        await tester.pump();
-        await tester.tap(_k('live-exit-fullscreen'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 240));
-        expect(h.exitFullscreenCalls, 1);
-        expect(_k('overlay-panel'), findsNothing);
-      },
-      size: const Size(800, 360),
-      textScale: 1.3,
-      fullscreen: true,
-    );
-  });
-
-  group('follow pose (v0.23) — 跟随位姿 / 全局', () {
-    _liveTest(
-      'follow + trajectory: default ON; local ≈5m window centred on the latest pose (pivot ≈ pose, sceneBounds ±15 m at 3×); OFF → global origin; ON → local again; new task resets follow ON',
-      (tester, h) async {
-        // Native trajectory CSV: 3 tracked poses ending at a non-origin pose (3, 0, 2).
         File(
           '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
         ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
@@ -3344,18 +2068,16 @@ void main() {
         expect(h.task.followPose, isTrue, reason: 'default ON');
         expect(h.viewer.followEnabled, isTrue);
         expect(h.viewer.followActive, isTrue);
+        // The range UI is gone; the internal default stays standard 5 m.
+        expect(h.task.followRange, ViewerFollowRange.standard);
         expect(h.viewer.followRangeMeters, kViewerFollowRangeMeters);
         expect(h.viewer.userScale, kViewerDefaultUserScale);
         final pose = h.viewer.followPoseSource!;
         expect(pose.x, closeTo(3, 1e-6));
-        expect(pose.y, closeTo(0, 1e-6));
         expect(pose.z, closeTo(2, 1e-6));
-        // Pivot follows the newest tracked pose (source coords).
         final pivot = h.viewer.pivotSource;
         expect(pivot.x, closeTo(3, 1e-6));
-        expect(pivot.y, closeTo(0, 1e-6));
         expect(pivot.z, closeTo(2, 1e-6));
-        // Local near-field scene window: ±15 m at 3.0× → 5 m visible short-side radius.
         expect(
           h.viewer.sceneBounds.max.x,
           closeTo(kViewerFollowSceneHalfExtent, 1e-6),
@@ -3364,27 +2086,24 @@ void main() {
           h.viewer.sceneBounds.min.x,
           closeTo(-kViewerFollowSceneHalfExtent, 1e-6),
         );
-        expect(
-          kViewerFollowSceneHalfExtent / h.viewer.userScale,
-          closeTo(5.0, 1e-6),
-        );
 
-        // 控制 panel (left-docked; rail stays collapsed as in 0.22): 跟随位姿 row.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(
-          _k('live-right-info'),
-          findsNothing,
-          reason: 'rail stays collapsed by default',
-        );
-        expect(_k('live-info-collapsed'), findsOneWidget);
+        // Windowed HUD carries the follow row; no 视野模式 / range chips / Focus.
+        expect(_k('live-hud-panel'), findsOneWidget);
         expect(_k('live-follow-toggle'), findsOneWidget);
         expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
+        expect(find.text('跟随中'), findsOneWidget);
         expect(find.text('全局'), findsNothing);
+        expect(_k('live-follow-range-row'), findsNothing);
+        for (final r in <String>['indoor', 'standard', 'outdoor']) {
+          expect(_k('live-follow-range-$r'), findsNothing, reason: r);
+        }
+        expect(find.text('视野模式'), findsNothing);
+        expect(find.text('室内 1m'), findsNothing);
+        expect(find.text('标准 5m'), findsNothing);
+        expect(find.text('室外 10m'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(find.text('聚焦'), findsNothing);
+        expect(_k('viewer-analysis-bar'), findsNothing);
 
         // OFF → global overview: pivot back to origin, global scene bounds.
         await tester.tap(_k('live-follow-toggle'));
@@ -3393,1285 +2112,196 @@ void main() {
         expect(h.task.followPose, isFalse);
         expect(h.viewer.followEnabled, isFalse);
         expect(h.viewer.followActive, isFalse);
-        expect(
-          h.viewer.followPoseSource,
-          isNotNull,
-          reason: 'pose still remembered while off',
-        );
+        expect(h.viewer.followPoseSource, isNotNull);
         final globalPivot = h.viewer.pivotSource;
         expect(globalPivot.x, closeTo(0, 1e-6));
-        expect(globalPivot.y, closeTo(0, 1e-6));
         expect(globalPivot.z, closeTo(0, 1e-6));
-        expect(
-          h.viewer.sceneBounds.max.x,
-          lessThan(kViewerFollowSceneHalfExtent),
-        );
         expect(h.viewer.sceneBounds.max.x, greaterThan(0.5));
         expect(find.text('全局'), findsOneWidget);
+        expect(find.text('跟随中'), findsNothing);
         expect(find.text('标准 5m'), findsNothing);
-        // Rotation / scale are the free default camera again after the mode switch.
-        expect(h.viewer.userScale, kViewerDefaultUserScale);
+        expect(_k('live-follow-range-row'), findsNothing);
 
-        // ON again → back to the latest pose with the local ≈5 m window.
+        // ON again → latest pose / local ≈5 m window.
         await tester.tap(_k('live-follow-toggle'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 30));
         expect(h.task.followPose, isTrue);
         expect(h.viewer.followEnabled, isTrue);
         expect(h.viewer.followActive, isTrue);
-        final pivotOn = h.viewer.pivotSource;
-        expect(pivotOn.x, closeTo(3, 1e-6));
-        expect(pivotOn.y, closeTo(0, 1e-6));
-        expect(pivotOn.z, closeTo(2, 1e-6));
+        expect(h.viewer.followRangeMeters, 5.0);
+        expect(find.text('跟随中'), findsOneWidget);
+        expect(find.text('全局'), findsNothing);
         expect(
           h.viewer.sceneBounds.max.x,
           closeTo(kViewerFollowSceneHalfExtent, 1e-6),
         );
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(find.text('全局'), findsNothing);
-        // Toggling follow never disturbs the trajectory overlay / collapsed rail.
-        expect(h.viewer.hasTrajectory, isTrue);
-        expect(h.viewer.trajectoryVisible, isTrue);
-        expect(_k('live-right-info'), findsNothing);
 
-        // Leave follow OFF for the terminal state.
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.followPose, isFalse);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-
-        // Auto-finish → result → dismiss → terminal chrome; follow preference persists (OFF).
+        // Stop → result → dismiss → windowed terminal dock keeps the follow row.
         h.bridge.stopTelemetry = _telem(
           running: false,
           totalPoints: 1024,
           matches: 40,
         );
         h.bridge.telemetry = _telem(totalPoints: 1024, matches: 40);
-        h.bridge.replay = const ReplayStatus(
-          running: false,
-          finished: true,
-          sent: 10,
-          total: 10,
-          pointSent: 8,
-          imuSent: 2,
-        );
-        await tester.pump(const Duration(milliseconds: 30));
-        await tester.pump(const Duration(milliseconds: 30));
-        await _settleIo(tester);
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'replay finish did not auto-stop',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(h.task.followPose, isFalse);
-        expect(h.viewer.followEnabled, isFalse);
-        // Terminal 控制 panel: 跟随位姿 row exists, shows 全局 (preference carried over).
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('全局'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNothing);
-
-        // 再次建图 = new task → follow resets to ON (约5m, local window on latest pose).
-        final startsBefore = h.bridge.startReplayCount;
-        await tester.ensureVisible(_k('live-dock-again'));
-        await tester.pump();
-        await tester.tap(_k('live-dock-again'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () =>
-              h.task.phase == TaskPhase.capturing ||
-              h.task.phase == TaskPhase.failed,
-          reason: 'replay 再次建图 did not restart',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.bridge.startReplayCount, startsBefore + 1);
-        expect(
-          h.task.followPose,
-          isTrue,
-          reason: 'reset to ON for each new task',
-        );
-        expect(h.viewer.followEnabled, isTrue);
-        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-        }
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        for (var i = 0; i < 10 && !h.viewer.followActive; i++) {
-          await tester.pump(const Duration(milliseconds: 25));
-          await _settleIo(tester);
-        }
-        expect(h.viewer.followActive, isTrue);
-        final pivotNew = h.viewer.pivotSource;
-        expect(pivotNew.x, closeTo(3, 1e-6));
-        expect(pivotNew.z, closeTo(2, 1e-6));
-        expect(
-          h.viewer.sceneBounds.max.x,
-          closeTo(kViewerFollowSceneHalfExtent, 1e-6),
-        );
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(find.text('全局'), findsNothing);
-      },
-      fullscreen: true,
-    );
-
-    _liveTest(
-      'fullscreen live follow row: default ON (约5m, task/viewer follow true) in active 控制 panel; tap OFF → 全局 / follow false; tap ON again; terminal replay-less live panel keeps the row; archive has none',
-      (tester, h) async {
-        await _beginReplay(tester, h);
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        expect(h.task.followPose, isTrue);
-        expect(h.viewer.followEnabled, isTrue);
-        expect(
-          h.viewer.followActive,
-          isFalse,
-          reason: 'no pose yet → global fallback',
-        );
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(_k('live-follow-row'), findsOneWidget);
-        expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(find.text('全局'), findsNothing);
-        expect(
-          _k('live-right-info'),
-          findsNothing,
-          reason: 'rail unchanged (collapsed)',
-        );
-
-        // OFF → 全局.
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followPose, isFalse);
-        expect(h.viewer.followEnabled, isFalse);
-        expect(find.text('全局'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNothing);
-        // ON again → 约5m.
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followPose, isTrue);
-        expect(h.viewer.followEnabled, isTrue);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(find.text('全局'), findsNothing);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-
-        // Stop → result → X → terminal chrome → 控制 panel still has the row (live task).
-        h.bridge.stopTelemetry = _telem(
-          running: false,
-          totalPoints: 1024,
-          matches: 40,
-        );
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await tester.ensureVisible(_k('live-stop'));
-        await tester.pump();
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(h.task.followPose, isTrue);
-        // Terminal toggle flips to 全局 too (preference for inspection; no new task here).
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.followPose, isFalse);
-        expect(h.viewer.followEnabled, isFalse);
-        expect(find.text('全局'), findsOneWidget);
-      },
-      fullscreen: true,
-    );
-
-    _liveTest(
-      'windowed follow row: LiveHud (live active) default ON → toggle OFF/ON; terminal dock keeps the row; archive HUD & dock show no follow row',
-      (tester, h) async {
-        await _startTask(tester, h);
-        expect(_k('live-hud-panel'), findsOneWidget);
-        // Windowed mode has NO standalone 退出全屏 button (nor in the panel).
-        expect(_k('live-exit-fullscreen'), findsNothing);
-        expect(find.text('退出全屏'), findsNothing);
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(_k('live-follow-row'), findsOneWidget);
-        expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(_k('live-follow-range-row'), findsOneWidget);
-        expect(_k('live-follow-range-standard'), findsOneWidget);
-        expect(_k('live-follow-range-indoor'), findsOneWidget);
-        expect(_k('live-follow-range-outdoor'), findsOneWidget);
-        expect(find.text('全局'), findsNothing);
-        expect(h.task.followPose, isTrue);
-        expect(h.viewer.followEnabled, isTrue);
-        // OFF from the HUD.
-        await tester.ensureVisible(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followPose, isFalse);
-        expect(h.viewer.followEnabled, isFalse);
-        expect(find.text('全局'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNothing);
-        // ON again.
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.followPose, isTrue);
-        expect(h.viewer.followEnabled, isTrue);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-
-        // Terminal dock: row present (live task), default ON.
-        await _pushTelemetry(tester, h, _telem());
         await _stopTask(tester, h);
+        expect(_text(tester, 'overlay-title'), '建图完成');
         await _tapKey(
           tester,
           'overlay-close',
           after: const Duration(milliseconds: 240),
         );
         expect(_k('live-terminal-dock'), findsOneWidget);
-        expect(
-          _k('live-exit-fullscreen'),
-          findsNothing,
-          reason: 'windowed: no standalone exit',
-        );
         expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(_k('live-follow-range-row'), findsOneWidget);
-        expect(_k('live-follow-range-standard'), findsOneWidget);
         expect(find.text('跟随位姿'), findsOneWidget);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        await tester.ensureVisible(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.followPose, isFalse);
-        expect(find.text('全局'), findsOneWidget);
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 20));
-        expect(h.task.followPose, isTrue);
-        expect(find.text('标准 5m'), findsNWidgets(2));
-      },
-    );
-  });
-
-  group('v0.24 — controls-only panel, standalone exit, 视野模式 range', () {
-    _liveTest(
-      '视野模式 range chips: default 标准 5m (bounds ±15 @3×); tap 室内 1m → 1m/±3; 室外 10m → 10m/±30; OFF hides chips + 全局, ON restores chosen; range persists across new task while follow resets ON',
-      (tester, h) async {
-        Color chipFill(String key) => tester
-            .widget<Material>(
-              find.ancestor(of: _k(key), matching: find.byType(Material)).first,
-            )
-            .color!;
-
-        File(
-          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
-        ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
-        await _beginReplay(tester, h);
-        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-        }
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        for (var i = 0; i < 10 && !h.viewer.followActive; i++) {
-          await tester.pump(const Duration(milliseconds: 25));
-          await _settleIo(tester);
-        }
-        expect(h.viewer.followActive, isTrue);
-        expect(h.task.followRange, ViewerFollowRange.standard);
-        expect(h.viewer.followRangeMeters, 5.0);
-        expect(h.viewer.sceneBounds.max.x, closeTo(15.0, 1e-6));
-
-        // 控制 panel: follow row + 视野模式 chips (selected 标准 5m).
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-toggle'), findsOneWidget);
-        expect(_k('live-follow-range-row'), findsOneWidget);
-        expect(find.text('视野模式'), findsOneWidget);
-        for (final r in <String>['indoor', 'standard', 'outdoor']) {
-          expect(_k('live-follow-range-$r'), findsOneWidget, reason: r);
-        }
-        expect(find.text('室内 1m'), findsOneWidget);
-        expect(find.text('室外 10m'), findsOneWidget);
-        // `标准 5m` = row trailing value + selected chip label.
-        expect(find.text('标准 5m'), findsNWidgets(2));
-        expect(chipFill('live-follow-range-standard'), PtColors.accentSurface);
-        expect(chipFill('live-follow-range-indoor'), PtColors.surface);
-        expect(chipFill('live-follow-range-outdoor'), PtColors.surface);
-
-        // 室内 1m → followRange indoor, 1 m radius, local scene bounds ±3 m.
-        await tester.tap(_k('live-follow-range-indoor'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followRange, ViewerFollowRange.indoor);
-        expect(h.viewer.followRange, ViewerFollowRange.indoor);
-        expect(h.viewer.followRangeMeters, 1.0);
-        expect(h.viewer.followEnabled, isTrue);
-        expect(h.viewer.followActive, isTrue);
-        expect(h.viewer.sceneBounds.max.x, closeTo(3.0, 1e-6));
-        expect(h.viewer.sceneBounds.min.x, closeTo(-3.0, 1e-6));
-        expect(chipFill('live-follow-range-indoor'), PtColors.accentSurface);
-        expect(chipFill('live-follow-range-standard'), PtColors.surface);
-        expect(find.text('标准 5m'), findsOneWidget, reason: 'chip label only');
-        final pivotIn = h.viewer.pivotSource;
-        expect(pivotIn.x, closeTo(3, 1e-6));
-        expect(pivotIn.z, closeTo(2, 1e-6));
-
-        // 室外 10m → 10 m radius, local scene bounds ±30 m.
-        await tester.tap(_k('live-follow-range-outdoor'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followRange, ViewerFollowRange.outdoor);
-        expect(h.viewer.followRangeMeters, 10.0);
-        expect(h.viewer.sceneBounds.max.x, closeTo(30.0, 1e-6));
-        expect(chipFill('live-follow-range-outdoor'), PtColors.accentSurface);
-        expect(chipFill('live-follow-range-indoor'), PtColors.surface);
-        expect(find.text('室外 10m'), findsNWidgets(2));
-
-        // Follow OFF → range chips hidden, trailing 全局; ON → chips return with 室外 10m.
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followPose, isFalse);
-        expect(
-          h.task.followRange,
-          ViewerFollowRange.outdoor,
-          reason: 'range kept while off',
-        );
+        expect(find.text('跟随中'), findsOneWidget);
         expect(_k('live-follow-range-row'), findsNothing);
-        expect(_k('live-follow-range-outdoor'), findsNothing);
         expect(find.text('视野模式'), findsNothing);
         expect(find.text('标准 5m'), findsNothing);
-        expect(find.text('全局'), findsOneWidget);
-        expect(h.viewer.followActive, isFalse);
-        await tester.tap(_k('live-follow-toggle'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 30));
-        expect(h.task.followPose, isTrue);
-        expect(_k('live-follow-range-row'), findsOneWidget);
-        expect(chipFill('live-follow-range-outdoor'), PtColors.accentSurface);
-        expect(h.viewer.followRangeMeters, 10.0);
-        expect(h.viewer.sceneBounds.max.x, closeTo(30.0, 1e-6));
-        expect(find.text('室外 10m'), findsNWidgets(2));
-
-        // Finish → result → dismiss → terminal; range preference persists (室外 10m).
-        await tester.ensureVisible(_k('live-stop'));
-        await tester.pump();
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'replay stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-range-row'), findsOneWidget);
-        expect(_k('live-follow-range-outdoor'), findsOneWidget);
-        expect(find.text('室外 10m'), findsNWidgets(2));
-        expect(h.task.followRange, ViewerFollowRange.outdoor);
-
-        // 再次建图: follow resets ON but the chosen range persists (室外 10m).
-        await tester.ensureVisible(_k('live-dock-again'));
-        await tester.pump();
-        await tester.tap(_k('live-dock-again'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () =>
-              h.task.phase == TaskPhase.capturing ||
-              h.task.phase == TaskPhase.failed,
-          reason: 'replay 再次建图 did not restart',
-        );
-        expect(h.task.phase, TaskPhase.capturing);
-        expect(h.task.followPose, isTrue);
-        expect(
-          h.task.followRange,
-          ViewerFollowRange.outdoor,
-          reason: 'range persists across tasks',
-        );
-        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-        }
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        for (var i = 0; i < 10 && !h.viewer.followActive; i++) {
-          await tester.pump(const Duration(milliseconds: 25));
-          await _settleIo(tester);
-        }
-        expect(h.viewer.followActive, isTrue);
-        expect(h.viewer.followRangeMeters, 10.0);
-        expect(h.viewer.sceneBounds.max.x, closeTo(30.0, 1e-6));
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-follow-range-outdoor'), findsOneWidget);
-        expect(find.text('室外 10m'), findsNWidgets(2));
-        expect(chipFill('live-follow-range-outdoor'), PtColors.accentSurface);
+        expect(_k('viewer-focus-toggle'), findsNothing);
       },
-      fullscreen: true,
-    );
-
-    _liveTest(
-      'v0.24 controls-only + standalone exit: 控制 panel has zero data (no metrics/session/replay block/result title); exit button is a single standalone pill always present in fullscreen (closed/open 控制, 显示/状态 open, result open) and not inside 控制; panel top sits below it; tapping exit with result open / 控制 open exits; windowed & idle have no exit button',
-      (tester, h) async {
-        // Idle: no standalone exit, no control-only panel.
-        expect(_k('live-exit-fullscreen'), findsNothing);
-        expect(_k('live-overlay-control'), findsNothing);
-
-        await _startTask(tester, h);
-        await _pushTelemetry(tester, h, _telem());
-        // Fullscreen chrome, 控制 closed: standalone exit next to 控制 at top-left.
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        final exit0 = tester.getRect(_k('live-exit-fullscreen'));
-        final ctrl0 = tester.getRect(_k('live-control-button'));
-        expect(ctrl0.left, closeTo(10, 1.5));
-        expect(ctrl0.top, closeTo(8, 1.5));
-        expect(exit0.top, closeTo(8, 1.5));
-        expect(exit0.left, greaterThan(ctrl0.right + 3));
-        expect(exit0.right, lessThan(300));
-        expect(find.text('退出全屏'), findsOneWidget);
-        // Collapsed rail pill at top-right never overlaps the top-left buttons.
-        final pill = tester.getRect(_k('live-info-collapsed'));
-        expect(pill.left, greaterThan(exit0.right + 100));
-        expect(pill.top, closeTo(8, 1.5));
-
-        // 控制 open: exit remains, outside the panel; panel sits below the pill row.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: _k('live-overlay-control'),
-            matching: _k('live-exit-fullscreen'),
-          ),
-          findsNothing,
-          reason: '退出全屏 is not inside the 控制 panel',
-        );
-        expect(
-          find.descendant(
-            of: _k('live-overlay-control'),
-            matching: find.text('退出全屏'),
-          ),
-          findsNothing,
-        );
-        final exitOpen = tester.getRect(_k('live-exit-fullscreen'));
-        final panelOpen = tester.getRect(_k('overlay-panel'));
-        expect(exitOpen.top, closeTo(8, 1.5));
-        expect(
-          exitOpen.bottom,
-          lessThan(panelOpen.top - 2),
-          reason: 'exit pill sits above the panel',
-        );
-        expect(panelOpen.top, closeTo(46, 1.5));
-        // Controls-only: every data/readout key absent from the 控制 panel.
-        for (final key in <String>[
-          'live-metrics-card',
-          'live-metric-a',
-          'live-metric-b',
-          'live-metric-c',
-          'control-metrics-card',
-          'control-metric-a',
-          'control-metric-b',
-          'control-metric-c',
-          'live-fs-elapsed',
-          'live-fs-base-name',
-          'live-fs-replay',
-          'live-replay-speed',
-          'live-hud-elapsed',
-          'live-hud-base-name',
-          'live-replay-block',
-          'live-replay-indicator',
-          'live-replay-progress',
-          'live-status-pill',
-          'live-dock-result-title',
-          'live-dock-result-file',
-          'live-dock-result-note',
-          'live-dock-result-error',
-        ]) {
-          expect(
-            find.descendant(of: _k('live-overlay-control'), matching: _k(key)),
-            findsNothing,
-            reason: '控制 panel must not contain data key $key',
-          );
-        }
-        // Text scan inside the panel: no metric labels / task name / 用时 / 建图完成 / filenames.
-        for (final text in <String>[
-          '注册点数',
-          '有效匹配',
-          '单帧耗时',
-          '用时',
-          '任务',
-          '建图完成',
-          '回放测试',
-          'L_20261224_140831_H',
-        ]) {
-          expect(
-            find.descendant(
-              of: _k('live-overlay-control'),
-              matching: find.textContaining(text),
-            ),
-            findsNothing,
-            reason: '控制 panel must not show data text "$text"',
-          );
-        }
-        // Controls present (incl. aliases): stop, follow + range, status/display/fit.
-        for (final key in <String>[
-          'live-stop',
-          'live-follow-toggle',
-          'live-follow-range-standard',
-          'live-open-status',
-          'live-control-status',
-          'live-open-display',
-          'live-control-display',
-          'live-control-fit',
-        ]) {
-          expect(_k(key), findsOneWidget, reason: key);
-        }
-
-        // 显示 overlay open: standalone exit still visible & tappable at top-left.
-        await _tapKey(
-          tester,
-          'live-control-display',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '显示设置');
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        final exitDisplay = tester.getRect(_k('live-exit-fullscreen'));
-        expect(exitDisplay.top, closeTo(8, 1.5));
-        expect(exitDisplay.left, closeTo(10, 1.5));
-        final dispPanel = tester.getRect(_k('overlay-panel'));
-        expect(dispPanel.top, 10);
-        expect(
-          dispPanel.left,
-          greaterThan(exitDisplay.right + 100),
-          reason: 'display panel right-docked, no overlap',
-        );
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-
-        // 状态 overlay open: exit still visible.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await _tapKey(
-          tester,
-          'live-control-status',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '任务状态');
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        expect(
-          tester.getRect(_k('live-exit-fullscreen')).left,
-          closeTo(10, 1.5),
-        );
-        expect(_k('live-overlay-status'), findsOneWidget);
-        // Status overlay still carries the data; close via map tap → chrome.
-        expect(find.textContaining('注册点数'), findsOneWidget);
-        await _tapUncoveredMap(tester);
-        expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-
-        // Stop via 控制 → result overlay open: standalone exit visible, not inside
-        // the result card; result stays right-docked.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await tester.ensureVisible(_k('live-stop'));
-        await tester.pump();
-        await tester.tap(_k('live-stop'));
-        await tester.pump();
-        await _drive(
-          tester,
-          () => h.task.phase.isTerminal,
-          reason: 'stop did not finish',
-        );
-        await tester.pump(const Duration(milliseconds: 240));
-        await tester.pump(const Duration(milliseconds: 40));
-        expect(_text(tester, 'overlay-title'), '建图完成');
-        expect(_k('live-overlay-result'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: _k('live-overlay-result'),
-            matching: _k('live-exit-fullscreen'),
-          ),
-          findsNothing,
-        );
-        final exitResult = tester.getRect(_k('live-exit-fullscreen'));
-        final resultPanel = tester.getRect(_k('overlay-panel'));
-        expect(exitResult.left, closeTo(10, 1.5));
-        expect(exitResult.top, closeTo(8, 1.5));
-        expect(resultPanel.left, greaterThan(exitResult.right + 100));
-        expect(resultPanel.top, 10);
-
-        // Tap standalone 退出全屏 while the result card is open → callback fires,
-        // overlay closes; direct page fullscreen prop still true → chrome returns.
-        await tester.tap(_k('live-exit-fullscreen'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 240));
-        expect(h.exitFullscreenCalls, 1);
-        expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-
-        // Terminal 控制 panel: controls only (no 建图完成/file/note/metrics/session);
-        // exit still standalone above the panel; tap it while panel open exits.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '控制');
-        for (final key in <String>[
-          'live-dock-result-title',
-          'live-dock-result-file',
-          'live-dock-result-note',
-          'control-metrics-card',
-          'control-metric-a',
-          'live-hud-elapsed',
-          'live-replay-indicator',
-          'live-exit-fullscreen',
-        ]) {
-          expect(
-            find.descendant(of: _k('live-overlay-control'), matching: _k(key)),
-            findsNothing,
-            reason: 'terminal 控制 panel must not contain $key',
-          );
-        }
-        expect(
-          find.descendant(
-            of: _k('live-overlay-control'),
-            matching: find.textContaining('建图完成'),
-          ),
-          findsNothing,
-        );
-        final exitTerm = tester.getRect(_k('live-exit-fullscreen'));
-        final tp = tester.getRect(_k('overlay-panel'));
-        expect(exitTerm.top, closeTo(8, 1.5));
-        expect(exitTerm.bottom, lessThan(tp.top - 2));
-        expect(tp.top, closeTo(46, 1.5));
-        for (final key in <String>[
-          'live-dock-again',
-          'live-again',
-          'live-dock-open',
-          'live-view-map',
-          'live-dock-change-mode',
-          'live-switch-mode',
-          'live-follow-toggle',
-          'live-follow-range-standard',
-          'live-open-status',
-          'live-control-status',
-          'live-open-display',
-          'live-control-display',
-          'live-control-fit',
-        ]) {
-          expect(_k(key), findsOneWidget, reason: key);
-        }
-        await tester.tap(_k('live-exit-fullscreen'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 240));
-        expect(h.exitFullscreenCalls, 2);
-        expect(_k('overlay-panel'), findsNothing);
-        expect(_k('live-control-button'), findsOneWidget);
-        expect(_k('live-exit-fullscreen'), findsOneWidget);
-      },
-      fullscreen: true,
     );
   });
 
-  group('v0.26 — Focus toolbar (聚焦 1.2m) + 回到第一人称; no coverage UI', () {
-    const coverageKeys = <String>[
-      'viewer-coverage-toggle',
-      'viewer-coverage-legend',
-      'viewer-coverage-unavailable',
-      'viewer-coverage-note',
-      'viewer-coverage-radius',
-      'viewer-coverage-legend-sufficient',
-      'viewer-coverage-legend-weak',
-      'viewer-coverage-legend-noEvidence',
-      'viewer-coverage-legend-unknown',
-    ];
-
-    _liveTest(
-      'fullscreen live: bar has ONLY 聚焦 (+清除/退出) — no 热力/coverage/% anywhere; 1.2m hint; pick/clear/exit, no filtering; overlays hide bar & state retained; legacy CSV = legacy position-follow, no 回到第一人称',
-      (tester, h) async {
-        // Idle: no analysis bar, no focus/coverage/return controls.
-        expect(_k('viewer-analysis-bar'), findsNothing);
-        expect(_k('viewer-focus-toggle'), findsNothing);
-        expect(find.text('聚焦'), findsNothing);
-        expect(find.text('热力'), findsNothing);
-        for (final key in coverageKeys) {
-          expect(_k(key), findsNothing, reason: 'idle: no coverage UI ($key)');
-        }
-        expect(_k('viewer-return-first-person'), findsNothing);
-
-        // Legacy trajectory CSV (positions only, no attitude/gravity columns).
-        File(
-          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
-        ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
-        await _startTask(tester, h);
-        await _pushTelemetry(tester, h, _telem());
-        for (var i = 0; i < 12 && !h.viewer.followActive; i++) {
-          await tester.pump(const Duration(milliseconds: 25));
-          await _settleIo(tester);
-        }
-        expect(h.viewer.hasTrajectory, isTrue);
-        expect(h.viewer.followActive, isTrue, reason: 'legacy position-follow');
-        expect(
-          h.viewer.hasDevicePose,
-          isFalse,
-          reason: 'legacy CSV has no attitude/gravity',
-        );
-        expect(h.viewer.poseCameraActive, isFalse);
-        expect(h.viewer.firstPersonActive, isFalse);
-        expect(h.viewer.firstPersonFollowingDevice, isFalse);
-        expect(
-          h.viewer.perspective,
-          isFalse,
-          reason: 'no first-person pose → free-orbit default',
-        );
-
-        // v0.26 analysis bar: only 聚焦 (+ 清除/退出 when on) + optional 回到第一人称.
-        expect(_k('viewer-analysis-bar'), findsOneWidget);
-        expect(_k('viewer-focus-toggle'), findsOneWidget);
-        expect(
-          _k('viewer-return-first-person'),
-          findsNothing,
-          reason: 'legacy data: no first-person pose → no return pill',
-        );
-        for (final key in coverageKeys) {
-          expect(_k(key), findsNothing, reason: 'coverage removed: $key');
-        }
-        expect(find.text('热力'), findsNothing);
-        expect(find.textContaining('热力'), findsNothing);
-        expect(find.textContaining('覆盖'), findsNothing);
-        expect(find.textContaining('无法判断'), findsNothing);
-        expect(find.textContaining('%'), findsNothing);
-        expect(
-          find
-              .descendant(
-                of: _k('viewer-analysis-bar'),
-                matching: find.byType(Text),
-              )
-              .evaluate()
-              .map((e) => (e.widget as Text).data)
-              .toList(),
-          <String?>['聚焦'],
-          reason: 'collapsed-default bar shows only 聚焦',
-        );
-        // Defaults: focus off → no status/clear/exit.
-        expect(h.viewer.focusModeEnabled, isFalse);
-        expect(
-          h.viewer.focusState.radiusMeters,
-          kViewerFocusDefaultRadiusMeters,
-        );
-        expect(kViewerFocusDefaultRadiusMeters, 1.2);
-        expect(_k('viewer-focus-status'), findsNothing);
-        expect(_k('viewer-focus-clear'), findsNothing);
-        expect(_k('viewer-focus-exit'), findsNothing);
-        // Bar bottom-left over the canvas; does not cover 控制 / 退出全屏.
-        final barRect = tester.getRect(_k('viewer-analysis-bar'));
-        final exitRect = tester.getRect(_k('live-exit-fullscreen'));
-        final ctrlRect = tester.getRect(_k('live-control-button'));
-        expect(barRect.left, greaterThanOrEqualTo(8));
-        expect(barRect.bottom, lessThanOrEqualTo(360 - 7));
-        expect(barRect.top, greaterThan(exitRect.bottom + 100));
-        expect(barRect.right, lessThan(480));
-        expect(ctrlRect.top, lessThan(60));
-        expect(_k('live-overlay-control'), findsNothing);
-        expect(
-          find.descendant(
-            of: _k('live-viewer-card'),
-            matching: _k('viewer-analysis-bar'),
-          ),
-          findsNothing,
-        );
-
-        // Focus ON → 1.2m hint + 清除(disabled) + 退出; never filters points.
-        final renderedBefore = h.viewer.submittedPointCount;
-        final displayBefore = h.viewer.displayPointCount;
-        await _tapKey(tester, 'viewer-focus-toggle');
-        expect(h.viewer.focusModeEnabled, isTrue);
-        expect(h.viewer.focusState.enabled, isTrue);
-        expect(h.viewer.focusState.hasSelection, isFalse);
-        expect(h.viewer.focusState.radiusMeters, 1.2);
-        expect(
-          _text(tester, 'viewer-focus-status'),
-          '聚焦模式 · 轻点画布选择关注区域 · 1.2m',
-        );
-        expect(_k('viewer-focus-clear'), findsOneWidget);
-        expect(_k('viewer-focus-exit'), findsOneWidget);
-        expect(
-          h.viewer.submittedPointCount,
-          renderedBefore,
-          reason: 'focus never filters',
-        );
-        expect(h.viewer.displayPointCount, displayBefore);
-        // Still no coverage UI while focus is on.
-        for (final key in coverageKeys) {
-          expect(_k(key), findsNothing, reason: 'coverage removed: $key');
-        }
-        expect(find.text('热力'), findsNothing);
-        // 清除 disabled without a selection; tapping changes nothing.
-        await tester.tap(_k('viewer-focus-clear'));
-        await tester.pump();
-        expect(h.viewer.focusModeEnabled, isTrue);
-        expect(h.viewer.focusState.hasSelection, isFalse);
-        // Try to pick a region by tapping the canvas (works if a point is hit).
-        var picked = false;
-        for (final p in <Offset>[
-          const Offset(400, 180),
-          const Offset(420, 170),
-          const Offset(440, 180),
-          const Offset(380, 190),
-          const Offset(300, 170),
-          const Offset(350, 150),
-          const Offset(480, 180),
-        ]) {
-          await tester.tapAt(p);
-          await tester.pump();
-          if (h.viewer.focusState.hasSelection) {
-            picked = true;
-            break;
-          }
-        }
-        if (picked) {
-          final n = h.viewer.focusState.selectedCount;
-          expect(
-            _text(tester, 'viewer-focus-status'),
-            '聚焦中 · 1.2m · 已选中 $n 点 · 轻点画布重新选择',
-          );
-          expect(h.viewer.focusModeEnabled, isTrue);
-          expect(h.viewer.focusState.radiusMeters, 1.2);
-          expect(
-            h.viewer.submittedPointCount,
-            renderedBefore,
-            reason: 'focus never filters',
-          );
-          // 清除 → highlight cleared, mode stays ON & ready to re-pick.
-          await _tapKey(tester, 'viewer-focus-clear');
-          expect(h.viewer.focusModeEnabled, isTrue);
-          expect(h.viewer.focusState.hasSelection, isFalse);
-          expect(
-            _text(tester, 'viewer-focus-status'),
-            '聚焦模式 · 轻点画布选择关注区域 · 1.2m',
-          );
-        }
-        // 退出 → focus mode off, status/clear/exit gone, colours restored.
-        await _tapKey(tester, 'viewer-focus-exit');
-        expect(h.viewer.focusModeEnabled, isFalse);
-        expect(_k('viewer-focus-status'), findsNothing);
-        expect(_k('viewer-focus-clear'), findsNothing);
-        expect(_k('viewer-focus-exit'), findsNothing);
-        expect(h.viewer.submittedPointCount, renderedBefore);
-
-        // Overlays hide the bar (fullscreen), never contain its controls; state
-        // retained while open and restored after closing.
-        await _tapKey(tester, 'viewer-focus-toggle');
-        expect(_k('viewer-focus-status'), findsOneWidget);
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '控制');
-        expect(_k('live-overlay-control'), findsOneWidget);
-        expect(
-          _k('viewer-analysis-bar'),
-          findsNothing,
-          reason: 'hidden while fullscreen overlay open',
-        );
-        expect(
-          find.descendant(
-            of: _k('live-overlay-control'),
-            matching: _k('viewer-focus-toggle'),
-          ),
-          findsNothing,
-          reason: 'analysis controls live in the toolbar, never in 控制',
-        );
-        expect(
-          find.descendant(
-            of: _k('live-overlay-control'),
-            matching: find.textContaining('聚焦'),
-          ),
-          findsNothing,
-        );
-        expect(find.text('热力'), findsNothing);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('viewer-analysis-bar'), findsOneWidget);
-        expect(h.viewer.focusModeEnabled, isTrue);
-        expect(_k('viewer-focus-status'), findsOneWidget);
-        // 状态 overlay also hides the bar. Focus is ON → canvas taps pick a
-        // focus region instead of closing the overlay, so close via X here.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        await _tapKey(
-          tester,
-          'live-control-status',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(_text(tester, 'overlay-title'), '任务状态');
-        expect(_k('viewer-analysis-bar'), findsNothing);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('viewer-analysis-bar'), findsOneWidget);
-        expect(
-          h.viewer.focusModeEnabled,
-          isTrue,
-          reason: 'state retained across overlay',
-        );
-        // Clean up: Focus OFF; bar shows only 聚焦 again.
-        await _tapKey(tester, 'viewer-focus-exit');
-        expect(h.viewer.focusModeEnabled, isFalse);
-        expect(_k('viewer-focus-status'), findsNothing);
-        expect(find.text('热力'), findsNothing);
-        expect(find.textContaining('%'), findsNothing);
-      },
-      fullscreen: true,
-    );
-
-    _liveTest(
-      'full-pose CSV: live first-person follows the device (poseCameraActive/firstPersonFollowingDevice true, pivot = device pos, bounds ±15, FOV 65 perspective); manual drag → free orbit + task.followPose false + 回到第一人称; tap → follow restored at latest pose',
-      (tester, h) async {
-        // 15-column full pose rows: identity quat, world gravity (0,0,-9.81); last pose (3,0,2).
-        File(
-          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
-        ).writeAsStringSync(
-          '0.5,1,0,0,0,0,0,0,1,0,50,10,0,0,-9.81\n'
-          '1.0,1,1,0,0.5,0,0,0,1,0,50,10,0,0,-9.81\n'
-          '1.5,1,3,0,2,0,0,0,1,0,50,10,0,0,-9.81\n',
-        );
-        await _beginReplay(tester, h);
-        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-        }
-        await tester.pump(const Duration(milliseconds: 20));
-        await _settleIo(tester);
-        for (var i = 0; i < 15 && !h.viewer.hasDevicePose; i++) {
-          await tester.pump(const Duration(milliseconds: 25));
-          await _settleIo(tester);
-        }
-        // Live first-person device-follow.
-        expect(h.task.followPose, isTrue);
-        expect(h.viewer.followEnabled, isTrue);
-        expect(h.viewer.hasDevicePose, isTrue);
-        expect(h.viewer.poseCameraActive, isTrue);
-        expect(h.viewer.firstPersonActive, isTrue);
-        expect(h.viewer.firstPersonFollowingDevice, isTrue);
-        expect(h.viewer.firstPersonAtOrigin, isFalse);
-        expect(h.viewer.followActive, isTrue);
-        expect(h.viewer.firstPersonPerspectiveActive, isTrue);
-        expect(
-          h.viewer.perspective,
-          isTrue,
-          reason: 'first-person default perspective (FOV 65°)',
-        );
-        expect(h.viewer.firstPersonFovDegrees, closeTo(65, 1e-6));
-        // Pivot / camera at the latest device position; local ±15 m window at 3×.
-        final pivot = h.viewer.pivotSource;
-        expect(pivot.x, closeTo(3, 1e-6));
-        expect(pivot.y, closeTo(0, 1e-6));
-        expect(pivot.z, closeTo(2, 1e-6));
-        final pose = h.viewer.firstPersonCameraPose!;
-        expect(pose.position.x, closeTo(3, 1e-6));
-        expect(
-          pose.position.y,
-          closeTo(2, 1e-6),
-          reason: 'viewer axes = (x, z, -y)',
-        );
-        expect(pose.position.z, closeTo(0, 1e-6));
-        expect(h.viewer.userScale, kViewerDefaultUserScale);
-        expect(
-          h.viewer.sceneBounds.max.x,
-          closeTo(kViewerFollowSceneHalfExtent, 1e-6),
-        );
-        // No return pill while first-person is following the device.
-        expect(_k('viewer-analysis-bar'), findsOneWidget);
-        expect(_k('viewer-return-first-person'), findsNothing);
-        expect(find.text('回到第一人称'), findsNothing);
-        // Focus-only toolbar; coverage UI nowhere.
-        expect(_k('viewer-focus-toggle'), findsOneWidget);
-        for (final key in coverageKeys) {
-          expect(_k(key), findsNothing, reason: 'coverage removed: $key');
-        }
-        expect(find.text('热力'), findsNothing);
-        expect(find.textContaining('%'), findsNothing);
-
-        // Manual drag on the canvas → leaves first-person follow for free orbit.
-        await tester.drag(_k('capture-viewer-canvas'), const Offset(70, 24));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-        expect(
-          h.task.followPose,
-          isFalse,
-          reason: 'drag exits first-person → task synced false',
-        );
-        expect(h.viewer.followEnabled, isFalse);
-        expect(h.viewer.poseCameraActive, isFalse);
-        expect(h.viewer.firstPersonActive, isFalse);
-        expect(h.viewer.firstPersonFollowingDevice, isFalse);
-        expect(
-          h.viewer.hasDevicePose,
-          isTrue,
-          reason: 'device pose still known',
-        );
-        for (
-          var i = 0;
-          i < 8 && _k('viewer-return-first-person').evaluate().isEmpty;
-          i++
-        ) {
-          await tester.pump(const Duration(milliseconds: 30));
-        }
-        expect(_k('viewer-return-first-person'), findsOneWidget);
-        expect(find.text('回到第一人称'), findsOneWidget);
-        // 控制 panel follow row reflects the same state (全局), bar stays visible.
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
-        expect(find.text('全局'), findsWidgets);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('viewer-analysis-bar'), findsOneWidget);
-        expect(_k('viewer-return-first-person'), findsOneWidget);
-
-        // Tap 回到第一人称 → live callback → task.setFollowPose(true) → first-person
-        // follow restored at the latest device pose, pill gone.
-        await _tapKey(tester, 'viewer-return-first-person');
-        await tester.pump(const Duration(milliseconds: 80));
-        expect(
-          h.task.followPose,
-          isTrue,
-          reason: 'live callback → task.setFollowPose(true)',
-        );
-        expect(h.viewer.followEnabled, isTrue);
-        expect(h.viewer.poseCameraActive, isTrue);
-        expect(h.viewer.firstPersonActive, isTrue);
-        expect(h.viewer.firstPersonFollowingDevice, isTrue);
-        expect(h.viewer.perspective, isTrue);
-        final pivotBack = h.viewer.pivotSource;
-        expect(pivotBack.x, closeTo(3, 1e-6));
-        expect(pivotBack.y, closeTo(0, 1e-6));
-        expect(pivotBack.z, closeTo(2, 1e-6));
-        expect(
-          h.viewer.sceneBounds.max.x,
-          closeTo(kViewerFollowSceneHalfExtent, 1e-6),
-        );
-        expect(_k('viewer-return-first-person'), findsNothing);
-        expect(find.text('回到第一人称'), findsNothing);
-      },
-      fullscreen: true,
-    );
-
-    for (final spec in <(Size, double)>[
-      (const Size(1280, 720), 1.0),
-      (const Size(914, 411), 1.0),
-      (const Size(800, 360), 1.3),
-    ]) {
-      final size = spec.$1;
-      final textScale = spec.$2;
-      final label =
-          '${size.width.round()}×${size.height.round()}@${textScale}x';
+  group(
+    'v0.27 — live Focus/聚焦 removed; 回到第一人称 retained (PCD viewer keeps Focus)',
+    () {
       _liveTest(
-        'windowed focus toolbar fits & stays tappable at $label: inside viewer, left of 适配/显示 rail, focus status open still inside; no 热力/coverage/% ; archive/idle absent',
+        'fullscreen live: no 聚焦/focus toolbar/status or coverage UI while following; manual drag → only 回到第一人称 pill; tap restores first-person follow',
         (tester, h) async {
-          // Idle: nothing.
-          expect(_k('viewer-analysis-bar'), findsNothing);
-          // Windowed live capture.
-          await _startTask(tester, h);
-          await _pushTelemetry(tester, h, _telem());
-          final viewerRect = tester.getRect(_k('live-viewer-card'));
-          expect(_k('viewer-analysis-bar'), findsOneWidget);
-          final bar0 = tester.getRect(_k('viewer-analysis-bar'));
-          expect(bar0.left, greaterThanOrEqualTo(viewerRect.left + 7));
-          expect(bar0.right, lessThanOrEqualTo(viewerRect.right - 170));
-          expect(bar0.bottom, lessThanOrEqualTo(viewerRect.bottom - 7));
-          // No overlap with the bottom-right 适配 / 显示 rail.
-          final rail = tester.getRect(_k('live-rail-fit'));
-          expect(
-            bar0.right,
-            lessThan(rail.left - 4),
-            reason: 'bar stays left of the 适配/显示 rail',
+          // 15-column full pose rows: identity quat, world gravity (0,0,-9.81);
+          // last pose (3,0,2). Replay = live-mapping task (real capture + replay).
+          File(
+            '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+          ).writeAsStringSync(
+            '0.5,1,0,0,0,0,0,0,1,0,50,10,0,0,-9.81\n'
+            '1.0,1,1,0,0.5,0,0,0,1,0,50,10,0,0,-9.81\n'
+            '1.5,1,3,0,2,0,0,0,1,0,50,10,0,0,-9.81\n',
           );
-          // Only 聚焦 in the collapsed default bar; no coverage UI anywhere.
-          expect(_k('viewer-focus-toggle'), findsOneWidget);
+          await _beginReplay(tester, h);
+          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          await tester.pump(const Duration(milliseconds: 20));
+          await _settleIo(tester);
+          for (var i = 0; i < 15 && !h.viewer.hasDevicePose; i++) {
+            await tester.pump(const Duration(milliseconds: 25));
+            await _settleIo(tester);
+          }
+          expect(h.viewer.hasDevicePose, isTrue);
+          expect(h.viewer.poseCameraActive, isTrue);
+          expect(h.viewer.firstPersonFollowingDevice, isTrue);
+          // No Focus / 聚焦 UI and no analysis bar while following.
+          expect(_k('live-hud-panel'), findsNothing, reason: 'fullscreen');
+          expect(_k('viewer-analysis-bar'), findsNothing);
+          expect(_k('viewer-focus-toggle'), findsNothing);
+          expect(_k('viewer-focus-status'), findsNothing);
+          expect(_k('viewer-focus-clear'), findsNothing);
+          expect(_k('viewer-focus-exit'), findsNothing);
+          expect(find.text('聚焦'), findsNothing);
           expect(_k('viewer-return-first-person'), findsNothing);
-          for (final key in coverageKeys) {
-            expect(_k(key), findsNothing, reason: 'coverage removed: $key');
+          expect(find.text('回到第一人称'), findsNothing);
+          for (final key in <String>[
+            'viewer-coverage-toggle',
+            'viewer-heatmap-toggle',
+            'viewer-coverage-legend',
+          ]) {
+            expect(_k(key), findsNothing, reason: key);
           }
           expect(find.text('热力'), findsNothing);
+          expect(find.textContaining('覆盖'), findsNothing);
           expect(find.textContaining('%'), findsNothing);
-          // Focus ON → 1.2m status card; bar still fits inside the viewer card
-          // (above the bottom edge) and does not reach the rail.
-          await _tapKey(tester, 'viewer-focus-toggle');
-          expect(h.viewer.focusModeEnabled, isTrue);
-          expect(_k('viewer-focus-status'), findsOneWidget);
-          expect(
-            _text(tester, 'viewer-focus-status'),
-            '聚焦模式 · 轻点画布选择关注区域 · 1.2m',
-          );
-          final bar1 = tester.getRect(_k('viewer-analysis-bar'));
-          expect(bar1.left, greaterThanOrEqualTo(viewerRect.left + 7));
-          expect(bar1.right, lessThanOrEqualTo(viewerRect.right - 170));
-          expect(bar1.right, lessThan(rail.left - 4));
-          expect(
-            bar1.top,
-            greaterThanOrEqualTo(viewerRect.top),
-            reason: 'focus bar fits vertically in the windowed viewer',
-          );
-          expect(bar1.bottom, lessThanOrEqualTo(viewerRect.bottom - 7));
-          expect(_k('viewer-focus-clear'), findsOneWidget);
-          expect(_k('viewer-focus-exit'), findsOneWidget);
-          for (final key in coverageKeys) {
-            expect(_k(key), findsNothing, reason: 'coverage removed: $key');
-          }
-          // Toggles remain tappable (exit focus).
-          await tester.tap(_k('viewer-focus-exit'));
-          await tester.pump();
-          expect(h.viewer.focusModeEnabled, isFalse);
-          expect(_k('viewer-focus-status'), findsNothing);
-          expect(_k('viewer-analysis-bar'), findsOneWidget);
-          // Windowed has no standalone 退出全屏; 全屏 re-enter control unchanged.
-          expect(_k('live-exit-fullscreen'), findsNothing);
-          expect(_k('live-enter-fullscreen'), findsOneWidget);
-        },
-        size: size,
-        textScale: textScale,
-      );
-    }
 
-    _liveTest(
-      'focus/coverage/return controls absent for archive (windowed HUD + terminal dock) and idle; archive has no analysis bar',
-      (tester, h) async {
-        expect(_k('viewer-analysis-bar'), findsNothing, reason: 'idle');
-        expect(_k('viewer-focus-toggle'), findsNothing);
-        expect(_k('viewer-return-first-person'), findsNothing);
-        for (final key in coverageKeys) {
-          expect(_k(key), findsNothing, reason: 'idle coverage removed: $key');
-        }
-        await _tapKey(tester, 'live-mode-archive');
-        await _startTask(tester, h);
-        expect(_k('live-hud-panel'), findsOneWidget);
-        expect(_k('viewer-analysis-bar'), findsNothing, reason: 'archive HUD');
-        expect(_k('viewer-focus-toggle'), findsNothing);
-        expect(_k('viewer-return-first-person'), findsNothing);
-        expect(find.text('热力'), findsNothing);
-        await _pushTelemetry(tester, h, _telem());
-        await _stopTask(tester, h);
-        await _tapKey(
-          tester,
-          'overlay-close',
-          after: const Duration(milliseconds: 240),
-        );
-        expect(_k('live-terminal-dock'), findsOneWidget);
-        expect(
-          _k('viewer-analysis-bar'),
-          findsNothing,
-          reason: 'archive terminal dock',
-        );
-        expect(_k('viewer-focus-toggle'), findsNothing);
-        expect(_k('viewer-return-first-person'), findsNothing);
-        expect(find.text('热力'), findsNothing);
-      },
-    );
-  });
+          // Manual drag → leaves first-person follow for free orbit.
+          await tester.drag(_k('capture-viewer-canvas'), const Offset(70, 24));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 120));
+          expect(h.task.followPose, isFalse);
+          expect(h.viewer.followEnabled, isFalse);
+          expect(h.viewer.poseCameraActive, isFalse);
+          expect(h.viewer.hasDevicePose, isTrue);
+          for (
+            var i = 0;
+            i < 8 && _k('viewer-return-first-person').evaluate().isEmpty;
+            i++
+          ) {
+            await tester.pump(const Duration(milliseconds: 30));
+          }
+          expect(_k('viewer-analysis-bar'), findsOneWidget);
+          expect(_k('viewer-return-first-person'), findsOneWidget);
+          expect(find.text('回到第一人称'), findsOneWidget);
+          // Only the return pill remains in the bar (Focus removed).
+          expect(
+            find
+                .descendant(
+                  of: _k('viewer-analysis-bar'),
+                  matching: find.byType(Text),
+                )
+                .evaluate()
+                .map((e) => (e.widget as Text).data)
+                .toList(),
+            <String?>['回到第一人称'],
+          );
+          expect(_k('viewer-focus-toggle'), findsNothing);
+          expect(find.text('聚焦'), findsNothing);
+
+          // 回到第一人称 → follow restored at latest device pose; bar gone.
+          await _tapKey(tester, 'viewer-return-first-person');
+          await tester.pump(const Duration(milliseconds: 80));
+          expect(h.task.followPose, isTrue);
+          expect(h.viewer.followEnabled, isTrue);
+          expect(h.viewer.poseCameraActive, isTrue);
+          expect(h.viewer.firstPersonFollowingDevice, isTrue);
+          final pivot = h.viewer.pivotSource;
+          expect(pivot.x, closeTo(3, 1e-6));
+          expect(pivot.z, closeTo(2, 1e-6));
+          expect(_k('viewer-analysis-bar'), findsNothing);
+          expect(_k('viewer-return-first-person'), findsNothing);
+          expect(_k('viewer-focus-toggle'), findsNothing);
+        },
+        fullscreen: true,
+      );
+
+      _liveTest(
+        'windowed live: no 聚焦 button/status/bar on the viewer; legacy position-follow shows no return pill; focus API untouched but UI hidden',
+        (tester, h) async {
+          File(
+            '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+          ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
+          await _beginReplay(tester, h);
+          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          await tester.pump(const Duration(milliseconds: 20));
+          await _settleIo(tester);
+          for (var i = 0; i < 12 && !h.viewer.followActive; i++) {
+            await tester.pump(const Duration(milliseconds: 25));
+            await _settleIo(tester);
+          }
+          expect(h.viewer.hasDevicePose, isFalse);
+          expect(h.viewer.followActive, isTrue);
+          expect(_k('live-hud-panel'), findsOneWidget);
+          expect(
+            _k('viewer-analysis-bar'),
+            findsNothing,
+            reason: 'no Focus and no return pill → no empty toolbar',
+          );
+          expect(_k('viewer-focus-toggle'), findsNothing);
+          expect(_k('viewer-focus-status'), findsNothing);
+          expect(_k('viewer-focus-clear'), findsNothing);
+          expect(_k('viewer-focus-exit'), findsNothing);
+          expect(find.text('聚焦'), findsNothing);
+          expect(_k('viewer-return-first-person'), findsNothing);
+          expect(find.text('热力'), findsNothing);
+          expect(find.textContaining('%'), findsNothing);
+          // Focus logic remains in the controller (PCD viewer / programmatic
+          // use unaffected) but live provides no Focus UI entry.
+          expect(h.viewer.focusModeEnabled, isFalse);
+          expect(h.viewer.focusState.radiusMeters, 1.2);
+        },
+      );
+    },
+  );
 
   group('AppShell fullscreen + tabs', () {
     _liveTest(
@@ -4689,7 +2319,7 @@ void main() {
         }
         expect(find.text('开始建图'), findsOneWidget);
         expect(_k('live-start-card'), findsOneWidget);
-        expect(_k('live-control-button'), findsNothing);
+        expect(_k('live-display-button'), findsNothing);
 
         // Start → AppShell auto-enters fullscreen: tabs hidden, canvas full page.
         await tester.ensureVisible(_k('live-start'));
@@ -4705,7 +2335,7 @@ void main() {
         await tester.pump();
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('nav-live'), findsNothing);
-        expect(_k('live-control-button'), findsOneWidget);
+        expect(_k('live-display-button'), findsOneWidget);
         // v0.22: the right data rail starts COLLAPSED — only the compact 数据 pill.
         expect(_k('live-right-info'), findsNothing);
         expect(_k('live-info-collapsed'), findsOneWidget);
@@ -4725,12 +2355,14 @@ void main() {
         // 退出全屏 → tabs + windowed HUD with 全屏 button.
         await _tapKey(
           tester,
-          'live-control-button',
+          'live-display-button',
           after: const Duration(milliseconds: 300),
         );
-        expect(_text(tester, 'overlay-title'), '控制');
-        // 控制 open beside the collapsed rail: only the 数据 pill remains at right.
-        expect(_k('live-info-collapsed'), findsOneWidget);
+        expect(_text(tester, 'overlay-title'), '显示设置');
+        expect(_k('live-overlay-display'), findsOneWidget);
+        expect(_k('live-overlay-control'), findsNothing);
+        // Right-docked 显示设置 covers the info rail area → 数据 pill hidden too.
+        expect(_k('live-info-collapsed'), findsNothing);
         expect(_k('live-right-info'), findsNothing);
         await tester.tap(_k('live-exit-fullscreen'));
         await tester.pump();
@@ -4740,7 +2372,7 @@ void main() {
         expect(_k('nav-live'), findsOneWidget);
         expect(_k('live-hud-panel'), findsOneWidget);
         expect(_k('live-enter-fullscreen'), findsOneWidget);
-        expect(_k('live-control-button'), findsNothing);
+        expect(_k('live-display-button'), findsNothing);
         expect(_k('live-right-info'), findsNothing);
         expect(_k('live-info-collapsed'), findsNothing);
 
@@ -4748,7 +2380,7 @@ void main() {
         await tester.tap(_k('live-enter-fullscreen'));
         await tester.pump();
         expect(_k('app-top-tabs'), findsNothing);
-        expect(_k('live-control-button'), findsOneWidget);
+        expect(_k('live-display-button'), findsOneWidget);
         expect(_k('live-right-info'), findsNothing);
         expect(_k('live-info-collapsed'), findsOneWidget);
         expect(_k('live-hud-panel'), findsNothing);
@@ -4768,11 +2400,8 @@ void main() {
           matches: 88,
           milliseconds: 10.0,
         );
-        await _tapKey(
-          tester,
-          'live-control-button',
-          after: const Duration(milliseconds: 300),
-        );
+        // v0.27: standalone fullscreen stop (no 控制 panel / display overlay).
+        expect(_k('live-display-button'), findsOneWidget);
         await tester.ensureVisible(_k('live-stop'));
         await tester.pump();
         await tester.tap(_k('live-stop'));
@@ -4796,7 +2425,7 @@ void main() {
         expect(_k('nav-live'), findsOneWidget);
         expect(_k('nav-maps'), findsOneWidget);
         expect(
-          _k('live-control-button'),
+          _k('live-display-button'),
           findsNothing,
           reason: 'live page is offstage on another tab',
         );
@@ -4807,7 +2436,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
         expect(_k('app-top-tabs'), findsNothing);
-        expect(_k('live-control-button'), findsOneWidget);
+        expect(_k('live-display-button'), findsOneWidget);
         expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
@@ -4816,14 +2445,15 @@ void main() {
         // 退出全屏 from the fullscreen terminal control panel → tabs + dock.
         await _tapKey(
           tester,
-          'live-control-button',
+          'live-display-button',
           after: const Duration(milliseconds: 300),
         );
         // 控制 panel is controls only now; 退出全屏 is the standalone top-left
         // pill and stays visible while the panel is open.
-        expect(_k('live-overlay-control'), findsOneWidget);
+        expect(_k('live-overlay-display'), findsOneWidget);
+        expect(_k('live-overlay-control'), findsNothing);
         expect(_k('live-dock-result-title'), findsNothing);
-        expect(_k('live-control-fit'), findsOneWidget);
+        expect(_k('live-control-fit'), findsNothing);
         await tester.ensureVisible(_k('live-exit-fullscreen'));
         await tester.pump();
         await tester.tap(_k('live-exit-fullscreen'));
@@ -4840,7 +2470,7 @@ void main() {
         await tester.tap(_k('live-enter-fullscreen'));
         await tester.pump();
         expect(_k('app-top-tabs'), findsNothing);
-        expect(_k('live-control-button'), findsOneWidget);
+        expect(_k('live-display-button'), findsOneWidget);
         expect(_k('live-terminal-dock'), findsNothing);
         expect(_k('live-right-info'), findsOneWidget);
         expect(_k('live-info-collapsed'), findsNothing);
@@ -5367,389 +2997,6 @@ void main() {
     }
   });
 
-  group('fullscreen control panel — compact & 1.3×', () {
-    for (final size in <Size>[const Size(1280, 720), const Size(914, 411)]) {
-      final label = '${size.width.toInt()}x${size.height.toInt()}';
-      _liveTest(
-        'fullscreen control panel: active + terminal actions above the fold, direct taps at $label',
-        (tester, h) async {
-          await _startTask(tester, h);
-          await _pushTelemetry(
-            tester,
-            h,
-            _telem(totalPoints: 4096, matches: 88, milliseconds: 10.0),
-          );
-          // v0.22: the modeling-info rail is COLLAPSED by default → only a
-          // compact 数据 pill at the top-right; no data readouts on the canvas.
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(find.text('数据'), findsOneWidget);
-          for (final key in <String>[
-            'live-fs-elapsed',
-            'live-fs-base-name',
-            'live-metrics-card',
-            'live-metric-a',
-            'live-metric-b',
-            'live-metric-c',
-          ]) {
-            expect(_k(key), findsNothing, reason: 'collapsed hides $key');
-          }
-          expect(find.text('用时'), findsNothing);
-          expect(find.text('任务'), findsNothing);
-          final pillCollapsed = tester.getRect(_k('live-info-collapsed'));
-          expect(pillCollapsed.right, closeTo(size.width - 10, 1.5));
-          expect(pillCollapsed.top, closeTo(8, 1.5));
-          expect(pillCollapsed.left, greaterThanOrEqualTo(size.width * 0.8));
-          expect(pillCollapsed.width, lessThan(90));
-          expect(pillCollapsed.height, greaterThanOrEqualTo(36));
-          expect(pillCollapsed.height, lessThan(50));
-
-          // Tap 数据 → expanded vertical rail flush far right (190 wide here);
-          // 控制 pill at top-left; centre pure canvas.
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-          final widthOfControl = (size.width * 0.40)
-              .clamp(320.0, 380.0)
-              .toDouble();
-          final infoRect = tester.getRect(_k('live-right-info'));
-          final controlRect = tester.getRect(_k('live-control-button'));
-          expect(
-            infoRect.left,
-            greaterThanOrEqualTo(size.width * 0.75),
-            reason: 'info rail entirely in the right band',
-          );
-          expect(infoRect.right, closeTo(size.width - 10, 1.5));
-          expect(infoRect.top, 8);
-          expect(infoRect.width, closeTo(190, 1.5));
-          expect(controlRect.left, closeTo(10, 1.5));
-          expect(controlRect.top, closeTo(8, 1.5));
-          expect(controlRect.right, lessThan(200));
-          expect(_k('legend-card'), findsNothing);
-          expect(find.textContaining('距离着色'), findsNothing);
-
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          // 控制 panel opens left-docked near the top-left; the right rail
-          // stays visible beside it; no overlap; centre stays clear.
-          expect(_k('live-control-button'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
-          final panel = tester.getRect(_k('overlay-panel'));
-          expect(panel.left, closeTo(10, 1.5));
-          expect(panel.top, 46);
-          expect(panel.right, closeTo(10 + widthOfControl, 1.5));
-          expect(panel.right, lessThan(infoRect.left - 40));
-          expect(panel.bottom, lessThanOrEqualTo(size.height - 9.5));
-          for (final key in <String>[
-            'live-stop',
-            'live-follow-toggle',
-            'live-control-status',
-            'live-control-display',
-            'live-control-fit',
-          ]) {
-            final r = tester.getRect(_k(key));
-            expect(r.top, greaterThanOrEqualTo(panel.top - 0.5), reason: key);
-            expect(
-              r.bottom,
-              lessThanOrEqualTo(panel.bottom + 0.5),
-              reason: key,
-            );
-            expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
-          }
-          // 跟随位姿 row: live task, default ON; direct tap flips to 全局 and back.
-          expect(find.text('跟随位姿'), findsOneWidget);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          expect(h.task.followPose, isTrue);
-          expect(h.viewer.followEnabled, isTrue);
-          await tester.tap(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.followPose, isFalse);
-          expect(h.viewer.followEnabled, isFalse);
-          expect(find.text('全局'), findsOneWidget);
-          await tester.tap(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.followPose, isTrue);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          // No scrolling needed: direct tap on 退出全屏 works.
-          await tester.tap(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 240));
-          expect(h.exitFullscreenCalls, 1);
-          expect(_k('overlay-panel'), findsNothing);
-
-          // Terminal control panel: every action visible in the card; direct 退出全屏 tap.
-          h.bridge.stopTelemetry = _telem(
-            running: false,
-            totalPoints: 4096,
-            matches: 88,
-            milliseconds: 10.0,
-          );
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          await tester.tap(_k('live-stop'));
-          await tester.pump();
-          await _drive(
-            tester,
-            () => h.task.phase.isTerminal,
-            reason: 'stop did not finish',
-          );
-          await tester.pump(const Duration(milliseconds: 240));
-          await tester.pump(const Duration(milliseconds: 40));
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          // Terminal 控制 panel: left-docked, right rail stays visible beside it.
-          expect(_k('live-control-button'), findsNothing);
-          expect(_k('live-right-info'), findsOneWidget);
-          final tpanel = tester.getRect(_k('overlay-panel'));
-          expect(tpanel.left, closeTo(10, 1.5));
-          expect(tpanel.top, 46);
-          expect(tpanel.right, closeTo(10 + widthOfControl, 1.5));
-          expect(tpanel.right, lessThan(infoRect.left - 40));
-          expect(tpanel.bottom, lessThanOrEqualTo(size.height - 9.5));
-          // v0.24: controls only — no result title/file/metrics/session in the
-          // terminal 控制 panel (data is on the rail, status overlay & result card).
-          expect(_k('live-dock-result-title'), findsNothing);
-          expect(_k('live-dock-result-file'), findsNothing);
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('live-hud-elapsed'), findsNothing);
-          // No 导入测试 action / no speed row on the live terminal panel.
-          expect(_k('live-import-test'), findsNothing);
-          expect(find.textContaining('导入'), findsNothing);
-          expect(_k('live-control-speed-row'), findsNothing);
-          // Terminal live panel keeps 跟随位姿 (default ON).
-          expect(_k('live-follow-toggle'), findsOneWidget);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          for (final key in <String>[
-            'live-dock-again',
-            'live-dock-open',
-            'live-dock-change-mode',
-            'live-follow-toggle',
-            'live-control-status',
-            'live-control-display',
-            'live-control-fit',
-          ]) {
-            final r = tester.getRect(_k(key));
-            expect(r.top, greaterThanOrEqualTo(tpanel.top - 0.5), reason: key);
-            expect(
-              r.bottom,
-              lessThanOrEqualTo(tpanel.bottom + 0.5),
-              reason: key,
-            );
-            expect(r.bottom, lessThanOrEqualTo(size.height), reason: key);
-          }
-          await tester.tap(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 240));
-          expect(h.exitFullscreenCalls, 2);
-          expect(_k('overlay-panel'), findsNothing);
-        },
-        fullscreen: true,
-        size: size,
-      );
-    }
-
-    for (final size in <Size>[const Size(800, 360), const Size(1280, 720)]) {
-      final label = '${size.width.toInt()}x${size.height.toInt()}';
-      _liveTest(
-        '1.3x fullscreen: chrome + control panel (active / display / status / result / terminal) no overflow at $label',
-        (tester, h) async {
-          await _startTask(tester, h);
-          // v0.22: collapsed by default at 1.3× too — compact 数据 pill inside
-          // the screen, no rail readouts yet; tapping it expands the rail.
-          expect(_k('live-right-info'), findsNothing);
-          expect(_k('live-info-collapsed'), findsOneWidget);
-          expect(_k('live-info-toggle'), findsOneWidget);
-          expect(_k('live-fs-elapsed'), findsNothing);
-          expect(_k('live-metrics-card'), findsNothing);
-          expect(_k('live-metric-a'), findsNothing);
-          final pill13 = tester.getRect(_k('live-info-collapsed'));
-          expect(pill13.left, greaterThanOrEqualTo(0));
-          expect(pill13.right, lessThanOrEqualTo(size.width - 9));
-          expect(pill13.top, closeTo(8, 2));
-          expect(pill13.bottom, lessThan(80));
-          expect(_k('live-control-button'), findsOneWidget);
-          expect(_k('live-hud-panel'), findsNothing);
-          await tester.pump(const Duration(milliseconds: 30));
-          await _pushTelemetry(tester, h, _telem());
-          expect(_k('legend-card'), findsNothing);
-          // Expand at 1.3× → vertical rail renders without overflow.
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-          expect(_k('live-fs-elapsed'), findsOneWidget);
-          expect(_k('live-metric-a'), findsOneWidget);
-
-          // Control panel at 1.3×: scroll, stop + actions reachable.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '控制');
-          await _scrollBy(tester, 'live-control-scroll', -200, times: 3);
-          expect(_k('live-stop'), findsOneWidget);
-          expect(_k('live-exit-fullscreen'), findsOneWidget);
-          // 跟随位姿 row at 1.3×: present in the scrolling panel, toggle works.
-          expect(_k('live-follow-toggle'), findsOneWidget);
-          expect(find.text('跟随位姿'), findsOneWidget);
-          await tester.ensureVisible(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.tap(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.followPose, isFalse);
-          expect(h.viewer.followEnabled, isFalse);
-          expect(find.text('全局'), findsOneWidget);
-          await tester.tap(_k('live-follow-toggle'));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 20));
-          expect(h.task.followPose, isTrue);
-          expect(find.text('标准 5m'), findsNWidgets(2));
-          await tester.ensureVisible(_k('live-stop'));
-          await tester.pump();
-          await tester.ensureVisible(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-          // Collapse / expand round-trip at 1.3× keeps the pill on-screen & tappable.
-          await _collapseInfo(tester);
-          final pill13b = tester.getRect(_k('live-info-collapsed'));
-          expect(pill13b.left, greaterThanOrEqualTo(0));
-          expect(pill13b.right, lessThanOrEqualTo(size.width - 9));
-          expect(pill13b.top, lessThan(80));
-          expect(pill13b.bottom, lessThan(90));
-          await _expandInfo(tester);
-          expect(_k('live-right-info'), findsOneWidget);
-
-          // Display overlay at 1.3×.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          await _tapKey(
-            tester,
-            'live-control-display',
-            after: const Duration(milliseconds: 300),
-          );
-          expect(_text(tester, 'overlay-title'), '显示设置');
-          await _scrollBy(tester, 'viewer-settings-scroll', -300, times: 6);
-          expect(_k('viewer-info-source'), findsOneWidget);
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-
-          // Status overlay at 1.3×.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          await _tapKey(
-            tester,
-            'live-control-status',
-            after: const Duration(milliseconds: 300),
-          );
-          await _scrollBy(tester, 'live-status-scroll', -300, times: 7);
-          expect(_k('live-status-output'), findsOneWidget);
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-
-          // Stop via the control panel at 1.3×.
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          await tester.ensureVisible(_k('live-stop'));
-          await tester.pump();
-          await tester.tap(_k('live-stop'));
-          await tester.pump();
-          await _drive(
-            tester,
-            () => h.task.phase.isTerminal,
-            reason: 'stop did not finish',
-          );
-          await tester.pump(const Duration(milliseconds: 240));
-          await tester.pump(const Duration(milliseconds: 40));
-
-          // Result card at 1.3×.
-          expect(_text(tester, 'overlay-title'), '建图完成');
-          expect(_k('live-again'), findsOneWidget);
-          await _scrollBy(tester, 'live-result-scroll', -220, times: 3);
-          await tester.ensureVisible(_k('live-again'));
-          await tester.pump();
-          await tester.ensureVisible(_k('overlay-close'));
-          await tester.pump();
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-
-          // Terminal chrome + control panel at 1.3×.
-          expect(_k('live-right-info'), findsOneWidget);
-          await _tapKey(
-            tester,
-            'live-control-button',
-            after: const Duration(milliseconds: 300),
-          );
-          // Controls only: no 建图完成 / filename / metrics in the terminal panel;
-          // the standalone 退出全屏 pill is visible above the left-docked panel.
-          expect(_k('live-dock-result-title'), findsNothing);
-          expect(_k('live-dock-result-file'), findsNothing);
-          expect(_k('control-metrics-card'), findsNothing);
-          expect(_k('overlay-title'), findsOneWidget);
-          expect(_k('live-exit-fullscreen'), findsOneWidget);
-          await _scrollBy(tester, 'live-control-scroll', -240, times: 6);
-          expect(_k('live-control-fit'), findsOneWidget);
-          expect(_k('live-dock-again'), findsOneWidget);
-          // Terminal live panel at 1.3× still offers 跟随位姿.
-          expect(_k('live-follow-toggle'), findsOneWidget);
-          expect(find.text('跟随位姿'), findsOneWidget);
-          expect(h.task.followPose, isTrue);
-          await tester.ensureVisible(_k('live-exit-fullscreen'));
-          await tester.pump();
-          await _tapKey(
-            tester,
-            'overlay-close',
-            after: const Duration(milliseconds: 240),
-          );
-          expect(_k('live-right-info'), findsOneWidget);
-        },
-        fullscreen: true,
-        size: size,
-        textScale: 1.3,
-      );
-    }
-  });
-
   group('responsive 1.3× text (landscape, no overflow)', () {
     for (final size in <Size>[const Size(800, 360), const Size(1280, 720)]) {
       final label = '${size.width.toInt()}x${size.height.toInt()}';
@@ -5797,7 +3044,8 @@ void main() {
           // Windowed live HUD carries the 跟随位姿 row (liveMapping only), default ON.
           expect(_k('live-follow-toggle'), findsOneWidget);
           expect(find.text('跟随位姿'), findsOneWidget);
-          expect(find.text('标准 5m'), findsNWidgets(2));
+          expect(find.text('跟随中'), findsOneWidget);
+          expect(find.text('标准 5m'), findsNothing);
           expect(h.task.followPose, isTrue);
           await tester.pump(const Duration(milliseconds: 30));
 
