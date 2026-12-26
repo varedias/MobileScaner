@@ -26,6 +26,8 @@ import 'package:ditredi/ditredi.dart';
 import 'package:flutter/widgets.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
+import 'viewer_projection.dart';
+
 /// Counts how many [PointCloudScenePainter] instances have been constructed.
 /// Regression tests assert this stays at 1 while the viewer is rebuilt,
 /// notified and interacted with (a leaking implementation grew it per build).
@@ -77,8 +79,6 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
   final List<Model3D> Function() _figuresBuilder;
   final vm.Aabb3 Function() _boundsBuilder;
 
-  static const double _maxDepth = 5000.0;
-
   final vm.Matrix4 _matrix = vm.Matrix4.zero();
   final ui.Paint _paint = ui.Paint()..isAntiAlias = true;
 
@@ -120,14 +120,6 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     if (maxSpread > 0) camera.modelScale = 1 / maxSpread;
     camera.viewScale = math.min(_viewPortWidth, _viewPortHeight);
 
-    final rotationX = _degreeToRadians(camera.rotationX);
-    final rotationY = _degreeToRadians(camera.rotationY);
-    final rotationZ = _degreeToRadians(camera.rotationZ);
-    final dx = bounds.center.x;
-    final dy = bounds.center.y;
-    final dz = bounds.center.z;
-    final scale = camera.scale;
-
     _matrix.setIdentity();
     final override = _matrixOverrideBuilder?.call();
     if (override != null) {
@@ -136,21 +128,11 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
       // -pivot (pivot == device pose position). No orbit Euler involved.
       _matrix.setFrom(override);
     } else {
-      if (_usePerspective()) _matrix.setEntry(3, 2, -0.001);
-      _matrix
-        ..translateByDouble(
-          camera.translation.dx,
-          camera.translation.dy,
-          0,
-          1.0,
-        )
-        ..translateByDouble(-dx * scale, dy * scale, dz * scale, 1.0)
-        ..scaleByDouble(scale, -scale, -scale, 1.0)
-        ..translateByDouble(dx, dy, dz, 1.0)
-        ..rotateX(rotationX)
-        ..rotateY(rotationY)
-        ..rotateZ(rotationZ)
-        ..translateByDouble(-dx, -dy, -dz, 1.0);
+      // Phase 1: same shared builder as the controller's picking / selection
+      // matrix and the scheduler's ViewerFrustum (viewer_projection.dart).
+      _matrix.setFrom(
+        composeOrbitViewMatrix(camera, bounds, perspective: _usePerspective()),
+      );
     }
 
     var verticesCount = 0;
@@ -203,8 +185,6 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     canvas.restore();
   }
 
-  double _degreeToRadians(double degree) => degree * (math.pi / 180.0);
-
   // --- PaintViewPort (same visibility rules as CanvasModelPainter) -----------
 
   @override
@@ -212,7 +192,7 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     if (_depthClip()) {
       // First-person near/far planes (NDC z ∈ [−1,1]) + viewport bounds.
       if (!(vector.z >= -1.000001 && vector.z <= 1.000001)) return false;
-    } else if (vector.z > _maxDepth) {
+    } else if (vector.z > kViewerOrbitMaxDepth) {
       return false;
     }
     return vector.x >= -_viewPortWidth &&
@@ -230,7 +210,7 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
     if (_depthClip()) {
       if (a.z < -1.000001 || a.z > 1.000001) return false;
       if (b.z < -1.000001 || b.z > 1.000001) return false;
-    } else if (a.z > _maxDepth || b.z > _maxDepth) {
+    } else if (a.z > kViewerOrbitMaxDepth || b.z > kViewerOrbitMaxDepth) {
       return false;
     }
     return true;

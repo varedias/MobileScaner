@@ -26,6 +26,7 @@ import 'pcd_file_parser.dart';
 import 'viewer_color_pipeline.dart';
 import 'viewer_color_preference.dart';
 import 'viewer_pose.dart';
+import 'viewer_projection.dart';
 import 'viewer_settings.dart';
 
 /// Initial camera of Capture's PCD viewer.
@@ -2024,38 +2025,13 @@ class PointCloudViewerController extends ChangeNotifier {
     final firstPersonMatrix = buildFirstPersonCameraMatrix();
     if (firstPersonMatrix != null) return firstPersonMatrix;
 
-    final matrix = vm.Matrix4.identity();
-    if (_perspective) {
-      matrix.setEntry(3, 2, -0.001);
-    }
-
-    final scale = _camera.scale;
-    final center = _sceneBounds.center;
-    final rx = _camera.rotationX * (math.pi / 180.0);
-    final ry = _camera.rotationY * (math.pi / 180.0);
-    final rz = _camera.rotationZ * (math.pi / 180.0);
-
-    matrix
-      ..translateByDouble(
-        _camera.translation.dx,
-        _camera.translation.dy,
-        0.0,
-        1.0,
-      )
-      ..translateByDouble(
-        -center.x * scale,
-        center.y * scale,
-        center.z * scale,
-        1.0,
-      )
-      ..scaleByDouble(scale, -scale, -scale, 1.0)
-      ..translateByDouble(center.x, center.y, center.z, 1.0)
-      ..rotateX(rx)
-      ..rotateY(ry)
-      ..rotateZ(rz)
-      ..translateByDouble(-center.x, -center.y, -center.z, 1.0);
-
-    return matrix;
+    // Phase 1: shared with PointCloudScenePainter / ViewerFrustum so picking,
+    // selection, drawing and culling use exactly the same orbit matrix.
+    return composeOrbitViewMatrix(
+      _camera,
+      _sceneBounds,
+      perspective: _perspective,
+    );
   }
 
   _ProjectedPoint? _projectToScreenWithMatrix(
