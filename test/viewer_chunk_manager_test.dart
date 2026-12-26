@@ -149,6 +149,9 @@ void main() {
       'auto cell = clamp(maxExtent / cbrt(targetChunks), minCell, maxCell); explicit cell is clamped',
       () {
         const cfg = ViewerChunkConfig(
+          /// Explicit null = auto cbrt candidate (the calibrated default is
+          /// now a fixed 2 m grid; P1-8).
+          cellSizeMeters: null,
           minCellMeters: 0.75,
           maxCellMeters: 8.0,
           targetPointsPerChunk: 12000,
@@ -399,4 +402,39 @@ void main() {
       expect(m.chunks.single.displayIndices.toList(), <int>[0]);
     });
   });
+
+  // P1-8: default calibrated from real 279k + synthetic 1M measurements
+  // (docs/evidence/phase1/p1-8.md). Auto cbrt remains an explicit opt-in.
+  test(
+    'calibrated default config is a fixed 2.0 m grid; explicit null still uses auto cbrt',
+    () {
+      const cfg = ViewerChunkConfig();
+      expect(cfg.cellSizeMeters, 2.0);
+      expect(cfg.liveCellMeters, 2.0);
+      expect(
+        cfg.resolveCellSize(displayPointCount: 509544, maxExtentMeters: 40),
+        2.0,
+      );
+      // 5 m extent, 2 m cells → 3 cells per axis (floor(x/2)+1 → 0,2,4).
+      final m = ChunkManager();
+      m.buildFromDisplayPoints(<Point3D>[
+        _p(0, 0, 0),
+        _p(1.5, 0, 0),
+        _p(2.0, 0, 0),
+        _p(4.5, 0, 0),
+      ]);
+      expect(m.cellSizeMeters, 2.0);
+      expect(m.chunks.length, 3);
+      final auto = ChunkManager(
+        config: const ViewerChunkConfig(cellSizeMeters: null),
+      );
+      auto.buildFromDisplayPoints(<Point3D>[_p(0, 0, 0), _p(1.5, 0, 0)]);
+      expect(auto.cellSizeMeters, isNot(2.0));
+      expect(
+        auto.cellSizeMeters,
+        closeTo(0.75, 1e-9),
+        reason: 'auto cbrt for tiny extents clamps to minCellMeters',
+      );
+    },
+  );
 }

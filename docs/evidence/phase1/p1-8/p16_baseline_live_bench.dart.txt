@@ -1,0 +1,98 @@
+// A/B baseline (P1-6, commit 063bbea): same live append workload as the P1-7
+// phase1_perf_bench P1_LIVE_* cases, before the incremental/anchor-freeze work.
+// ignore_for_file: avoid_print
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/painting.dart' show Size;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
+
+const String _realPcd =
+    r'G:\NewCapture\PointTrail-Flutter\docs\evidence\0.25\L_20261225_074816_H.pcd';
+const String _syntheticPcd =
+    r'G:\NewCapture\PointTrail-Flutter\build\phase1_bench\synthetic_1m_warehouse.pcd';
+const Size _size = Size(1200, 540);
+String _f(double v) => v.toStringAsFixed(3);
+
+Uint8List _previewBytesForViewer(List<vm.Vector3> viewerPoints) {
+  final data = ByteData(viewerPoints.length * 16);
+  for (var i = 0; i < viewerPoints.length; i++) {
+    final v = viewerPoints[i];
+    data.setFloat32(i * 16, v.x, Endian.little);
+    data.setFloat32(i * 16 + 4, -v.z, Endian.little);
+    data.setFloat32(i * 16 + 8, v.y, Endian.little);
+    data.setFloat32(i * 16 + 12, 0, Endian.little);
+  }
+  return data.buffer.asUint8List();
+}
+
+Uint8List _newBatchBytes(int tick) {
+  final pts = <vm.Vector3>[];
+  final baseX = 1000.0 + tick * 12.0;
+  for (var ix = 0; ix < 20; ix++) {
+    for (var iy = 0; iy < 20; iy++) {
+      for (var iz = 0; iz < 20; iz++) {
+        pts.add(vm.Vector3(baseX + ix * 0.1, iy * 0.1, iz * 0.1));
+      }
+    }
+  }
+  return _previewBytesForViewer(pts);
+}
+
+Future<void> _benchLive({required bool synthetic}) async {
+  final dataset = synthetic ? 'synthetic1m' : 'real279k';
+  final source = PointCloudViewerController();
+  source.updateViewerSize(_size);
+  final ok = await source.loadSnapshot(synthetic ? _syntheticPcd : _realPcd);
+  if (!ok) throw StateError('load failed: ${source.lastError}');
+  final display = source.debugDisplayPoints;
+  final viewerPoints = <vm.Vector3>[
+    for (final p in display) vm.Vector3.copy(p.position),
+  ];
+  source.dispose();
+  final c = PointCloudViewerController();
+  c.updateViewerSize(_size);
+  c.beginLivePreview();
+  c.setFollowEnabled(true);
+  c.updateDevicePose(
+    ViewerDevicePose(
+      position: vm.Vector3.zero(),
+      orientation: vm.Quaternion.identity(),
+      gravityWorld: vm.Vector3(0, 0, -9.81),
+      timestamp: 0,
+    ),
+  );
+  final swInit = Stopwatch()..start();
+  c.appendLivePreviewPoints(
+    _previewBytesForViewer(viewerPoints),
+    totalPoints: viewerPoints.length,
+  );
+  swInit.stop();
+  print(
+    'P16_LIVE dataset=$dataset initialDisplay=${c.displayPointCount} expectedDisplay=${viewerPoints.length} initialAppendMs=${_f(swInit.elapsedMicroseconds / 1000.0)} chunks=${c.totalChunkCount}',
+  );
+  c.appendLivePreviewPoints(_newBatchBytes(0), totalPoints: 0);
+  final baseDisplay = c.displayPointCount;
+  const ticks = 12;
+  final times = <double>[];
+  for (var tick = 1; tick <= ticks; tick++) {
+    final bytes = _newBatchBytes(tick);
+    final sw = Stopwatch()..start();
+    c.appendLivePreviewPoints(bytes, totalPoints: 0);
+    sw.stop();
+    times.add(sw.elapsedMicroseconds / 1000.0);
+  }
+  final total = times.reduce((a, b) => a + b);
+  final sorted = List<double>.of(times)..sort();
+  print(
+    'P16_LIVE dataset=$dataset ticks=$ticks addedPerTick=8000 displayBeforeTicks=$baseDisplay displayAfter=${c.displayPointCount} tickAvgMs=${_f(total / ticks)} tickMinMs=${_f(sorted.first)} tickMaxMs=${_f(sorted.last)} tickP50Ms=${_f(sorted[ticks ~/ 2])} totalMs=${_f(total)} submitted=${c.submittedPointCount} display=${c.displayPointCount} source=${c.sourcePointCount} rssMB=${(ProcessInfo.currentRss / 1048576).toStringAsFixed(0)}',
+  );
+  c.dispose();
+}
+
+void main() {
+  test('P16_LIVE_REAL', () => _benchLive(synthetic: false));
+  test('P16_LIVE_1M', () => _benchLive(synthetic: true));
+}

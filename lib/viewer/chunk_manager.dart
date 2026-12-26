@@ -14,8 +14,26 @@ import 'visibility_manager.dart';
 /// documented in `ViewerChunkConfig` (the `cbrt` formula below is only ONE
 /// candidate generator, not the decision rule).
 class ViewerChunkConfig {
+  /// Phase 1 / P1-8 calibrated default (see `docs/evidence/phase1/p1-8.md`
+  /// and `build/phase1_bench/chunk_calibration.json`): a fixed 2.0 m grid on
+  /// both accepted datasets. Measured over 17 camera scenarios (6 post-origin
+  /// first-person yaws + 6 live device-follow poses + 5 free-orbit):
+  ///   real 279k (111,841 display): 583 chunks, avg 191.8 / P95 811 / max 2,738
+  ///     points, build ~39 ms, first-person+live AABB point cull avg 57.2%
+  ///     (worst 35.4%);
+  ///   synthetic 1M (509,544 display): 1,048 chunks, avg 486.2 / P95 969 /
+  ///     max 1,448 points, build ~158 ms, first-person+live cull avg 78.2%.
+  /// vs fixed 4 m: 171 / 216 chunks, avg 654 / 2,359, max 7,031 / 6,809,
+  ///   cull 48.9% / 72.9%; vs the old auto-cbrt candidate (minChunks 128):
+  ///   only 62 / 48 chunks (occupied cells ≪ minChunks³), avg 1,804 / 10,616,
+  ///   max 12,462 / 23,426, cull 40.9% / 65.6%; fixed 1 m exceeded maxChunks
+  ///   on the 1M set (4,153 > 2,048) and built slower (~132 ms).
+  /// Free-orbit whole-map framing culls ~0% by design (it frames the whole
+  /// cloud); the cull numbers above are first-person + live follow. The auto
+  /// cbrt candidate remains available when `cellSizeMeters` is explicitly
+  /// null (tests/calibration).
   const ViewerChunkConfig({
-    this.cellSizeMeters,
+    this.cellSizeMeters = 2.0,
     this.minCellMeters = 0.75,
     this.maxCellMeters = 8.0,
     this.targetPointsPerChunk = 12000,

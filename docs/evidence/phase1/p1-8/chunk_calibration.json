@@ -1,0 +1,4892 @@
+{
+  "generatedAt": "2026-12-26T18:14:23.901492",
+  "viewport": "1200x540",
+  "datasets": {
+    "real279k": {
+      "rawPointCount": 279110,
+      "displayPointCount": 111841,
+      "scenarios": [
+        "orbit_default",
+        "orbit_rot45",
+        "orbit_rot140",
+        "orbit_zoom6x",
+        "orbit_persp_rot35",
+        "post_yaw0",
+        "post_yaw45",
+        "post_yaw90",
+        "post_yaw135",
+        "post_yaw180",
+        "post_yaw270",
+        "live_pose0",
+        "live_pose1",
+        "live_pose2",
+        "live_pose3",
+        "live_pose4",
+        "live_pose5"
+      ],
+      "results": [
+        {
+          "dataset": "real279k",
+          "candidate": "fixed_1m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 1.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 1.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 1939,
+          "minPoints": 1,
+          "averagePoints": 57.68,
+          "p95Points": 226,
+          "maxPoints": 648,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 48.07,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4841,
+          "avgPointCullRate": 0.4609,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.9134,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 1939,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 1939,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 1926,
+              "visibleChunkPointCount": 111817,
+              "submittedPointCount": 111817,
+              "chunkCullRate": 0.0067,
+              "pointCullRate": 0.0002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 1581,
+              "visibleChunkPointCount": 108497,
+              "submittedPointCount": 108497,
+              "chunkCullRate": 0.1846,
+              "pointCullRate": 0.0299,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 1939,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 233,
+              "visibleChunkPointCount": 9685,
+              "submittedPointCount": 9685,
+              "chunkCullRate": 0.8798,
+              "pointCullRate": 0.9134,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 596,
+              "visibleChunkPointCount": 35740,
+              "submittedPointCount": 35740,
+              "chunkCullRate": 0.6926,
+              "pointCullRate": 0.6804,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 734,
+              "visibleChunkPointCount": 41442,
+              "submittedPointCount": 41442,
+              "chunkCullRate": 0.6215,
+              "pointCullRate": 0.6295,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 1028,
+              "visibleChunkPointCount": 51267,
+              "submittedPointCount": 51267,
+              "chunkCullRate": 0.4698,
+              "pointCullRate": 0.5416,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 643,
+              "visibleChunkPointCount": 27445,
+              "submittedPointCount": 27445,
+              "chunkCullRate": 0.6684,
+              "pointCullRate": 0.7546,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 420,
+              "visibleChunkPointCount": 40275,
+              "submittedPointCount": 40275,
+              "chunkCullRate": 0.7834,
+              "pointCullRate": 0.6399,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 440,
+              "visibleChunkPointCount": 32126,
+              "submittedPointCount": 32126,
+              "chunkCullRate": 0.7731,
+              "pointCullRate": 0.7128,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 444,
+              "visibleChunkPointCount": 39696,
+              "submittedPointCount": 39696,
+              "chunkCullRate": 0.771,
+              "pointCullRate": 0.6451,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 370,
+              "visibleChunkPointCount": 31152,
+              "submittedPointCount": 31152,
+              "chunkCullRate": 0.8092,
+              "pointCullRate": 0.7215,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 973,
+              "visibleChunkPointCount": 63530,
+              "submittedPointCount": 63530,
+              "chunkCullRate": 0.4982,
+              "pointCullRate": 0.432,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 1068,
+              "visibleChunkPointCount": 55662,
+              "submittedPointCount": 55662,
+              "chunkCullRate": 0.4492,
+              "pointCullRate": 0.5023,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 734,
+              "visibleChunkPointCount": 41103,
+              "submittedPointCount": 41103,
+              "chunkCullRate": 0.6215,
+              "pointCullRate": 0.6325,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "fixed_2m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 2.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 2.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 583,
+          "minPoints": 1,
+          "averagePoints": 191.84,
+          "p95Points": 811,
+          "maxPoints": 2738,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 39.14,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4697,
+          "avgPointCullRate": 0.4052,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.8706,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 583,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 583,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 575,
+              "visibleChunkPointCount": 111830,
+              "submittedPointCount": 111830,
+              "chunkCullRate": 0.0137,
+              "pointCullRate": 0.0001,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 442,
+              "visibleChunkPointCount": 108497,
+              "submittedPointCount": 108497,
+              "chunkCullRate": 0.2419,
+              "pointCullRate": 0.0299,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 583,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 88,
+              "visibleChunkPointCount": 14474,
+              "submittedPointCount": 14474,
+              "chunkCullRate": 0.8491,
+              "pointCullRate": 0.8706,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 194,
+              "visibleChunkPointCount": 44028,
+              "submittedPointCount": 44028,
+              "chunkCullRate": 0.6672,
+              "pointCullRate": 0.6063,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 235,
+              "visibleChunkPointCount": 47068,
+              "submittedPointCount": 47068,
+              "chunkCullRate": 0.5969,
+              "pointCullRate": 0.5792,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 331,
+              "visibleChunkPointCount": 58914,
+              "submittedPointCount": 58914,
+              "chunkCullRate": 0.4322,
+              "pointCullRate": 0.4732,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 215,
+              "visibleChunkPointCount": 34769,
+              "submittedPointCount": 34769,
+              "chunkCullRate": 0.6312,
+              "pointCullRate": 0.6891,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 118,
+              "visibleChunkPointCount": 43169,
+              "submittedPointCount": 43169,
+              "chunkCullRate": 0.7976,
+              "pointCullRate": 0.614,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 165,
+              "visibleChunkPointCount": 56972,
+              "submittedPointCount": 56972,
+              "chunkCullRate": 0.717,
+              "pointCullRate": 0.4906,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 137,
+              "visibleChunkPointCount": 47642,
+              "submittedPointCount": 47642,
+              "chunkCullRate": 0.765,
+              "pointCullRate": 0.574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 119,
+              "visibleChunkPointCount": 37929,
+              "submittedPointCount": 37929,
+              "chunkCullRate": 0.7959,
+              "pointCullRate": 0.6609,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 299,
+              "visibleChunkPointCount": 72219,
+              "submittedPointCount": 72219,
+              "chunkCullRate": 0.4871,
+              "pointCullRate": 0.3543,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 338,
+              "visibleChunkPointCount": 64438,
+              "submittedPointCount": 64438,
+              "chunkCullRate": 0.4202,
+              "pointCullRate": 0.4238,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 251,
+              "visibleChunkPointCount": 53342,
+              "submittedPointCount": 53342,
+              "chunkCullRate": 0.5695,
+              "pointCullRate": 0.5231,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "fixed_4m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 4.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 4.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 171,
+          "minPoints": 1,
+          "averagePoints": 654.04,
+          "p95Points": 3584,
+          "maxPoints": 7031,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 14.32,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4489,
+          "avgPointCullRate": 0.3469,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.7429,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 171,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 171,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 169,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0117,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 123,
+              "visibleChunkPointCount": 108497,
+              "submittedPointCount": 108497,
+              "chunkCullRate": 0.2807,
+              "pointCullRate": 0.0299,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 171,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 34,
+              "visibleChunkPointCount": 28758,
+              "submittedPointCount": 28758,
+              "chunkCullRate": 0.8012,
+              "pointCullRate": 0.7429,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 60,
+              "visibleChunkPointCount": 54243,
+              "submittedPointCount": 54243,
+              "chunkCullRate": 0.6491,
+              "pointCullRate": 0.515,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 70,
+              "visibleChunkPointCount": 54571,
+              "submittedPointCount": 54571,
+              "chunkCullRate": 0.5906,
+              "pointCullRate": 0.5121,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 102,
+              "visibleChunkPointCount": 69499,
+              "submittedPointCount": 69499,
+              "chunkCullRate": 0.4035,
+              "pointCullRate": 0.3786,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 71,
+              "visibleChunkPointCount": 47641,
+              "submittedPointCount": 47641,
+              "chunkCullRate": 0.5848,
+              "pointCullRate": 0.574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 48467,
+              "submittedPointCount": 48467,
+              "chunkCullRate": 0.7778,
+              "pointCullRate": 0.5666,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 56,
+              "visibleChunkPointCount": 70654,
+              "submittedPointCount": 70654,
+              "chunkCullRate": 0.6725,
+              "pointCullRate": 0.3683,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 49,
+              "visibleChunkPointCount": 51444,
+              "submittedPointCount": 51444,
+              "chunkCullRate": 0.7135,
+              "pointCullRate": 0.54,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 47,
+              "visibleChunkPointCount": 48987,
+              "submittedPointCount": 48987,
+              "chunkCullRate": 0.7251,
+              "pointCullRate": 0.562,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 87,
+              "visibleChunkPointCount": 81729,
+              "submittedPointCount": 81729,
+              "chunkCullRate": 0.4912,
+              "pointCullRate": 0.2692,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 103,
+              "visibleChunkPointCount": 71589,
+              "submittedPointCount": 71589,
+              "chunkCullRate": 0.3977,
+              "pointCullRate": 0.3599,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 80,
+              "visibleChunkPointCount": 58255,
+              "submittedPointCount": 58255,
+              "chunkCullRate": 0.5322,
+              "pointCullRate": 0.4791,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "fixed_6m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 6.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 6.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 94,
+          "minPoints": 1,
+          "averagePoints": 1189.8,
+          "p95Points": 7381,
+          "maxPoints": 10355,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 18.01,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4393,
+          "avgPointCullRate": 0.3121,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6919,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 94,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 94,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 92,
+              "visibleChunkPointCount": 111834,
+              "submittedPointCount": 111834,
+              "chunkCullRate": 0.0213,
+              "pointCullRate": 0.0001,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 65,
+              "visibleChunkPointCount": 108498,
+              "submittedPointCount": 108498,
+              "chunkCullRate": 0.3085,
+              "pointCullRate": 0.0299,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 94,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 34453,
+              "submittedPointCount": 34453,
+              "chunkCullRate": 0.7447,
+              "pointCullRate": 0.6919,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 37,
+              "visibleChunkPointCount": 63708,
+              "submittedPointCount": 63708,
+              "chunkCullRate": 0.6064,
+              "pointCullRate": 0.4304,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 40,
+              "visibleChunkPointCount": 57805,
+              "submittedPointCount": 57805,
+              "chunkCullRate": 0.5745,
+              "pointCullRate": 0.4832,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 54,
+              "visibleChunkPointCount": 74199,
+              "submittedPointCount": 74199,
+              "chunkCullRate": 0.4255,
+              "pointCullRate": 0.3366,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 36,
+              "visibleChunkPointCount": 54435,
+              "submittedPointCount": 54435,
+              "chunkCullRate": 0.617,
+              "pointCullRate": 0.5133,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 23,
+              "visibleChunkPointCount": 50790,
+              "submittedPointCount": 50790,
+              "chunkCullRate": 0.7553,
+              "pointCullRate": 0.5459,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78713,
+              "submittedPointCount": 78713,
+              "chunkCullRate": 0.5851,
+              "pointCullRate": 0.2962,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 52019,
+              "submittedPointCount": 52019,
+              "chunkCullRate": 0.7021,
+              "pointCullRate": 0.5349,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 62610,
+              "submittedPointCount": 62610,
+              "chunkCullRate": 0.6596,
+              "pointCullRate": 0.4402,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 86645,
+              "submittedPointCount": 86645,
+              "chunkCullRate": 0.4894,
+              "pointCullRate": 0.2253,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 52,
+              "visibleChunkPointCount": 77833,
+              "submittedPointCount": 77833,
+              "chunkCullRate": 0.4468,
+              "pointCullRate": 0.3041,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 44,
+              "visibleChunkPointCount": 58909,
+              "submittedPointCount": 58909,
+              "chunkCullRate": 0.5319,
+              "pointCullRate": 0.4733,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "fixed_8m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 8.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 15.34,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t6000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 6000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 12.29,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t6000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 6000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 11.59,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t12000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 13.26,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t12000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 11.05,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t20000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 20000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 10.85,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t20000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 20000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 11.8,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t30000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 30000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 10.85,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "real279k",
+          "candidate": "auto_t30000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 30000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 111841,
+          "chunkCount": 62,
+          "minPoints": 1,
+          "averagePoints": 1803.89,
+          "p95Points": 11195,
+          "maxPoints": 12462,
+          "estimatedIndexBytes": 447364,
+          "buildMs": 11.68,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.425,
+          "avgPointCullRate": 0.2904,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 0.6853,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 61,
+              "visibleChunkPointCount": 111836,
+              "submittedPointCount": 111836,
+              "chunkCullRate": 0.0161,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 41,
+              "visibleChunkPointCount": 109030,
+              "submittedPointCount": 109030,
+              "chunkCullRate": 0.3387,
+              "pointCullRate": 0.0251,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 62,
+              "visibleChunkPointCount": 111841,
+              "submittedPointCount": 111841,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 35199,
+              "submittedPointCount": 35199,
+              "chunkCullRate": 0.7419,
+              "pointCullRate": 0.6853,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 71012,
+              "submittedPointCount": 71012,
+              "chunkCullRate": 0.6129,
+              "pointCullRate": 0.3651,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 28,
+              "visibleChunkPointCount": 58005,
+              "submittedPointCount": 58005,
+              "chunkCullRate": 0.5484,
+              "pointCullRate": 0.4814,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 39,
+              "visibleChunkPointCount": 78493,
+              "submittedPointCount": 78493,
+              "chunkCullRate": 0.371,
+              "pointCullRate": 0.2982,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 29,
+              "visibleChunkPointCount": 57930,
+              "submittedPointCount": 57930,
+              "chunkCullRate": 0.5323,
+              "pointCullRate": 0.482,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 13,
+              "visibleChunkPointCount": 49556,
+              "submittedPointCount": 49556,
+              "chunkCullRate": 0.7903,
+              "pointCullRate": 0.5569,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 25,
+              "visibleChunkPointCount": 87387,
+              "submittedPointCount": 87387,
+              "chunkCullRate": 0.5968,
+              "pointCullRate": 0.2186,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 52379,
+              "submittedPointCount": 52379,
+              "chunkCullRate": 0.6774,
+              "pointCullRate": 0.5317,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 22,
+              "visibleChunkPointCount": 66556,
+              "submittedPointCount": 66556,
+              "chunkCullRate": 0.6452,
+              "pointCullRate": 0.4049,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 93836,
+              "submittedPointCount": 93836,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.161,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 38,
+              "visibleChunkPointCount": 83048,
+              "submittedPointCount": 83048,
+              "chunkCullRate": 0.3871,
+              "pointCullRate": 0.2574,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 59375,
+              "submittedPointCount": 59375,
+              "chunkCullRate": 0.4839,
+              "pointCullRate": 0.4691,
+              "allVisibleFallback": false
+            }
+          ]
+        }
+      ]
+    },
+    "synthetic1m": {
+      "rawPointCount": 1000000,
+      "displayPointCount": 509544,
+      "scenarios": [
+        "orbit_default",
+        "orbit_rot45",
+        "orbit_rot140",
+        "orbit_zoom6x",
+        "orbit_persp_rot35",
+        "post_yaw0",
+        "post_yaw45",
+        "post_yaw90",
+        "post_yaw135",
+        "post_yaw180",
+        "post_yaw270",
+        "live_pose0",
+        "live_pose1",
+        "live_pose2",
+        "live_pose3",
+        "live_pose4",
+        "live_pose5"
+      ],
+      "results": [
+        {
+          "dataset": "synthetic1m",
+          "candidate": "fixed_1m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 1.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 1.0
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 4153,
+          "minPoints": 1,
+          "averagePoints": 122.69,
+          "p95Points": 231,
+          "maxPoints": 354,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 132.34,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.5823,
+          "avgPointCullRate": 0.5819,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 4153,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 4153,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 4153,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 2873,
+              "visibleChunkPointCount": 352993,
+              "submittedPointCount": 352993,
+              "chunkCullRate": 0.3082,
+              "pointCullRate": 0.3072,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 4153,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 1618,
+              "visibleChunkPointCount": 198832,
+              "submittedPointCount": 198832,
+              "chunkCullRate": 0.6104,
+              "pointCullRate": 0.6098,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 1317,
+              "visibleChunkPointCount": 162188,
+              "submittedPointCount": 162188,
+              "chunkCullRate": 0.6829,
+              "pointCullRate": 0.6817,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 766,
+              "visibleChunkPointCount": 94567,
+              "submittedPointCount": 94567,
+              "chunkCullRate": 0.8156,
+              "pointCullRate": 0.8144,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 1318,
+              "visibleChunkPointCount": 162106,
+              "submittedPointCount": 162106,
+              "chunkCullRate": 0.6826,
+              "pointCullRate": 0.6819,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 1618,
+              "visibleChunkPointCount": 199021,
+              "submittedPointCount": 199021,
+              "chunkCullRate": 0.6104,
+              "pointCullRate": 0.6094,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 766,
+              "visibleChunkPointCount": 94323,
+              "submittedPointCount": 94323,
+              "chunkCullRate": 0.8156,
+              "pointCullRate": 0.8149,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 1437,
+              "visibleChunkPointCount": 176556,
+              "submittedPointCount": 176556,
+              "chunkCullRate": 0.654,
+              "pointCullRate": 0.6535,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 865,
+              "visibleChunkPointCount": 105912,
+              "submittedPointCount": 105912,
+              "chunkCullRate": 0.7917,
+              "pointCullRate": 0.7921,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 301,
+              "visibleChunkPointCount": 36966,
+              "submittedPointCount": 36966,
+              "chunkCullRate": 0.9275,
+              "pointCullRate": 0.9275,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 1,
+              "visibleChunkPointCount": 127,
+              "submittedPointCount": 127,
+              "chunkCullRate": 0.9998,
+              "pointCullRate": 0.9998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "fixed_2m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 2.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 2.0
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 1048,
+          "minPoints": 1,
+          "averagePoints": 486.21,
+          "p95Points": 969,
+          "maxPoints": 1448,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 157.88,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.5689,
+          "avgPointCullRate": 0.5671,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 1048,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 1048,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 1048,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 768,
+              "visibleChunkPointCount": 376541,
+              "submittedPointCount": 376541,
+              "chunkCullRate": 0.2672,
+              "pointCullRate": 0.261,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 1048,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 422,
+              "visibleChunkPointCount": 206661,
+              "submittedPointCount": 206661,
+              "chunkCullRate": 0.5973,
+              "pointCullRate": 0.5944,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 366,
+              "visibleChunkPointCount": 180268,
+              "submittedPointCount": 180268,
+              "chunkCullRate": 0.6508,
+              "pointCullRate": 0.6462,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 213,
+              "visibleChunkPointCount": 105862,
+              "submittedPointCount": 105862,
+              "chunkCullRate": 0.7968,
+              "pointCullRate": 0.7922,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 366,
+              "visibleChunkPointCount": 180343,
+              "submittedPointCount": 180343,
+              "chunkCullRate": 0.6508,
+              "pointCullRate": 0.6461,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 422,
+              "visibleChunkPointCount": 206855,
+              "submittedPointCount": 206855,
+              "chunkCullRate": 0.5973,
+              "pointCullRate": 0.594,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 214,
+              "visibleChunkPointCount": 105615,
+              "submittedPointCount": 105615,
+              "chunkCullRate": 0.7958,
+              "pointCullRate": 0.7927,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 383,
+              "visibleChunkPointCount": 186999,
+              "submittedPointCount": 186999,
+              "chunkCullRate": 0.6345,
+              "pointCullRate": 0.633,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 239,
+              "visibleChunkPointCount": 116453,
+              "submittedPointCount": 116453,
+              "chunkCullRate": 0.7719,
+              "pointCullRate": 0.7715,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 94,
+              "visibleChunkPointCount": 46014,
+              "submittedPointCount": 46014,
+              "chunkCullRate": 0.9103,
+              "pointCullRate": 0.9097,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 1,
+              "visibleChunkPointCount": 503,
+              "submittedPointCount": 503,
+              "chunkCullRate": 0.999,
+              "pointCullRate": 0.999,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "fixed_4m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 4.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 4.0
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 216,
+          "minPoints": 1,
+          "averagePoints": 2359.0,
+          "p95Points": 5862,
+          "maxPoints": 6809,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 134.01,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.5368,
+          "avgPointCullRate": 0.5299,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 216,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 216,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 216,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 144,
+              "visibleChunkPointCount": 376541,
+              "submittedPointCount": 376541,
+              "chunkCullRate": 0.3333,
+              "pointCullRate": 0.261,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 216,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 98,
+              "visibleChunkPointCount": 231256,
+              "submittedPointCount": 231256,
+              "chunkCullRate": 0.5463,
+              "pointCullRate": 0.5462,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 90,
+              "visibleChunkPointCount": 219531,
+              "submittedPointCount": 219531,
+              "chunkCullRate": 0.5833,
+              "pointCullRate": 0.5692,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 50,
+              "visibleChunkPointCount": 133346,
+              "submittedPointCount": 133346,
+              "chunkCullRate": 0.7685,
+              "pointCullRate": 0.7383,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 90,
+              "visibleChunkPointCount": 219671,
+              "submittedPointCount": 219671,
+              "chunkCullRate": 0.5833,
+              "pointCullRate": 0.5689,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 98,
+              "visibleChunkPointCount": 231345,
+              "submittedPointCount": 231345,
+              "chunkCullRate": 0.5463,
+              "pointCullRate": 0.546,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 50,
+              "visibleChunkPointCount": 133063,
+              "submittedPointCount": 133063,
+              "chunkCullRate": 0.7685,
+              "pointCullRate": 0.7389,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 105,
+              "visibleChunkPointCount": 246833,
+              "submittedPointCount": 246833,
+              "chunkCullRate": 0.5139,
+              "pointCullRate": 0.5156,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 63,
+              "visibleChunkPointCount": 137143,
+              "submittedPointCount": 137143,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7309,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 103855,
+              "submittedPointCount": 103855,
+              "chunkCullRate": 0.7778,
+              "pointCullRate": 0.7962,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 1,
+              "visibleChunkPointCount": 1001,
+              "submittedPointCount": 1001,
+              "chunkCullRate": 0.9954,
+              "pointCullRate": 0.998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "fixed_6m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 6.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 6.0
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 64,
+          "minPoints": 969,
+          "averagePoints": 7961.63,
+          "p95Points": 14683,
+          "maxPoints": 14747,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 82.47,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4945,
+          "avgPointCullRate": 0.488,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 423663,
+              "submittedPointCount": 423663,
+              "chunkCullRate": 0.25,
+              "pointCullRate": 0.1685,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 262766,
+              "submittedPointCount": 262766,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4843,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 176489,
+              "submittedPointCount": 176489,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6536,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 262798,
+              "submittedPointCount": 262798,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4842,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 176361,
+              "submittedPointCount": 176361,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6539,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 184059,
+              "submittedPointCount": 184059,
+              "chunkCullRate": 0.625,
+              "pointCullRate": 0.6388,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 103796,
+              "submittedPointCount": 103796,
+              "chunkCullRate": 0.7813,
+              "pointCullRate": 0.7963,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 42961,
+              "submittedPointCount": 42961,
+              "chunkCullRate": 0.875,
+              "pointCullRate": 0.9157,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "fixed_8m",
+          "kind": "fixed",
+          "config": {
+            "cellSizeMeters": 8.0,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 8.0
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 48,
+          "minPoints": 982,
+          "averagePoints": 10615.5,
+          "p95Points": 23635,
+          "maxPoints": 23645,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 152.93,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4902,
+          "avgPointCullRate": 0.4803,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 376541,
+              "submittedPointCount": 376541,
+              "chunkCullRate": 0.3333,
+              "pointCullRate": 0.261,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 292176,
+              "submittedPointCount": 292176,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4266,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 188324,
+              "submittedPointCount": 188324,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6304,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 292170,
+              "submittedPointCount": 292170,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4266,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 188217,
+              "submittedPointCount": 188217,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6306,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 145008,
+              "submittedPointCount": 145008,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7154,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 150898,
+              "submittedPointCount": 150898,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7039,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 66481,
+              "submittedPointCount": 66481,
+              "chunkCullRate": 0.8333,
+              "pointCullRate": 0.8695,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t6000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 6000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 7.962
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 48,
+          "minPoints": 1020,
+          "averagePoints": 10615.5,
+          "p95Points": 23400,
+          "maxPoints": 23426,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 65.64,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4877,
+          "avgPointCullRate": 0.4788,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 374733,
+              "submittedPointCount": 374733,
+              "chunkCullRate": 0.3333,
+              "pointCullRate": 0.2646,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291629,
+              "submittedPointCount": 291629,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4277,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187413,
+              "submittedPointCount": 187413,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6322,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291692,
+              "submittedPointCount": 291692,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4275,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187320,
+              "submittedPointCount": 187320,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6324,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 160979,
+              "submittedPointCount": 160979,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6841,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 151075,
+              "submittedPointCount": 151075,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7035,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 67382,
+              "submittedPointCount": 67382,
+              "chunkCullRate": 0.8333,
+              "pointCullRate": 0.8678,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t6000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 6000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 6.32
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 64,
+          "minPoints": 464,
+          "averagePoints": 7961.63,
+          "p95Points": 14767,
+          "maxPoints": 14839,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 88.78,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4945,
+          "avgPointCullRate": 0.4847,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 446272,
+              "submittedPointCount": 446272,
+              "chunkCullRate": 0.25,
+              "pointCullRate": 0.1242,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268032,
+              "submittedPointCount": 268032,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183974,
+              "submittedPointCount": 183974,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6389,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268042,
+              "submittedPointCount": 268042,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183728,
+              "submittedPointCount": 183728,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6394,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 180314,
+              "submittedPointCount": 180314,
+              "chunkCullRate": 0.625,
+              "pointCullRate": 0.6461,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 99541,
+              "submittedPointCount": 99541,
+              "chunkCullRate": 0.7813,
+              "pointCullRate": 0.8046,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 31691,
+              "submittedPointCount": 31691,
+              "chunkCullRate": 0.875,
+              "pointCullRate": 0.9378,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t12000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 7.962
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 48,
+          "minPoints": 1020,
+          "averagePoints": 10615.5,
+          "p95Points": 23400,
+          "maxPoints": 23426,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 74.98,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4877,
+          "avgPointCullRate": 0.4788,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 374733,
+              "submittedPointCount": 374733,
+              "chunkCullRate": 0.3333,
+              "pointCullRate": 0.2646,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291629,
+              "submittedPointCount": 291629,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4277,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187413,
+              "submittedPointCount": 187413,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6322,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291692,
+              "submittedPointCount": 291692,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4275,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187320,
+              "submittedPointCount": 187320,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6324,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 160979,
+              "submittedPointCount": 160979,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6841,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 151075,
+              "submittedPointCount": 151075,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7035,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 67382,
+              "submittedPointCount": 67382,
+              "chunkCullRate": 0.8333,
+              "pointCullRate": 0.8678,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t12000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 12000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 6.32
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 64,
+          "minPoints": 464,
+          "averagePoints": 7961.63,
+          "p95Points": 14767,
+          "maxPoints": 14839,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 80.31,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4945,
+          "avgPointCullRate": 0.4847,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 446272,
+              "submittedPointCount": 446272,
+              "chunkCullRate": 0.25,
+              "pointCullRate": 0.1242,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268032,
+              "submittedPointCount": 268032,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183974,
+              "submittedPointCount": 183974,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6389,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268042,
+              "submittedPointCount": 268042,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183728,
+              "submittedPointCount": 183728,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6394,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 180314,
+              "submittedPointCount": 180314,
+              "chunkCullRate": 0.625,
+              "pointCullRate": 0.6461,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 99541,
+              "submittedPointCount": 99541,
+              "chunkCullRate": 0.7813,
+              "pointCullRate": 0.8046,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 31691,
+              "submittedPointCount": 31691,
+              "chunkCullRate": 0.875,
+              "pointCullRate": 0.9378,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t20000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 20000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 7.962
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 48,
+          "minPoints": 1020,
+          "averagePoints": 10615.5,
+          "p95Points": 23400,
+          "maxPoints": 23426,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 74.92,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4877,
+          "avgPointCullRate": 0.4788,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 374733,
+              "submittedPointCount": 374733,
+              "chunkCullRate": 0.3333,
+              "pointCullRate": 0.2646,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291629,
+              "submittedPointCount": 291629,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4277,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187413,
+              "submittedPointCount": 187413,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6322,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291692,
+              "submittedPointCount": 291692,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4275,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187320,
+              "submittedPointCount": 187320,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6324,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 160979,
+              "submittedPointCount": 160979,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6841,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 151075,
+              "submittedPointCount": 151075,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7035,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 67382,
+              "submittedPointCount": 67382,
+              "chunkCullRate": 0.8333,
+              "pointCullRate": 0.8678,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t20000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 20000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 6.32
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 64,
+          "minPoints": 464,
+          "averagePoints": 7961.63,
+          "p95Points": 14767,
+          "maxPoints": 14839,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 73.22,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4945,
+          "avgPointCullRate": 0.4847,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 446272,
+              "submittedPointCount": 446272,
+              "chunkCullRate": 0.25,
+              "pointCullRate": 0.1242,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268032,
+              "submittedPointCount": 268032,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183974,
+              "submittedPointCount": 183974,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6389,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268042,
+              "submittedPointCount": 268042,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183728,
+              "submittedPointCount": 183728,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6394,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 180314,
+              "submittedPointCount": 180314,
+              "chunkCullRate": 0.625,
+              "pointCullRate": 0.6461,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 99541,
+              "submittedPointCount": 99541,
+              "chunkCullRate": 0.7813,
+              "pointCullRate": 0.8046,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 31691,
+              "submittedPointCount": 31691,
+              "chunkCullRate": 0.875,
+              "pointCullRate": 0.9378,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t30000_mc128",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 30000,
+            "minChunks": 128,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 7.962
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 48,
+          "minPoints": 1020,
+          "averagePoints": 10615.5,
+          "p95Points": 23400,
+          "maxPoints": 23426,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 74.62,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4877,
+          "avgPointCullRate": 0.4788,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 374733,
+              "submittedPointCount": 374733,
+              "chunkCullRate": 0.3333,
+              "pointCullRate": 0.2646,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291629,
+              "submittedPointCount": 291629,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4277,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187413,
+              "submittedPointCount": 187413,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6322,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 26,
+              "visibleChunkPointCount": 291692,
+              "submittedPointCount": 291692,
+              "chunkCullRate": 0.4583,
+              "pointCullRate": 0.4275,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 187320,
+              "submittedPointCount": 187320,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6324,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 16,
+              "visibleChunkPointCount": 160979,
+              "submittedPointCount": 160979,
+              "chunkCullRate": 0.6667,
+              "pointCullRate": 0.6841,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 151075,
+              "submittedPointCount": 151075,
+              "chunkCullRate": 0.7083,
+              "pointCullRate": 0.7035,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 67382,
+              "submittedPointCount": 67382,
+              "chunkCullRate": 0.8333,
+              "pointCullRate": 0.8678,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        },
+        {
+          "dataset": "synthetic1m",
+          "candidate": "auto_t30000_mc256",
+          "kind": "auto",
+          "config": {
+            "cellSizeMeters": null,
+            "minCellMeters": 0.75,
+            "maxCellMeters": 8.0,
+            "targetPointsPerChunk": 30000,
+            "minChunks": 256,
+            "maxChunks": 2048,
+            "maxPointsPerChunk": 24000,
+            "liveCellMeters": 2.0,
+            "resolvedCellMeters": 6.32
+          },
+          "displayPointCount": 509544,
+          "chunkCount": 64,
+          "minPoints": 464,
+          "averagePoints": 7961.63,
+          "p95Points": 14767,
+          "maxPoints": 14839,
+          "estimatedIndexBytes": 2038176,
+          "buildMs": 85.85,
+          "scenarioCount": 17,
+          "fallbackCount": 0,
+          "avgChunkCullRate": 0.4945,
+          "avgPointCullRate": 0.4847,
+          "worstPointCullRate": 0.0,
+          "bestPointCullRate": 1.0,
+          "fallbackScenariosExpected": 0,
+          "scenarios": [
+            {
+              "scenario": "orbit_default",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot45",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_rot140",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_zoom6x",
+              "visibleChunks": 48,
+              "visibleChunkPointCount": 446272,
+              "submittedPointCount": 446272,
+              "chunkCullRate": 0.25,
+              "pointCullRate": 0.1242,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "orbit_persp_rot35",
+              "visibleChunks": 64,
+              "visibleChunkPointCount": 509544,
+              "submittedPointCount": 509544,
+              "chunkCullRate": 0.0,
+              "pointCullRate": 0.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw45",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268032,
+              "submittedPointCount": 268032,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw90",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183974,
+              "submittedPointCount": 183974,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6389,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw135",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 268042,
+              "submittedPointCount": 268042,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.474,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw180",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254884,
+              "submittedPointCount": 254884,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.4998,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "post_yaw270",
+              "visibleChunks": 20,
+              "visibleChunkPointCount": 183728,
+              "submittedPointCount": 183728,
+              "chunkCullRate": 0.6875,
+              "pointCullRate": 0.6394,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose0",
+              "visibleChunks": 32,
+              "visibleChunkPointCount": 254660,
+              "submittedPointCount": 254660,
+              "chunkCullRate": 0.5,
+              "pointCullRate": 0.5002,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose1",
+              "visibleChunks": 24,
+              "visibleChunkPointCount": 180314,
+              "submittedPointCount": 180314,
+              "chunkCullRate": 0.625,
+              "pointCullRate": 0.6461,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose2",
+              "visibleChunks": 14,
+              "visibleChunkPointCount": 99541,
+              "submittedPointCount": 99541,
+              "chunkCullRate": 0.7813,
+              "pointCullRate": 0.8046,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose3",
+              "visibleChunks": 8,
+              "visibleChunkPointCount": 31691,
+              "submittedPointCount": 31691,
+              "chunkCullRate": 0.875,
+              "pointCullRate": 0.9378,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose4",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            },
+            {
+              "scenario": "live_pose5",
+              "visibleChunks": 0,
+              "visibleChunkPointCount": 0,
+              "submittedPointCount": 0,
+              "chunkCullRate": 1.0,
+              "pointCullRate": 1.0,
+              "allVisibleFallback": false
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

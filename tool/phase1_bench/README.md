@@ -2,8 +2,8 @@
 
 Read-only measurement tools for Phase 0.5 / Phase 1. **Not** part of the app
 build and **not** part of `flutter test`'s default suite (file name does not end
-in `_test.dart`). They live outside `test/` so the normal 338-test regression
-suite stays fast; run them explicitly.
+in `_test.dart`). They live outside `test/` so the normal regression suite
+stays fast; run them explicitly. Phase 1 evidence: `docs/evidence/phase1/`.
 
 ## Files
 
@@ -15,6 +15,19 @@ suite stays fast; run them explicitly.
   - `P05_1M`: synthetic 1,000,000-point PCD
     `build/phase1_bench/synthetic_1m_warehouse.pcd`
     (509,544 display at 0.08 m; 66,069 at `standard` 0.25 m).
+- `calibrate_chunks.dart` (P1-8) — 13 chunk candidates × 17 camera scenarios
+  (orbit global/rot/zoom/perspective, post-origin first-person yaws, live
+  device-follow) on real 279k + synthetic 1M; records chunk count / avg / P95 /
+  max / build ms / AABB chunk & point cull rates. Writes
+  `build/phase1_bench/chunk_calibration.json`. **Calibrated default: fixed
+  `cellSizeMeters: 2.0`** (see `docs/evidence/phase1/p1-8.md`).
+- `phase1_perf_bench.dart` — `P1_PLAN_REAL/1M`: `PointCloudRenderScheduler.update()`
+  ms with default fixed 2 m chunks + realistic frustums (plan only; no colour
+  refresh/paint). `P1_LIVE_REAL/1M`: default live device-follow distance path,
+  append 8,000 new points/tick for 12 ticks; prints tick avg/p50/min/max and
+  counters (`chunkBuildDelta=0`, `fullColorRefreshDelta=0`, `anchorGenDelta=0`,
+  `lastIncrementalWriteCount=8000`, anchors/camera frozen). P1-6 baseline A/B
+  archive: `docs/evidence/phase1/p1-8/logs/live_baseline_p16_*.log`.
 - `synthetic_pcd.dart` — deterministic 1M-point warehouse-shell fixture
   generator (used if `build/phase1_bench/synthetic_1m_warehouse.pcd` is absent).
   The Phase 0.5 baseline/after runs used the fixture copied from
@@ -69,3 +82,30 @@ bit-identical output; absolute refresh/Focus targets were **not** met on the
 current JIT host (see the report for actual numbers, environment and remaining
 bottlenecks: per-point distance/colour arithmetic, 120k-budget picking
 allocations, host JIT variance). Phase 1 Chunk/Frustum work is not started yet.
+
+
+## Phase 1 additions (P1-4 / P1-7 / P1-8)
+
+```powershell
+flutter --no-version-check test --no-pub tool/phase1_bench/calibrate_chunks.dart --plain-name CAL --reporter expanded
+flutter --no-version-check test --no-pub tool/phase1_bench/phase1_perf_bench.dart --plain-name P1_PLAN_REAL --reporter expanded
+flutter --no-version-check test --no-pub tool/phase1_bench/phase1_perf_bench.dart --plain-name P1_PLAN_1M --reporter expanded
+flutter --no-version-check test --no-pub tool/phase1_bench/phase1_perf_bench.dart --plain-name P1_LIVE_REAL --reporter expanded
+flutter --no-version-check test --no-pub tool/phase1_bench/phase1_perf_bench.dart --plain-name P1_LIVE_1M --reporter expanded
+```
+
+Headline numbers (Windows host, Dart JIT/flutter_tester, 1200×540; not device
+FPS; details & limits in `docs/evidence/phase1/p1-8.md`):
+
+- Plan update (scheduler only): real 279k avg **0.012 ms** / p95 0.019 ms
+  (target ≤ 2 ms); synthetic 1M avg **0.026 ms** / p95 0.038 ms (target ≤ 5 ms).
+  Orbit global is the heaviest (all 583 / 1048 chunks visible): 0.015–0.021 /
+  0.032–0.045 ms avg.
+- Live append 8k/tick: real avg **37.18 → 11.48 ms** (P1-6 baseline → P1-7,
+  3.24×); synthetic avg **114.47 → 11.60 ms** (9.87×). New path counters show
+  zero chunk rebuilds, zero full colour refreshes, zero anchor moves, exactly
+  8,000 incremental colour writes per tick; old colours bit-stable.
+- Chunk default calibrated to fixed 2 m: real 583 chunks avg 191.8 / P95 811 /
+  max 2,738, FP+live AABB point cull avg 57.2%; synth 1,048 chunks avg 486.2 /
+  P95 969 / max 1,448, cull avg 78.2%. Orbit whole-map framing culls ~0% by
+  design. Auto-cbrt remains opt-in via `cellSizeMeters: null`.
