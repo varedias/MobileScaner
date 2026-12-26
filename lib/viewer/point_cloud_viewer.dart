@@ -329,6 +329,16 @@ class PointCloudViewerController extends ChangeNotifier {
   /// (density changes re-sample from this list; live appends never evict it).
   List<Point3D> _sourcePoints = <Point3D>[];
 
+  /// P2-5: live preview raw source points are kept in a compact growable
+  /// Float32List (x,y,z per finite raw point, PCD/source axes) instead of one
+  /// `Point3D`+`Vector3` object per raw point. Every received live point is
+  /// still retained (never evicted); density changes re-sample snapshot
+  /// `_sourcePoints` followed by these live raw points in registration order.
+  /// This removes ~8k Point3D+Vector3 allocations per 10 Hz tick and shrinks
+  /// live memory; append only allocates display `Point3D` for NEW voxels.
+  Float32List _liveSourceXyz = Float32List(0);
+  int _liveSourceCount = 0;
+
   /// Voxel keys currently represented in [_displayPoints] (one point per
   /// occupied voxel at the selected [ViewerSettings.density]).
   final Set<int> _activeVoxelKeys = <int>{};
@@ -729,6 +739,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _livePreview = false;
     _previewSourceCount = 0;
     _sourcePoints = List<Point3D>.of(result.points, growable: true);
+    _liveSourceXyz = Float32List(0);
+    _liveSourceCount = 0;
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
@@ -787,6 +799,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _livePreview = false;
     _previewSourceCount = 0;
     _sourcePoints = <Point3D>[];
+    _liveSourceXyz = Float32List(0);
+    _liveSourceCount = 0;
     _activeVoxelKeys.clear();
     _trajectory.clear();
     _followSource = null;
@@ -835,6 +849,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _isLoading = false;
     _previewSourceCount = 0;
     _sourcePoints = <Point3D>[];
+    _liveSourceXyz = Float32List(0);
+    _liveSourceCount = 0;
     _activeVoxelKeys.clear();
     _displayPoints = <Point3D>[];
     _activePoints = <Point3D>[];
@@ -919,6 +935,8 @@ class PointCloudViewerController extends ChangeNotifier {
         _result = null;
         _isLoading = false;
         _previewSourceCount = _sourcePoints.length;
+        _liveSourceXyz = Float32List(0);
+        _liveSourceCount = 0;
         _rebuildDensityView();
         _chunkManager.buildFromDisplayPoints(_displayPoints);
         _syncSelectedMask();
@@ -941,6 +959,22 @@ class PointCloudViewerController extends ChangeNotifier {
     final probe = ViewerPerfProbe.enabled;
     Stopwatch? sw;
     if (probe) sw = Stopwatch()..start();
+    // Ensure room for all raw points of this batch in the compact live source
+    // (only finite points are written/counted).
+    final liveStart = _liveSourceCount;
+    final needFloats = (liveStart + n) * 3;
+    if (_liveSourceXyz.length < needFloats) {
+      final newLen = math.max(
+        needFloats,
+        math.max(3072, _liveSourceXyz.length * 2),
+      );
+      final grown = Float32List(newLen);
+      if (liveStart > 0) {
+        grown.setRange(0, liveStart * 3, _liveSourceXyz);
+      }
+      _liveSourceXyz = grown;
+    }
+    var liveWrite = liveStart;
     for (var i = 0; i < n; i++) {
       final double x;
       final double y;
@@ -957,13 +991,17 @@ class PointCloudViewerController extends ChangeNotifier {
         z = data.getFloat32(o + 8, Endian.little);
       }
       if (!x.isFinite || !y.isFinite || !z.isFinite) continue;
-      _sourcePoints.add(
-        Point3D(vm.Vector3(x, y, z), width: width, color: null),
-      );
+      // Retain raw source in compact typed storage (never evicted).
+      final w = liveWrite * 3;
+      _liveSourceXyz[w] = x;
+      _liveSourceXyz[w + 1] = y;
+      _liveSourceXyz[w + 2] = z;
+      liveWrite++;
       if (_activeVoxelKeys.add(_voxelKey(x, y, z, cell))) {
         added.add(Point3D(vm.Vector3(x, z, -y), color: null, width: width));
       }
     }
+    _liveSourceCount = liveWrite;
     if (probe) {
       ViewerPerfProbe.event(
         'append_raw_parse',
@@ -971,12 +1009,15 @@ class PointCloudViewerController extends ChangeNotifier {
         fields: <String, Object>{
           'raw': n,
           'added': added.length,
-          'source': _sourcePoints.length,
+          'source': _sourcePoints.length + _liveSourceCount,
         },
       );
       sw.reset();
     }
-    _previewSourceCount = math.max(totalPoints, _sourcePoints.length);
+    _previewSourceCount = math.max(
+      totalPoints,
+      _sourcePoints.length + _liveSourceCount,
+    );
     if (added.isNotEmpty) {
       final start = _displayPoints.length;
       // P1-7: grow the SAME display list in place (no whole-list copy); chunks
@@ -1799,6 +1840,20 @@ class PointCloudViewerController extends ChangeNotifier {
         display.add(
           Point3D(_toViewerAxes(p), color: source.color, width: width),
         );
+      }
+    }
+    // P2-5: live raw source is stored compactly; re-sample it after snapshot
+    // source in the same registration order. Same voxel key / viewer axes /
+    // representative (first point of each occupied voxel) / display order as
+    // the old `_sourcePoints` loop.
+    final liveXyz = _liveSourceXyz;
+    for (var i = 0; i < _liveSourceCount; i++) {
+      final o = i * 3;
+      final x = liveXyz[o];
+      final y = liveXyz[o + 1];
+      final z = liveXyz[o + 2];
+      if (_activeVoxelKeys.add(_voxelKey(x, y, z, cell))) {
+        display.add(Point3D(vm.Vector3(x, z, -y), color: null, width: width));
       }
     }
     _displayPoints = display;
