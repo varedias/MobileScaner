@@ -84,6 +84,12 @@ bottlenecks: per-point distance/colour arithmetic, 120k-budget picking
 allocations, host JIT variance). Phase 1 Chunk/Frustum/render-scheduling/anchor-consistency work is complete; see the next section and `docs/evidence/phase1/`.
 
 
+> **Phase 2 note (P2-2+)**: static/live `submittedPointCount` is now capped by the
+> render-only 25k point budget (`kViewerStaticRenderPointLimit` / interaction
+> budget), so Phase 1 P1-8 static plan output (`submitted == display`) is
+> historical. Phase 2 live dynamic-display benchmarks & evidence live in
+> `tool/phase2_bench/` and `docs/evidence/phase2/README.md`.
+
 ## Phase 1 additions (P1-4 / P1-7 / P1-8)
 
 ```powershell

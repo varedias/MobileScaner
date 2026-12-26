@@ -197,11 +197,23 @@
 
 - **Chunk 剔除**：`ChunkManager` 固定 2 m 空间网格（P1-8 校准默认；real 583 chunks avg 191.8/P95 811/max 2,738；synth 1M 1,048 chunks avg 486.2/P95 969/max 1,448）；`ViewerFrustum` + `VisibilityManager` 做保守 AABB/frustum 剔除（Orbit 正交无 near、Orbit 透视跨 w=0 保留、第一人称 6 平面 near/far）；第一人称+live AABB 点剔除均值 real 57.2% / synth 78.2%；Orbit 全局取景按设计 ~0%。
 - **渲染调度与单次绘制**：`PointCloudRenderScheduler` 产出复用 plan（可见 chunks、`visibleChunkPointCount`、`submittedPointCount`、手势 stride、选区 mask）；`ChunkedPointCloud3D` 只遍历可见 chunk∩选区∩stride 的索引，写现有 typed buffer；painter 单次 `drawVertices`、typed buffer 复用保持不变；全可见时与旧 `DynamicPointCloud3D` 顶点/颜色逐字节一致。
-- **指标语义**：`visibleChunkPointCount`（AABB 层）、`submittedPointCount`（图元提交：可见 chunk∩选区∩手势 LOD，不含 overlay）、`visiblePointCount`（最近一次 chunked paint 中通过点级 `isVectorVisible` 的云点数，**不代表屏幕可辨认像素数**）、`displayPointCount`、`sourcePointCount`、`selectedCount`、Focus 计数严格分开；`renderedPointCount/renderedPoints` 已移除，UI 改称 **提交点数**。
+- **指标语义**：`visibleChunkPointCount`（AABB 层）、`submittedPointCount`（图元提交：可见 chunk∩选区∩手势 LOD，不含 overlay）、`visiblePointCount`（最近一次 chunked paint 中通过点级 `isVectorVisible` 的云点数，**不代表屏幕可辨认像素数**）、`displayPointCount`、`sourcePointCount`、`selectedCount`、Focus 计数严格分开；`renderedPointCount/renderedPoints` 已移除，UI 改称 **提交点数**。（Phase 2 / P2-2 起 `submittedPointCount` 再受 25k render-only 预算限制；P2-3 起 live 颜色按 200ms 节拍合并；见 §6。）
 - **正确性优先**：零 false-negative 剔除测试（真实 painter 作 oracle）；数据/显示/base/颜色缓冲完整；选区和 Focus 对全 display 解耦；live 旧色不变、相机 C 变化才全量刷新；`_activePoints`/选区/手势旧语义保留；回退路径在无 chunks/零视口时走旧全量图元且 `visiblePointCount=null`。
 - **性能（JIT/headless，非设备 FPS）**：plan 更新 real avg 0.012 ms / synth 0.026 ms（目标 ≤2/≤5 ms）；live 8k/tick real avg 37.18→11.48 ms、synth 114.47→11.60 ms（P1-6→P1-7；3.24×/9.87×）；无 chunks 重建/无全量颜色刷新/无锚点更新；详见 [docs/evidence/phase1/p1-8.md](docs/evidence/phase1/p1-8.md) 与 [Phase 1 总证据](docs/evidence/phase1/README.md)。5M+ 未测。
 
-### 6. 回放与兼容性
+### 6. Phase 2 — 实时建模动态显示专项（P2-0…P2-6）
+
+> 用户 19:17 指示：停止真机测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示（live mapping display）**，先推 GitHub 再继续。P2-2 起只用自动化测试 + headless live/pick 基准验证，未再跑手机；手机数据仅 P2-0/P2-1 基线。总证据：[docs/evidence/phase2/README.md](docs/evidence/phase2/README.md)。
+
+- **P2-0 手机 Profile 基线**（vivo V2301A，Android 16，1200×540 视口，120Hz mode；opt-in `PT_PERF_PROBE`）：真实 279k load 215ms、Orbit 拖动 build p50 15.75/p95 53.42ms、`colors_refresh` 110 次×11ms（100 次全量）、paint max 56ms；Focus tap 55ms（pick 41ms）；selection 18ms；超密切换 172ms；合成 1M load 958ms、full paint 349ms/3.06M vertices、Orbit build p90 497ms、颜色 29 次×30–60ms。**plan 更新 0.05–0.11ms 不是瓶颈；瓶颈是 Orbit 每帧全量颜色、全量恢复 paint、live pose 全量拷贝/颜色、picking、live raw 分配。**
+- **P2-1 交互颜色延迟**（`b804612`）：Orbit 拖动中冻结锚点/旧颜色缓冲，显式 `debugColorsGloballyInvalid`；手势结束 180ms 后一次 EMA 锚点 + 全 display pass。手机 A/B：real 全量颜色 100→4（4 个 adb swipe=4 手势），Frame total avg 42.93→23.35ms；synth 17→4、total 227.52→103.84ms。
+- **P2-2 Render-only 点预算/LOD**（`2ca8fbd`）：统一 25k 预算（`kViewerStaticRenderPointLimit`/`kViewerInteractionPointLimit`，`--dart-define` 可调）覆盖静止 + 交互 + live follow；`submittedStride=ceil(candidates/budget)`；UI `画质降采样` / `交互降采样` / `已筛选 · 画质降采样`。**只减少提交/顶点**：source/display/base/全 display 颜色缓冲/picking/选区/Focus/锚点完全不变；单次 draw/typed buffer 保留。indexed quads 已证伪（`Vertices.raw` 索引 Uint16 最大 65,536，不能单 draw 覆盖 67 万/306 万顶点），未实施。Headless live：synth paint avg 127.14→21.21ms、submitted 206–235k→~24k；real 前两 tick 33.6k→16.8k。
+- **P2-3 Live 动态显示管线**（`4012655`）：device-follow C 移动按 **200ms 节拍**合并锚点/full 颜色（`kViewerLiveColorRefreshIntervalMs`，`PT_LIVE_COLOR_INTERVAL_MS` 可调）；延迟中显式 invalid/pending、旧缓冲保持；延迟期 append 只写新索引（冻结锚点+当前 C），旧索引逐位不变；timer/同 C settle 一次 full display pass；同 C EMA 沉降也合并 full pass。`updateDevicePose` chunk 路径跳过 `_activePoints` 全拷贝/Focus 全量 recount；`_previewOnce` 同 tick 多块 preview 合并一次 append；trajectory CSV stat 未变则跳过；15 列 pose 直接走 `updateDevicePose`；append 热循环 Float32List 直读/无 per-point 闭包/内联色算。Headless live：synth tick avg 231.38→45.80ms、pose 86.97→10.37ms、fullColorΔ 8→2；real tick avg 41.87→28.08ms、pose 21.66→5.31ms、fullColorΔ 8→2。
+- **P2-4 拾取/选区加速**（`69901c4`）：零分配投影（scratch Vector3 + 缓存 pose/near/far/半视口）+ 原始 double even-odd 多边形；与旧实现 oracle 逐位一致。Headless 同进程 A/B：real pick 6.188→2.040ms（3.03×）、selection 5.333→2.259ms（2.36×）；synth 1M pick 15.943→7.530ms（2.12×）、selection 31.076→25.715ms（1.21×，179k 选中）。
+- **P2-5 Live 源点紧凑 typed 存储**（`d819195`）：live raw 不再每点分配 `Point3D+Vector3`，改用 growable `Float32List`（snapshot 源仍 `_sourcePoints`；密度切换按注册顺序合并重采样，逐点 parity 测试）；NaN/Inf 仍跳过、不淘汰点。Headless：synth append 16.73→11.93ms；RSS real 230→209MB、synth 494→401MB；real append 10.52ms 持平（不称改善）；synth tick avg 噪声内不称改善。
+- **P2-6 最终验证**：`flutter test --no-pub` **391 项全过**；`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` **108 files 0 changed**；证据 `docs/evidence/phase2/`。已推 GitHub `main` + `feature/live-capture-fusion`（P2-1 后及最终收尾）。**未采真机 FPS/FrameTiming 新数据；5M+ 未测；未进入下一阶段。**
+
+### 7. 回放与兼容性
 
 - 回放速度 `0.5×–2×` 默认 0.75×，播放中可调；回放结束自动保存 PCD 并进入结果卡；
 - 旧 12 列轨迹/旧地图无姿态：安全回退自由 Orbit，新距离渐变仍按真实 Orbit eye 计算；旧版保存的 `相机距离` 设置自动回落默认 `距离着色`；
@@ -211,9 +223,11 @@
 
 ## 六、验证摘要
 
-- **自动化（Phase 1 最终）**：`flutter analyze --no-pub` 无问题；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench` 0 变更；`flutter test --no-pub` **378 项全过**（Phase 0.5/1 新增：投影共享、Frustum/VisibilityManager、ChunkManager、RenderScheduler、ChunkedPointCloud3D、指标/解耦、live 增量/锚点；以及相机/颜色/Focus/选区/控制器/组件/任务回放/页面/历史兼容）。证据：[docs/evidence/phase1/README.md](docs/evidence/phase1/README.md)、[p1-8.md](docs/evidence/phase1/p1-8.md)。
+- **自动化（Phase 2 最终）**：`flutter analyze --no-pub` 无问题；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` **108 files 0 changed**；`flutter test --no-pub` **391 项全过**（Phase 0.5/1 + Phase 2：交互颜色延迟、static LOD、live cadence、pick/selection parity、typed live source；以及既有相机/颜色/Focus/选区/控制器/组件/任务回放/页面测试）。Phase 1 历史快照为 378 项；证据：[docs/evidence/phase1/README.md](docs/evidence/phase1/README.md)、[p1-8.md](docs/evidence/phase1/p1-8.md)、[docs/evidence/phase2/README.md](docs/evidence/phase2/README.md)。
 - **Phase 1 基准（真实 279k + 合成 1M；Windows host，Dart JIT/flutter_tester，非设备 FPS）**：Chunk 默认 fixed 2 m（real 583 / synth 1,048 chunks，avg 191.8/486.2，P95 811/969，max 2,738/1,448）；plan avg 0.012/0.026 ms（目标 ≤2/≤5 ms）；live 8k/tick avg 37.18→11.48 ms（real，3.24×）、114.47→11.60 ms（synth，9.87×）；新路径 0 chunk 重建 / 0 全量颜色刷新 / 0 锚点更新 / 8,000 增量写/ tick；旧颜色逐位不变。5M+ 未测。
-- **Phase 1 模拟器回归（Android 模拟器 Medium_Phone_API_36.1 x86_64，debug APK）**：真实 279k 原点第一人称/数据概览（原始 279,110 / 显示 111,841 / **提交 65,947**）；Focus 1.2 m 选中 1577 点亮青高亮；拖动→自由 Orbit（提交 111,841）→`回到第一人称`；自由选区（提交 14,847）+清除；密度标准（显示 20,742）/超密；全屏；旧图（280,217/111,652）Orbit fallback；live 回放完成（283,744 点 / 739 匹配 / 52.8 ms / 00:32）并见实时距离渐变截图。无崩溃/ANR；**未采 FrameTiming/设备 FPS，非真机性能**；详见 [p1-9/emulator-regression.md](docs/evidence/phase1/p1-9/emulator-regression.md)（9 张截图）
+- **Phase 2 实时建模动态显示 headless 基准**（Windows Dart JIT/flutter_tester，**非设备 FPS**；模拟 10Hz tick：append 8k + follow pose +0.5m + 轨迹 pose + 整场景 paint；8 ticks；P2-1 基线→P2-5）：真实 279k tick avg **41.87→22.50ms**、pose avg 21.66→**4.19ms**、paint avg 8.70→**7.73ms**、append 10.5ms 持平、fullColorΔ 8→**1**、RSS 235→209MB；合成 1M tick avg **231.38→47.83ms**（P2-2 时 117.43、P2-3 45.80）、paint avg **127.14→22.71ms**、append 16.73→**11.93ms**、pose 86.97→13.14ms（P2-3 10.37，噪声）、fullColorΔ 8→**2**、RSS 523→401MB。P2-2 起未再跑手机/模拟器；headless 单次噪声大，不作设备保证。
+- **P2-0/P2-1 手机 Profile 基线（vivo V2301A，Android 16，1200×540，120Hz mode；仅此阶段跑过真机）**：真实 279k load 215ms、Orbit 拖动 build p50 15.75/p95 53.42ms、colors_refresh 110 次×11ms、paint max 56ms、Focus tap 55ms（pick 41ms）、selection 18ms、超密密度切换 172ms；合成 1M load 958ms、full paint 349ms、Orbit build p90 497ms。P2-1 后手机 A/B：real total avg 42.93→23.35ms、synth 227.52→103.84ms（颜色全量 100→4 / 17→4）。P2-2…P2-5 未在手机重测（用户要求）；**无新设备 FPS/FrameTiming 采信**；证据：[docs/evidence/phase2/p2-0/baseline.md](docs/evidence/phase2/p2-0/baseline.md)、[p2-1/README.md](docs/evidence/phase2/p2-1/README.md)。
+- **Phase 1 模拟器回归（历史；Android 模拟器 Medium_Phone_API_36.1 x86_64，debug APK，Phase 1 代码）**：真实 279k 原点第一人称（原始 279,110 / 显示 111,841 / 当时提交 65,947；P2-2 起 25k LOD 下提交会≤25k）/ Focus 1577 点高亮 / Orbit / 选区 / 密度 / 全屏 / 旧图 fallback / live 回放完成（283,744 点）。**Phase 2 未重跑模拟器**；当时未采 FrameTiming/设备 FPS；详见 [p1-9/emulator-regression.md](docs/evidence/phase1/p1-9/emulator-regression.md)。
 - **0.26 基线真机/模拟器实测**（Phase 1 之前；Android 模拟器 API 36.1 x86_64，2400×1080 横屏；真机 vivo 仍锁屏未测）：
   - 回看 `L_20261225_074816_H.pcd`：279,110 原始 / 111,841 显示；原点第一人称；Focus 1.2 m 选中 1735 点；拖动 → 自由 Orbit → `回到第一人称` → 原点；透视/正交切换；旧地图 `L_20261224_161930_H.pcd`（280,217 点）正常回退自由 Orbit。
   - 回放 `test_replay (7).zz`（0.75×）：283,889 点 / 731 有效匹配 / 77.9 ms / 00:33；227 行轨迹 / 207 tracked / 207 行带重力；live Focus 1.2 m 选中 516 点。
@@ -222,13 +236,15 @@
 
 ### 已知限制（如实）
 
-- 仅 Android 模拟器实测（0.26 基线；Phase 1 模拟器回归状态见上/证据）；iOS / Web / 桌面 / 鸿蒙未运行；vivo 真机未测；5M+ 未测。
+- 仅 Android 模拟器实测（Phase 1 历史）；Phase 2 的 P2-0/P2-1 在 vivo V2301A 真机 Profile 上采集过基线，用户随后要求停止真机测试，P2-2…P2-5 **未在手机/模拟器重跑**；iOS / Web / 桌面 / 鸿蒙未运行；5M+ 未测。
 - Phase 1：固定网格不二次分裂超满单元；auto-cbrt 仅显式 opt-in；height/flat live 追加仍全量重建静态色表（默认 distance 路径才增量优化）；free-orbit live 追加冻结取景 bounds（首批框住；新远点可能视口外但数据/显示完整）；JIT/headless 计时存在 host 波动与偶发尖峰，**不等同设备 FPS**；未采 FrameTiming。
 - 第一人称依赖有效姿态与重力：旧图/无侧车/无重力保持自由 Orbit；live 在首个有效位姿到达前短暂为自由 Orbit。
 - 第一人称按标准透视视锥（near 0.08 m / far 300 m / 视口）裁剪相机后方、过近、过远或屏外点；AABB Chunk 剔除只减少提交/绘制——数据/显示集/base 点/全 display 颜色缓冲仍完整，提交且通过点级裁剪的点才计入 `visiblePointCount`；相机原点处的坐标轴被近裁剪（第一人称通常无轴，Orbit 可见）。
 - 第一人称单指拖动转自由 Orbit 时，使用当前锚点与默认 3× 取景（保持朝向；非 scale 无缝衔接）；`适配` 可恢复取景。
 - FOV 默认 65° 垂直（API 可配 35°–85°，无 UI）；Focus 半径默认 1.2 m（API 可调 0.1–10 m，无 UI 滑杆）；Focus 高亮为固定亮青，无动画过渡；远浅蓝在非常密的远点簇叠加时肉眼偏亮（单点仍为浅蓝、不透明）。
 - 回放默认 0.75× 为模拟器时序稳妥值；真机 1× 未验证；一次模拟器回放出现过跟踪丢失，重跑恢复。
+- Phase 2 live 动态显示采用 **200ms 颜色/锚点节拍**：移动中距离色沿用上一有效 C（显式 invalid/pending），随后 timer/同 C settle 一次全量收敛；不是每 pose 即时距离色。全量颜色 pass 在 synth 1M 仍 ~40–50ms/次（每节拍一次）；paint LOD 下 real ~7.7 / synth ~22.7ms（headless 录制）；均未上 GPU/后台 isolate。
+- Phase 2 未做：静态 height/flat 色表去对象、`setPointWidth` O(1)、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（只做 stat 跳过）、live legacy 12 列节流、选区 `Uint32List`/预筛、5M+；headless 单次 8 tick JIT 噪声大，不作为设备 FPS。
 
 ---
 

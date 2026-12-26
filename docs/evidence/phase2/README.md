@@ -1,0 +1,94 @@
+# PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
+
+状态：**P2-0 … P2-5 已实现/测试/提交；P2-6 为最终验证、证据与收尾。** 不再进入下一阶段（待用户审计）。
+
+> **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
+
+## 1. 提交序列
+
+| 步骤 | commit | 内容 | 测试 |
+|---|---|---|---:|
+| P2-0 | `de3b65c` | opt-in perf probe（`PT_PERF_PROBE`）+ vivo V2301A Profile 基线（11 份 PTPERF 日志 / 8 张截图 / 脚本） | 378 |
+| P2-1 | `b804612` | 交互（Orbit 拖动）期间延迟全量颜色/锚点刷新：冻结缓冲 + 显式 invalid/pending → 手势结束一次 EMA+full pass | 381 |
+| P2-1 push | — | `git push origin HEAD:feature/live-capture-fusion HEAD:main` 成功（`a581b2b..b804612`） | — |
+| P2-2 | `2ca8fbd` | Render-only 点预算/LOD：静止 + 交互 + live follow 统一 25k 预算；UI `画质降采样`；数据/显示/选区/Focus/锚点不变；indexed quads 证伪后放弃 | 384 |
+| P2-3 | `4012655` | Live 动态显示管线：live pose/颜色节拍（默认 200ms，显式 invalid/pending，定时/同 C settle 一次 full pass）、手势/延迟期 append 安全、pose 路径跳过 active 全拷贝/Focus recount、preview 批量 append、trajectory stat 跳过、append 热循环（Float32List/无闭包/内联色算） | 387 |
+| P2-4 | `69901c4` | 零分配 picking/选区投影（scratch Vector3/缓存 pose/near/far/half；同 math/depth 公式）+ legacy oracle parity；debug hooks；headless 同进程 A/B | 389 |
+| P2-5 | `d819195` | Live raw source 紧凑 typed 存储（`Float32List`，不再每个 raw 点 Point3D+Vector3）；密度切换按注册顺序重采样 parity；append 少分配/降 RSS | 391 |
+| P2-6 | 本提交（docs/evidence/logs/README/push） | 最终验证/证据/README/清理；不改进产品行为 | 391 |
+
+验证快照：`flutter analyze --no-pub` **No issues found**；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` **108 files, 0 changed**；`flutter test --no-pub` **391 tests all passed**。日志 `p2-6/logs/`。
+
+## 2. 为什么这样排序（P2-0 手机基线 → P2-1/P2-2/P2-3 证据驱动）
+
+手机 vivo V2301A（Android 16，1260×2800，120Hz mode）Profile probe 基线（详 `p2-0/baseline.md`）：
+
+- **plan 更新不是瓶颈**：0.05–0.11ms。
+- **UI isolate build 远大于 raster**：real Orbit 拖动 build p50 15.75 / p95 53.42ms vs raster p50 4.07ms；synth 1M Orbit build p50 28.57 / p90 497ms。
+- **瓶颈 1：Orbit 相机移动每帧全量颜色刷新**：real 4 段 swipe 51 帧里 `colors_refresh` 110 次（其中 100 次全量）×~11ms；synth 29 次（17 全量）×~30–60ms。P2-1 用显式 invalid/pending + 手势结束单次 full pass：real 全量 100→4（4 个 adb swipe=4 手势；连续手指拖动为 1），synth 17→4；Frame total avg real 42.93→23.35ms、synth 227.52→103.84ms。
+- **瓶颈 2：松手全量恢复 paint**：real 51–56ms（672k vertices）/ synth 358–510ms（3.06M vertices），而手势中 LOD 25k 只 ~15–27ms。P2-2 把 25k 预算应用到**所有帧**（含 live follow）：synth live paint 127.14→21.21ms（headless），submitted 206k–235k→~24k；real 只有前两 tick 33.6k→16.8k（后续可见点本来 <25k）。UI `画质降采样` 显式展示；数据/显示/选区/Focus/锚点仍全 display。
+- **瓶颈 3（live 特有）：device-follow 每 pose tick 全量颜色 + `_activePoints` 全拷贝 + Focus recount**：headless live bench P2-2 pose avg real 24.43ms / synth 80.31ms、fullColorΔ 8/8（8 ticks）。P2-3：live C 变化按 200ms 节拍合并锚点/full pass（首动/到期/timer/同 C settle），延迟期保留旧缓冲+显式 invalid/pending；同 C EMA 沉降的 full pass 也合并；pose 路径只 plan+colour（chunk path 不重建 active list、不 recount Focus）；synth pose 80.31→10.37ms、real 24.43→5.31ms；fullColorΔ 8→2；tick avg synth 117.43→45.80ms、real 47.22→28.08ms（P2-3 headless，P2-1 基线分别是 231.38 / 41.87）。
+- **瓶颈 4（live 输入管线）**：10Hz tick 最多 4 块 preview 原各自 append/notify；trajectory 每 tick 全读 CSV；首 pose 先 legacy 再 pose 双刷新。P2-3 合并为一次 append+notify、CSV stat 不变则跳过、15 列直接 updateDevicePose。
+- **瓶颈 5（交互延迟）**：手机 Focus tap 55ms（pick 41.4ms）、selection 18ms。P2-4 零分配 pick/selection：headless 同进程 legacy→新 real pick 6.19→2.04ms（3.03×）、selection 5.33→2.26ms（2.36×）；synth Orbit pick 15.94→7.53ms（2.12×）、selection 31.08→25.72ms（1.21×，179k 选中）；结果与旧 oracle 逐位一致。
+- **瓶颈 6（live 源存储）**：每 tick 8k raw 都创建 Point3D+Vector3 存入 `_sourcePoints`（即使已是重复 voxel）。P2-5 改为 `Float32List` 紧凑源：headless synth append 16.73→11.93ms（P2-1→P2-5）；RSS real 230→209MB、synth 494→401MB；real append 10.5ms 持平（不称改善）；密度切换按注册顺序重采样 parity 测试通过。
+
+## 3. Live 动态显示 headless 基准（最终表；`tool/phase2_bench/live_display_bench.dart`）
+
+模拟 10Hz tick ×8：append 8,000 新 raw 点 + follow 设备位置 +0.5m（`updateDevicePose`）+ 追加轨迹位姿（`setTrajectory`）+ 整场景 `PointCloudScenePainter.paint` 的 PictureRecorder 录制。Dart JIT/flutter_tester，Windows host；**不是手机/设备 FPS**；单次测量、host 噪声较大，保留 avg/max/counters。
+
+| 数据集 | 版本 | submitted / stride | append avg | pose avg | paint avg / max | tick avg / max (ms) | fullColorΔ | RSS MB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| real 279k | P2-1 `b804612` | 33,635→5,019 / 全1 | 10.54 | 21.66 | 8.70 / 22.33 | 41.87 / 69.54 | 8 | 235 |
+| real 279k | P2-2 `2ca8fbd` | 16,818→5,019 / 1–2 | 11.77 | 24.43 | 10.97 / 41.12 | 47.22 / 81.98 | 8 | — |
+| real 279k | **P2-5 `d819195`** | 16,818→5,019 / 1–2 | **10.52** | **4.19** | **7.73 / 15.58** | **22.50 / 34.59** | **1** | **209** |
+| synth 1M | P2-1 `b804612` | 188,913–235,074 / 全1 | 16.73 | 86.97 | 127.14 / 155.56 | 231.38 / 323.86 | 8 | 523 |
+| synth 1M | P2-2 `2ca8fbd` | ~24k / 8–10 | 15.86 | 80.31 | 21.21 / 35.88 | 117.43 / 168.45 | 8 | — |
+| synth 1M | **P2-5 `d819195`** | ~24k / 8–10 | **11.93** | 13.14* | **22.71 / 47.76** | **47.83 / 136.01** | **2** | **401** |
+
+`*` synth pose avg P2-3=10.37 / P2-5=13.14 在 timer 触发与 host 噪声内；不声称 P2-5 改善 pose/synth tick avg。real P2-5 tick avg 22.50 vs P2-3 28.08（同受噪声/节拍影响；不全部归因 typed source）。P2-5 的明确收益：synth append 16.73→11.93ms、RSS 降（real -21MB / synth -93MB，headless 进程值，非精确 heap）；append 分配/GC 减少由 `viewer_live_source_storage_test` 正确性覆盖。
+
+调参对照（P2-3 日志）：160ms real pose 5.56/tick 23.57、synth pose 23.13/tick 63.02；200ms（默认）real 6.11/26.76、synth 12.69/49.46；250ms real 0.41/21.43、synth 10.88/53.45（另有噪声）。默认 **200ms**：5Hz 距离色/锚点更新节拍，移动中沿用上一有效色并在 timer/同 C settle 一次全量收敛；数据/显示/选区/Focus/最终锚点一致；`kViewerLiveColorRefreshIntervalMs` 可由 `--dart-define=PT_LIVE_COLOR_INTERVAL_MS` 调整，`kViewerStaticRenderPointLimit`/`kViewerInteractionPointLimit` 由 `PT_STATIC_POINT_LIMIT`/`PT_INTERACTION_POINT_LIMIT` 调整（测试/审计可改）。
+
+## 4. Picking / selection headless A/B（`tool/phase2_bench/pick_selection_bench.dart`）
+
+| 数据集/场景 | display | pick legacy→new avg ms | 加速 | selection legacy→new avg ms | 加速 | parity |
+|---|---:|---:|---:|---:|---:|---|
+| real 279k / 原点第一人称 | 111,841 | 6.188 → **2.040** | **3.03×** | 5.333 → **2.259** | **2.36×** | 均 true |
+| synth 1M / Orbit | 509,544 | 15.943 → **7.530** | **2.12×** | 31.076 → **25.715**（选 179,235） | **1.21×** | 均 true |
+
+新 `viewer_pick_selection_parity_test.dart`（独立 legacy oracle；Orbit 正交/旋转/透视 + 第一人称透视/正交；10 taps/状态；4 多边形+退化；逐点/逐索引一致）。手机 P2-0 的 pick 41ms / selection 18ms 未重新测（用户要求）；预期同向，不把 headless 当手机延迟。
+
+## 5. 正确性不变量（Phase 1/2 全部保留）
+
+- 数据：`sourcePointCount` 只增不减（snapshot + live raw 全部保留，含重复 voxel、NaN/Inf 跳过）；`displayPointCount` 完整密度集；picking/选区/Focus 基于全 display，与 render-only LOD/延迟颜色无关。
+- `submittedPointCount` = 可见 chunk ∩ 选区 mask 后按 render budget stride（P2-2 起所有帧 ≤25k）；`visibleChunkPointCount`/`visiblePointCount` 原有定义；UI `画质降采样` / `交互降采样` 显式。
+- **P2-1/P2-3 颜色/锚点**：手势中冻结、live 移动中按节拍 coalesce；延迟期间显式 `debugColorsGloballyInvalid=true` / `debugLiveColorRefreshPending=true`；旧缓冲保持；延迟期 append 只写新索引（冻结锚点+当前 C），旧索引逐位不变；到期/手势结束/同 C settle 做**一次全指 display pass**（`debugLastFullColorWriteCount==display`，invalid/pending 清除，锚点 EMA 更新）；数据/显示/选区/Focus 不变；Focus 高亮/计数仍全 display；非交互 camera.update 立即 EMA+full 语义保留；post 第一人称测试全过。
+- P2-4 结果与 legacy oracle 逐位相等；P2-5 密度重建逐点 parity（含 snapshot+live 混合、重复 voxel、非有限点、切回超密同序）；只做单次 draw、typed buffer 复用（未改 painter 缓冲策略/indexed）。
+- 全量测试 **391**（新增 P2-0 probe 无行为；P2-1 +3、P2-2 +3、P2-3 +3、P2-4 +2、P2-5 +2；另有若干现有断言迁移 LOD 语义）。
+
+## 6. 最终验证 / 平台 / 推送
+
+- 最终 `flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 108 files 0 changed；`flutter test --no-pub` **391 pass**（`p2-6/logs/`）。
+- 平台：Windows host 的 Flutter/Dart tests + headless 基准已跑；**手机**：仅 P2-0/P2-1 阶段（vivo V2301A Profile probe）跑过，用户随后要求停止真机测试 → P2-2…P2-5 **未在手机/模拟器重跑**；无 FrameTiming/设备 FPS 新采集；iOS/Web/桌面/鸿蒙未运行；**5M+ 未测**。P2-0/P2-1 手机数据只作基线与量级参考，不作为 P2-5 当前版本设备表现。
+- GitHub：`origin` `main` 与 `feature/live-capture-fusion` 在 P2-1 后已推至 `b804612`；P2-2…P2-6 在本轮收尾时再推（见最终交付/push 记录）；未 force。
+
+## 7. 已知限制 / 未做候选（如实）
+
+- 实时显示节拍（200ms）：移动中距离色/锚点最多 5Hz 更新；拖动/移动期间颜色沿用上一有效 C，随后一次全量收敛；这是明确的动态显示近似（invalid 标记 + 最终全量一致），不再每 tick 11–44ms 全量颜色。若审计要求每 pose 都即时距离色，需要把全量颜色移出 UI isolate/GPU 或降低采样，本阶段未做。
+- 全量颜色 pass 本身仍 ~40–50ms（synth 1M 509k）每 200ms 节拍；`_fullDynamicColorPass` 内联了 colorFor，但逐点 sqrt/色带仍是 CPU 成本；手机/GPU 并行、后台 isolate、着色器/缓冲区复用等未做。
+- Append 仍 10.5–11.9ms/8k（headless JIT）；display 仍是 `List<Point3D>`（新 voxel 仍分配一个 Point3D+Vector3）；Chunk 索引/ChunkManager、UI notify/paint 等未 typed 化；5M+ 不承诺。
+- Paint（LOD 25k 下）仍 real ~7.7 / synth ~22.7ms 的 headless 录制时间；overlay/`ui.Vertices.raw` 复制/光栅化未进一步优化；没有做 indexed quads（16-bit index 不可行，多 draw 违反单次 draw 约束）。
+- 未做：`setPointWidth` O(1)（仍整表重建 Point3D/色表；UI 修改点大小可能卡顿）、静态 height/flat 色表去对象、体素化/Chunk 构建后台 isolate（初始 load/synth ~405ms 体素化 headless/手机 958ms load 基线）、trajectory CSV 增量 tail 读取（只做 stat 跳过）、live legacy 12 列路径节流、后台 isolate 颜色/选区、设备真机 FPS/FrameTiming 复测、5M+。
+- Headless 基准 host 噪声大（单次 8 ticks、JIT）；优先看相对趋势 + 计数器 + 测试，不把单个 avg 当 FPS。
+
+## 8. 归档
+
+- `p2-0/`：手机 Profile 基线（`baseline.md`、`logs/`、`screenshots/`、`apk.txt`、`scripts/`）。
+- `p2-1/`：交互颜色 deferral 证据（手机 A/B logs、测试、README）。
+- `p2-2/`：LOD 证据（headless live A/B、测试、README）。
+- `p2-3/`：live 管线的 README + 日志（`p23_live_*`、cadence tests）。
+- `p2-4/`：pick/selection parity + A/B（README、日志）。
+- `p2-5/`：typed live source（README、日志）。
+- `p2-6/`：最终 analyze/format/full-test-391 + live/pick final 日志。
+- 脚本：`tool/phase2_bench/{live_display_bench.dart, pick_selection_bench.dart}`；`tool/phase2_bench/README.md`；P2-0/P2-1 手机脚本在 `p2-0/scripts/`。
+- 基线 worktree（P2-1 `b804612`、P2-2 前 P2-1；用于对照）最终清理；不提交 build/。
