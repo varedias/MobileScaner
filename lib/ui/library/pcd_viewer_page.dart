@@ -779,8 +779,8 @@ class _OverviewCard extends StatelessWidget {
                         valueKey: const ValueKey<String>(
                           'pcd-viewer-fact-render',
                         ),
-                        label: '渲染',
-                        value: formatThousands(c.renderedPointCount),
+                        label: '提交',
+                        value: formatThousands(c.submittedPointCount),
                       ),
                       _OverviewFact(
                         valueKey: const ValueKey<String>(

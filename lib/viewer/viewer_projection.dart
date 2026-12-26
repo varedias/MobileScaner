@@ -81,3 +81,25 @@ class ViewerClipSpec {
 /// former private `_maxDepth`). Kept in this shared file so culling and
 /// drawing cannot drift apart.
 const double kViewerOrbitMaxDepth = 5000.0;
+
+/// Updates the painter-derived `camera.modelScale/viewScale` from the current
+/// scene bounds + logical viewport size. Used by BOTH `PointCloudScenePainter`
+/// (drawing) and `PointCloudViewerController` (picking/selection matrix +
+/// ViewerFrustum planning) so `camera.scale` and the orbit matrix are the same
+/// everywhere — culling and drawing cannot see different projections.
+void prepareViewerCameraScale(
+  DiTreDiController camera,
+  vm.Aabb3 bounds, {
+  required double viewportWidth,
+  required double viewportHeight,
+}) {
+  final halfW = viewportWidth / 2;
+  final halfH = viewportHeight / 2;
+  if (halfW <= 0 || halfH <= 0) return;
+  final spreadX = bounds.max.x - bounds.min.x;
+  final spreadY = bounds.max.y - bounds.min.y;
+  final spreadZ = bounds.max.z - bounds.min.z;
+  final maxSpread = math.max(spreadX, math.max(spreadY, spreadZ));
+  if (maxSpread > 0) camera.modelScale = 1 / maxSpread;
+  camera.viewScale = math.min(halfW, halfH);
+}

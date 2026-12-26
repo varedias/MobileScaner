@@ -325,7 +325,7 @@ Offset? _nearestNonOriginScreen(PointCloudViewerController controller) {
   );
   Offset? nearest;
   var best = double.infinity;
-  for (final p in controller.renderedPoints) {
+  for (final p in controller.debugBasePoints) {
     if (p.position.length < 0.05) continue;
     final screen = controller.projectToScreen(p.position);
     if (screen == null) continue;
@@ -361,7 +361,7 @@ Offset? _pickFocusPoint(
   );
   Offset? best;
   var bestD = double.infinity;
-  for (final p in controller.renderedPoints) {
+  for (final p in controller.debugBasePoints) {
     final local = controller.projectToScreen(p.position);
     if (local == null) continue;
     final g = canvas.topLeft + local;
@@ -642,7 +642,7 @@ void main() {
     expect(viewer.controller.hasData, isTrue);
     expect(viewer.controller.sourcePointCount, 4);
     expect(viewer.controller.displayPointCount, 4);
-    expect(viewer.controller.renderedPointCount, greaterThan(0));
+    expect(viewer.controller.submittedPointCount, greaterThan(0));
     // v0.26：无侧车 → 自由 Orbit 正交（无第一人称）；默认「距离着色」=
     // 动态相机距离色带（动态缓冲每点一个 ARGB）。
     expect(viewer.controller.perspective, isFalse);
@@ -650,7 +650,9 @@ void main() {
     expect(viewer.controller.hasDevicePose, isFalse);
     final firstBuffer = viewer.controller.debugDynamicColorBuffer;
     expect(firstBuffer, isNotNull);
-    expect(firstBuffer!.length, viewer.controller.renderedPointCount);
+    // Colour buffer is indexed by the FULL display set (chunk culling may
+    // submit fewer points than display points).
+    expect(firstBuffer!.length, viewer.controller.displayPointCount);
     expect(viewer.controller.dataType, 'ascii');
     // v0.17：查看器首次加载即按默认放大 kViewerDefaultUserScale（3.0×）显示，
     // 不再是旧的 1.0× —— 用户希望打开 PCD 时细节更大、无需先手动放大。
@@ -668,7 +670,8 @@ void main() {
             find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
           )
           .data,
-      '4',
+      '${viewer.controller.submittedPointCount}',
+      reason: '概览「提交」= 当前可见 Chunk 提交的点数（可能小于显示点数）',
     );
     expect(
       tester
@@ -940,7 +943,7 @@ void main() {
     // 默认距离着色走渲染层动态缓冲：每点一个不透明 ARGB（非静态 Point3D 颜色）。
     final initialBuffer = controller.debugDynamicColorBuffer;
     expect(initialBuffer, isNotNull);
-    expect(initialBuffer!.length, controller.renderedPointCount);
+    expect(initialBuffer!.length, controller.displayPointCount);
     expect(initialBuffer.length, 6);
     expect(initialBuffer.every((c) => ((c >> 24) & 0xFF) == 0xFF), isTrue);
 
@@ -1018,7 +1021,7 @@ void main() {
     expect(controller.settings.colorMode, ViewerColorMode.distance);
     final restoredBuffer = controller.debugDynamicColorBuffer;
     expect(restoredBuffer, isNotNull);
-    expect(restoredBuffer!.length, controller.renderedPointCount);
+    expect(restoredBuffer!.length, controller.displayPointCount);
     expect(
       tester
           .widget<Text>(
@@ -1061,7 +1064,7 @@ void main() {
     );
     Offset? nearest;
     var best = double.infinity;
-    for (final point in controller.renderedPoints) {
+    for (final point in controller.debugBasePoints) {
       // 原点处的点被选为旋转中心时 pivot 仍为 (0,0,0)；排除它，确保验证到非零 pivot。
       if (point.position.length < 0.1) continue;
       final screen = controller.projectToScreen(point.position);
@@ -1582,7 +1585,7 @@ void main() {
     );
     Offset? nearest;
     var best = double.infinity;
-    for (final point in controller.renderedPoints) {
+    for (final point in controller.debugBasePoints) {
       if (point.position.length < 0.1) continue;
       final screen = controller.projectToScreen(point.position);
       if (screen == null) continue;
@@ -2427,7 +2430,7 @@ void main() {
       );
       Offset? nearest;
       var best = double.infinity;
-      for (final p in controller.renderedPoints) {
+      for (final p in controller.debugBasePoints) {
         if (p.position.length < 0.05) continue;
         final screen = controller.projectToScreen(p.position);
         if (screen == null) continue;
@@ -2460,7 +2463,7 @@ void main() {
               find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(
         tester
@@ -2577,7 +2580,7 @@ void main() {
               find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(
         tester
@@ -2648,7 +2651,7 @@ void main() {
               find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(
         tester
@@ -2894,7 +2897,7 @@ void main() {
               find.byKey(const ValueKey<String>('viewer-info-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(
         tester
@@ -3063,7 +3066,7 @@ void main() {
               find.byKey(const ValueKey<String>('viewer-info-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
 
       // 清除选区 → 恢复全量显示；按钮 / 统计消失；浮窗保持打开。
@@ -3071,7 +3074,7 @@ void main() {
       expect(controller.hasSelection, isFalse);
       expect(controller.selectionModeEnabled, isFalse);
       expect(controller.selectedCount, 0);
-      expect(controller.renderedPointCount, fullDisplay, reason: '清除选区恢复全量显示');
+      expect(controller.submittedPointCount, fullDisplay, reason: '清除选区恢复全量显示');
       expect(
         find.byKey(const ValueKey<String>('viewer-selection-summary')),
         findsNothing,
@@ -3237,7 +3240,7 @@ void main() {
               find.byKey(const ValueKey<String>('viewer-info-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(
         find.byKey(const ValueKey<String>('viewer-reset-defaults')),
@@ -3405,7 +3408,7 @@ void main() {
               find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(
         tester
@@ -3540,7 +3543,7 @@ void main() {
               find.byKey(const ValueKey<String>('pcd-viewer-fact-render')),
             )
             .data,
-        formatThousands(controller.renderedPointCount),
+        formatThousands(controller.submittedPointCount),
       );
       expect(controller.loads, 3);
       expect(tester.takeException(), isNull);
@@ -3716,7 +3719,10 @@ void main() {
       expect(controller.hasTrajectory, isTrue);
       expect(controller.trajectoryVisible, isTrue);
       expect(_trajectoryFigures(controller).pathLines, 3);
-      expect(controller.renderedPointCount, controller.displayPointCount);
+      expect(controller.displayPointCount, 8);
+      expect(controller.submittedPointCount, controller.visibleChunkPointCount);
+      expect(controller.submittedPointCount, lessThanOrEqualTo(8));
+      expect(controller.submittedPointCount, greaterThan(0));
       // 不重载 PCD；相机 / 旋转中心保留；显示浮窗保持打开。
       expect(controller.loads, 1);
       expect(controller.rotationX, 33);
@@ -3981,8 +3987,8 @@ void main() {
       expect(controller.settings.density, ViewerDensity.ultra);
       final dynamicBuf = controller.debugDynamicColorBuffer;
       expect(dynamicBuf, isNotNull);
-      expect(dynamicBuf!.length, controller.renderedPointCount);
-      expect(controller.renderedPointCount, controller.displayPointCount);
+      expect(dynamicBuf!.length, controller.displayPointCount);
+      expect(controller.submittedPointCount, controller.displayPointCount);
       expect(dynamicBuf.every((c) => ((c >> 24) & 0xFF) == 0xFF), isTrue);
 
       // 分析条（左下）：只有 聚焦；无热力 / 覆盖 / 百分比 / 回到第一人称 /
@@ -4074,7 +4080,7 @@ void main() {
       // 聚焦开启后动态缓冲仍非空（距离 + 聚焦调制），此时无选区 → 无亮青。
       final preBuffer = controller.debugDynamicColorBuffer;
       expect(preBuffer, isNotNull);
-      expect(preBuffer!.length, controller.renderedPointCount);
+      expect(preBuffer!.length, controller.displayPointCount);
       expect(
         preBuffer.where(
           (c) => (c & 0xFFFFFFFF) == FocusColorModulator.highlightArgb,
@@ -4082,7 +4088,7 @@ void main() {
         isEmpty,
         reason: '尚未选择聚焦区域时不应有亮青高亮点',
       );
-      final countBefore = controller.renderedPointCount;
+      final countBefore = controller.submittedPointCount;
       final displayBefore = controller.displayPointCount;
       final target = _pickFocusPoint(tester, controller);
       expect(target, isNotNull, reason: '旧地图自由 Orbit 下应有可点的可见投影点');
@@ -4102,7 +4108,7 @@ void main() {
       );
       final focusedBuffer = controller.debugDynamicColorBuffer;
       expect(focusedBuffer, isNotNull);
-      expect(focusedBuffer!.length, countBefore);
+      expect(focusedBuffer!.length, controller.displayPointCount);
       final highlighted = focusedBuffer
           .where((c) => (c & 0xFFFFFFFF) == FocusColorModulator.highlightArgb)
           .length;
@@ -4111,7 +4117,7 @@ void main() {
       // 非高亮点仍不透明（保留底层距离色相关系，仅降低视觉权重）。
       expect(focusedBuffer.every((c) => ((c >> 24) & 0xFF) == 0xFF), isTrue);
       // 不筛选 / 不改计数 / 不重载 / 不退出第一人称（旧地图保持自由视角）。
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       expect(controller.displayPointCount, displayBefore);
       expect(controller.loads, 1);
       expect(controller.poseCameraActive, isFalse);
@@ -4141,7 +4147,7 @@ void main() {
         ),
         isEmpty,
       );
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
 
       // 退出聚焦：状态 / 清除 / 退出消失；距离着色仍是动态缓冲；无高亮。
       await tester.tap(find.byKey(const ValueKey<String>('viewer-focus-exit')));
@@ -4162,14 +4168,14 @@ void main() {
       );
       final afterExit = controller.debugDynamicColorBuffer;
       expect(afterExit, isNotNull, reason: '默认距离着色始终使用动态缓冲区');
-      expect(afterExit!.length, countBefore);
+      expect(afterExit!.length, controller.displayPointCount);
       expect(
         afterExit.where(
           (c) => (c & 0xFFFFFFFF) == FocusColorModulator.highlightArgb,
         ),
         isEmpty,
       );
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       expect(controller.loads, 1);
       // 分析条仍无「回到第一人称」（旧地图无设备位姿）。
       expect(
@@ -4282,8 +4288,11 @@ void main() {
       final distanceBuffer = controller.debugDynamicColorBuffer;
       expect(distanceBuffer, isNotNull);
       expect(distanceBuffer!.length, 12);
-      expect(controller.renderedPointCount, 12);
-      expect(controller.renderedPoints.length, 12);
+      // Chunk culling may submit fewer than all 12 display points; the data /
+      // base list / colour buffer remain complete.
+      expect(controller.submittedPointCount, lessThanOrEqualTo(12));
+      expect(controller.submittedPointCount, greaterThan(0));
+      expect(controller.debugBasePoints.length, 12);
       expect(distanceBuffer.every((c) => ((c >> 24) & 0xFF) == 0xFF), isTrue);
       // 概要 / 轨迹事实不变。
       expect(
@@ -4383,7 +4392,7 @@ void main() {
         ),
         isEmpty,
       );
-      final countBefore = controller.renderedPointCount;
+      final countBefore = controller.submittedPointCount;
       final displayBefore = controller.displayPointCount;
       final target = _pickFocusPoint(tester, controller);
       expect(target, isNotNull, reason: '第一人称透视下应有可点的可见投影点（projectToScreen）');
@@ -4403,7 +4412,7 @@ void main() {
       );
       final biased = controller.debugDynamicColorBuffer;
       expect(biased, isNotNull);
-      expect(biased!.length, countBefore);
+      expect(biased!.length, controller.displayPointCount);
       final highlighted = biased
           .where((c) => (c & 0xFFFFFFFF) == FocusColorModulator.highlightArgb)
           .length;
@@ -4411,7 +4420,7 @@ void main() {
       expect(highlighted, lessThanOrEqualTo(focusCount));
       expect(biased.every((c) => ((c >> 24) & 0xFF) == 0xFF), isTrue);
       // 不筛选 / 不改计数 / 不重载 / 不退出第一人称。
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       expect(controller.displayPointCount, displayBefore);
       expect(controller.poseCameraActive, isTrue);
       expect(controller.firstPersonAtOrigin, isTrue);
@@ -4440,7 +4449,7 @@ void main() {
         ),
         isEmpty,
       );
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       // 退出聚焦：状态卡 / 清除 / 退出消失；仍是距色动态缓冲；无高亮。
       await tester.tap(find.byKey(const ValueKey<String>('viewer-focus-exit')));
       await tester.pump();
@@ -4459,14 +4468,14 @@ void main() {
       );
       final postFocus = controller.debugDynamicColorBuffer;
       expect(postFocus, isNotNull);
-      expect(postFocus!.length, countBefore);
+      expect(postFocus!.length, controller.displayPointCount);
       expect(
         postFocus.where(
           (c) => (c & 0xFFFFFFFF) == FocusColorModulator.highlightArgb,
         ),
         isEmpty,
       );
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       expect(tester.takeException(), isNull);
 
       // —— 显示浮窗：3 着色芯片（无相机距离）；距离动态缓冲；透视开关在
@@ -4517,7 +4526,7 @@ void main() {
       expect(controller.settings.colorMode, ViewerColorMode.distance);
       final backToDistance = controller.debugDynamicColorBuffer;
       expect(backToDistance, isNotNull);
-      expect(backToDistance!.length, controller.renderedPointCount);
+      expect(backToDistance!.length, controller.displayPointCount);
       expect(controller.firstPersonAtOrigin, isTrue);
       expect(controller.perspective, isTrue);
 
@@ -4561,7 +4570,7 @@ void main() {
       expect(find.text('透视'), findsOneWidget);
       final resetBuffer = controller.debugDynamicColorBuffer;
       expect(resetBuffer, isNotNull);
-      expect(resetBuffer!.length, controller.renderedPointCount);
+      expect(resetBuffer!.length, controller.displayPointCount);
       expect(controller.userScale, kViewerDefaultUserScale);
       await _flushSnackBars(tester);
 
@@ -4599,7 +4608,14 @@ void main() {
       expect(controller.sceneBounds.min.x, greaterThan(-15.0));
       expect(controller.userScale, kViewerDefaultUserScale);
       expect(controller.translation, Offset.zero);
-      expect(controller.renderedPointCount, countBefore);
+      // Free Orbit uses whole-map bounds, so more chunks/points can be visible
+      // than in the first-person view; data/display remain complete.
+      expect(controller.submittedPointCount, greaterThanOrEqualTo(countBefore));
+      expect(
+        controller.submittedPointCount,
+        lessThanOrEqualTo(controller.displayPointCount),
+      );
+      expect(controller.submittedPointCount, controller.visibleChunkPointCount);
       expect(controller.loads, 1);
       expect(
         find.byKey(const ValueKey<String>('viewer-return-first-person')),
@@ -4635,7 +4651,7 @@ void main() {
       expect(controller.translation, Offset.zero);
       expect(controller.rotationX, kViewerInitialRotationX);
       expect(controller.rotationY, kViewerInitialRotationY);
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       expect(controller.loads, 1);
       expect(
         find.byKey(const ValueKey<String>('viewer-return-first-person')),
@@ -4669,7 +4685,7 @@ void main() {
       expect(controller.pivotViewer.length, closeTo(0, 1e-9));
       expect(controller.perspective, isTrue);
       expect(controller.sceneBounds.max.x, lessThan(15.0));
-      expect(controller.renderedPointCount, countBefore);
+      expect(controller.submittedPointCount, countBefore);
       expect(controller.loads, 1);
 
       // 再次拖动 → 自由 Orbit：「适配」走旧 Orbit 行为（保持自由视角、原点

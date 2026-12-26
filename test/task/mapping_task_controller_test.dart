@@ -1152,7 +1152,7 @@ void main() {
         expect(viewer.userScale, kViewerDefaultUserScale);
         expect(viewer.translation, Offset.zero);
         expect(viewer.perspective, isTrue);
-        expect(viewer.renderedPointCount, 3);
+        expect(viewer.submittedPointCount, 3);
         expect(viewer.displayPointCount, 3);
         expect(viewer.sourcePointCount, 3);
         // 距离着色 is the dynamic camera-distance ramp: 3 opaque colours from
@@ -1196,7 +1196,7 @@ void main() {
         expect(viewer.sceneBounds.max.x, greaterThan(50.0));
         expect(viewer.perspective, isFalse);
         expect(viewer.userScale, kViewerDefaultUserScale);
-        expect(viewer.renderedPointCount, 3);
+        expect(viewer.submittedPointCount, 3);
         viewer.onScaleEnd(ScaleEndDetails());
         t.setFollowPose(true);
         expect(t.followPose, isTrue);

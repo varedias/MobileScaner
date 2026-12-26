@@ -18,7 +18,6 @@
 // Only the flat draw path (`supportZIndex: false`, as configured by the
 // Capture controller) is implemented — the viewer config always disables
 // z-index sorting.
-import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -113,12 +112,14 @@ class PointCloudScenePainter extends CustomPainter implements PaintViewPort {
 
     // Mirror CanvasModelPainter._setupBounds: the model scale is derived from
     // the supplied bounds so it tracks the latest scene (pivot / cloud changes).
-    final spreadX = bounds.max.x - bounds.min.x;
-    final spreadY = bounds.max.y - bounds.min.y;
-    final spreadZ = bounds.max.z - bounds.min.z;
-    final maxSpread = math.max(spreadX, math.max(spreadY, spreadZ));
-    if (maxSpread > 0) camera.modelScale = 1 / maxSpread;
-    camera.viewScale = math.min(_viewPortWidth, _viewPortHeight);
+    // Shared with the controller's picking/selection matrix and the render
+    // scheduler's ViewerFrustum so drawing and culling use the same projection.
+    prepareViewerCameraScale(
+      camera,
+      bounds,
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+    );
 
     _matrix.setIdentity();
     final override = _matrixOverrideBuilder?.call();

@@ -26,7 +26,7 @@ void main() {
       expect(c.hasData, isFalse);
       expect(c.sourcePointCount, 0);
       expect(c.displayPointCount, 0);
-      expect(c.renderedPointCount, 0);
+      expect(c.submittedPointCount, 0);
       expect(c.legend, isNull);
       expect(c.buildFigures(), isEmpty);
       expect(c.hasSelection, isFalse);
@@ -58,7 +58,7 @@ void main() {
         expect(c.hasData, isTrue);
         expect(c.sourcePointCount, 1000000);
         expect(c.displayPointCount, 12);
-        expect(c.renderedPointCount, 12);
+        expect(c.submittedPointCount, 12);
         expect(c.hasSelection, isFalse);
         expect(c.lastError, isNull);
         expect(c.viewerSize, Size.zero, reason: 'no widget attached yet');
@@ -119,7 +119,7 @@ void main() {
         // widths (no static colour list is built for distance) and the reused
         // ARGB buffer carries the camera-distance colours from the REAL camera
         // position (the free-orbit eye), never from the pivot.
-        final rendered = c.renderedPoints;
+        final rendered = c.debugBasePoints;
         expect(rendered.every((p) => p.width == 1.2), isTrue);
         final buffer = c.debugDynamicColorBuffer!;
         expect(buffer, hasLength(12));
@@ -177,7 +177,7 @@ void main() {
         c.clear();
         expect(c.hasData, isFalse);
         expect(c.displayPointCount, 0);
-        expect(c.renderedPointCount, 0);
+        expect(c.submittedPointCount, 0);
         expect(c.sourcePointCount, 0);
         expect(c.legend, isNull);
         expect(c.buildFigures(), isEmpty);
@@ -286,7 +286,7 @@ void main() {
 
         c.setPointWidth(3.04);
         expect(c.settings.pointWidth, 3.0);
-        expect(c.renderedPoints.every((p) => p.width == 3.0), isTrue);
+        expect(c.debugBasePoints.every((p) => p.width == 3.0), isTrue);
         expect(c.displayPointCount, 12);
         expect(
           parser.calls,
@@ -300,7 +300,7 @@ void main() {
 
         c.setPointWidth(9.0);
         expect(c.settings.pointWidth, 5.0);
-        expect(c.renderedPoints.every((p) => p.width == 5.0), isTrue);
+        expect(c.debugBasePoints.every((p) => p.width == 5.0), isTrue);
 
         c.setPointWidth(0.1);
         expect(c.settings.pointWidth, 1.0);
@@ -335,8 +335,8 @@ void main() {
         // (z=-1 → viewer y=-1) is min. No dynamic buffer is allocated.
         c.setColorMode(ViewerColorMode.height);
         expect(c.debugDynamicColorBuffer, isNull);
-        expect(c.renderedPoints.first.color, viewerHeightColor(0));
-        expect(c.renderedPoints.last.color, viewerHeightColor(1));
+        expect(c.debugBasePoints.first.color, viewerHeightColor(0));
+        expect(c.debugBasePoints.last.color, viewerHeightColor(1));
         expect(
           _innerFigures(c.buildFigures()).first,
           isA<Group3D>(),
@@ -350,7 +350,7 @@ void main() {
         c.setColorMode(ViewerColorMode.flat);
         expect(c.debugDynamicColorBuffer, isNull);
         expect(
-          c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+          c.debugBasePoints.every((p) => p.color == const Color(0xFFFFFFFF)),
           isTrue,
         );
         expect(c.legend!.text, '单色 · #FFFFFF');
@@ -409,7 +409,7 @@ void main() {
         // 0.08 m voxels (no stride sampling; every source point retained).
         expect(c.settings.density, ViewerDensity.ultra);
         expect(c.displayPointCount, 3267);
-        expect(c.renderedPointCount, 3267);
+        expect(c.submittedPointCount, 3267);
         expect(parser.calls, hasLength(1));
 
         c.camera.update(
@@ -425,7 +425,7 @@ void main() {
         await _flush();
         expect(c.settings.density, ViewerDensity.standard);
         expect(c.displayPointCount, 369);
-        expect(c.renderedPointCount, 369);
+        expect(c.submittedPointCount, 369);
         expect(c.sourcePointCount, 30000);
         expect(
           parser.calls,
@@ -441,7 +441,7 @@ void main() {
         c.setDisplayDensity(ViewerDensity.sparse);
         await _flush();
         expect(c.displayPointCount, 156);
-        expect(c.renderedPointCount, 156);
+        expect(c.submittedPointCount, 156);
         expect(c.sourcePointCount, 30000);
         expect(parser.calls, hasLength(1));
 
@@ -454,7 +454,7 @@ void main() {
         c.setDisplayDensity(ViewerDensity.ultra);
         await _flush();
         expect(c.displayPointCount, 3267);
-        expect(c.renderedPointCount, 3267);
+        expect(c.submittedPointCount, 3267);
       },
     );
 
@@ -538,12 +538,12 @@ void main() {
         );
         expect(c.selectionModeEnabled, isFalse);
         expect(c.hasSelection, isFalse);
-        expect(c.renderedPoints.every((p) => p.width == 1.2), isTrue);
+        expect(c.debugBasePoints.every((p) => p.width == 1.2), isTrue);
         // Distance colouring is restored: the dynamic camera-distance buffer
         // covers every rendered point (the old static radial HSV list is gone).
         expect(c.settings.colorMode, ViewerColorMode.distance);
         expect(c.debugDynamicColorBuffer, isNotNull);
-        expect(c.debugDynamicColorBuffer, hasLength(c.renderedPointCount));
+        expect(c.debugDynamicColorBuffer, hasLength(c.submittedPointCount));
         expect(
           _innerFigures(c.buildFigures()).first,
           isA<DynamicPointCloud3D>(),
@@ -650,7 +650,7 @@ void main() {
         expect(c.isSelectingRegion, isFalse);
         expect(c.selectionPathPoints, isEmpty);
         expect(messages.last, '已取消选中，恢复全量显示');
-        expect(c.renderedPointCount, 12);
+        expect(c.submittedPointCount, 12);
       },
     );
   });
@@ -679,9 +679,9 @@ void main() {
         expect(c.hasData, isTrue);
         expect(c.displayPointCount, 2);
         expect(c.sourcePointCount, 2);
-        expect(c.renderedPointCount, 2);
+        expect(c.submittedPointCount, 2);
         // Source (x,y,z) → viewer (x,z,-y).
-        final second = c.renderedPoints[1];
+        final second = c.debugBasePoints[1];
         expect(second.position.x, 1.0);
         expect(second.position.y, 3.0);
         expect(second.position.z, -2.0);
@@ -736,10 +736,10 @@ void main() {
           reason: 'no fixed point-count cap for large scans',
         );
         expect(c.sourcePointCount, 26003);
-        expect(c.renderedPointCount, c.displayPointCount);
+        expect(c.submittedPointCount, c.displayPointCount);
         expect(c.isLivePreview, isTrue);
         expect(c.userScale, 6.0, reason: 'camera kept across the big append');
-        final positions = c.renderedPoints.map((p) => p.position).toList();
+        final positions = c.debugBasePoints.map((p) => p.position).toList();
         expect(
           positions.any((v) => v.x == 0.0 && v.y == 0.0 && v.z == 0.0),
           isTrue,
@@ -768,7 +768,7 @@ void main() {
         expect(c.displayPointCount, 26004);
         expect(c.sourcePointCount, 26004);
         expect(
-          c.renderedPoints.first.position.x,
+          c.debugBasePoints.first.position.x,
           0.0,
           reason: 'old origin representative stays',
         );
@@ -779,7 +779,7 @@ void main() {
         await _flush();
         expect(c.displayPointCount, 26003);
         expect(c.sourcePointCount, 26004);
-        expect(c.renderedPoints.first.position.x, 0.0);
+        expect(c.debugBasePoints.first.position.x, 0.0);
         c.setDisplayDensity(ViewerDensity.ultra);
         await _flush();
         expect(c.displayPointCount, 26004);
@@ -828,11 +828,11 @@ void main() {
         expect(c.isLivePreview, isTrue);
 
         c.camera.update(userScale: 4.2, rotationX: 18);
-        expect(c.renderedPointCount, 10003);
+        expect(c.submittedPointCount, 10003);
         expect(c.rotationX, 18);
         // Old points are still there at the highest density.
         expect(
-          c.renderedPoints.any(
+          c.debugBasePoints.any(
             (p) =>
                 p.position.x == 1.0 &&
                 p.position.y == 3.0 &&
@@ -847,7 +847,7 @@ void main() {
         await _flush();
         expect(c.displayPointCount, 2307);
         expect(c.sourcePointCount, 10003);
-        expect(c.renderedPointCount, 2307);
+        expect(c.submittedPointCount, 2307);
         expect(c.userScale, 4.2, reason: 'density change keeps camera');
         expect(c.rotationX, 18);
 
@@ -856,8 +856,8 @@ void main() {
         await _flush();
         expect(c.displayPointCount, 903);
         expect(c.sourcePointCount, 10003);
-        expect(c.renderedPoints.any((p) => p.position.x == 0.0), isTrue);
-        expect(c.renderedPointCount, 903);
+        expect(c.debugBasePoints.any((p) => p.position.x == 0.0), isTrue);
+        expect(c.submittedPointCount, 903);
 
         // The raw points are still retained: back to the highest density
         // restores all 10,003 representations.
@@ -1270,7 +1270,7 @@ void main() {
             '/fake/a.pcd',
           ); // 12 points at source x 1..12, z -1..4.5, y 0
           expect(c.displayPointCount, 12);
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
           expect(c.followRange, ViewerFollowRange.standard);
           expect(c.followRangeMeters, 5.0);
 
@@ -1293,7 +1293,7 @@ void main() {
           // local-sphere render cull — all 12 display points always render.
           expect(c.followRangeMeters, 5.0);
           expect(
-            c.renderedPointCount,
+            c.submittedPointCount,
             12,
             reason: 'follow range must not cull/hide any display point',
           );
@@ -1321,7 +1321,7 @@ void main() {
           // Far points (distance > range) are still rendered — point data is
           // never removed because of distance/range.
           expect(
-            c.renderedPoints.any(
+            c.debugBasePoints.any(
               (p) => (p.position - vm.Vector3(4, 1, 0)).length > 5.0,
             ),
             isTrue,
@@ -1337,7 +1337,7 @@ void main() {
           expect(c.pivotSource, vm.Vector3(4, 0, 1));
           expect(c.userScale, 3.0);
           expect(
-            c.renderedPointCount,
+            c.submittedPointCount,
             12,
             reason: 'indoor 1 m is zoom/ring only — no render cull',
           );
@@ -1362,7 +1362,7 @@ void main() {
           c.setFollowRange(ViewerFollowRange.outdoor);
           expect(c.followRangeMeters, 10.0);
           expect(c.sceneBounds.max.x, closeTo(30.0, 1e-9));
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
           expect(c.displayPointCount, 12);
           figures = c.buildFigures();
           final ring10 = ringOf(figures).first;
@@ -1389,7 +1389,7 @@ void main() {
           c.setShowAxes(false);
           figures = c.buildFigures();
           expect(ringOf(figures), isEmpty);
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
           c.setShowAxes(true);
 
           // 全局 (follow OFF): every active point is rendered again, pivot
@@ -1397,7 +1397,7 @@ void main() {
           c.setFollowEnabled(false);
           expect(c.followActive, isFalse);
           expect(c.pivotSource, vm.Vector3.zero());
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
           expect(c.displayPointCount, 12);
           expect(c.sceneBounds.max.x, closeTo(12.0, 1e-9));
           expect(ringOf(c.buildFigures()), isEmpty);
@@ -1406,7 +1406,7 @@ void main() {
           c.setFollowRange(ViewerFollowRange.indoor);
           expect(c.followActive, isFalse);
           expect(
-            c.renderedPointCount,
+            c.submittedPointCount,
             12,
             reason: 'global mode always renders the whole cloud',
           );
@@ -1415,7 +1415,7 @@ void main() {
           expect(c.pivotSource, vm.Vector3(4, 0, 1));
           expect(c.sceneBounds.max.x, closeTo(3.0, 1e-9));
           expect(
-            c.renderedPointCount,
+            c.submittedPointCount,
             12,
             reason: 'all active points render again in indoor follow too',
           );
@@ -1424,7 +1424,7 @@ void main() {
           // A range change while active keeps the pose as pivot and re-centres.
           c.setFollowRange(ViewerFollowRange.outdoor);
           expect(c.pivotSource, vm.Vector3(4, 0, 1));
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
           expect(c.sceneBounds.max.x, closeTo(30.0, 1e-9));
         },
       );
@@ -1541,9 +1541,13 @@ void main() {
             ).whereType<Line3D>().where((l) => l.color == ringColor),
             isEmpty,
           );
-          // All points stay in the data / display / active render list even
-          // though several are clipped by the frustum.
-          expect(c.renderedPointCount, 8);
+          // All points stay in the data / display / base list even though
+          // several are clipped by the frustum (or live in culled chunks).
+          // Chunk culling may submit fewer than the 8 display points; the
+          // cloud figure still holds all 8 base points.
+          expect(c.submittedPointCount, lessThanOrEqualTo(8));
+          expect(c.submittedPointCount, greaterThan(0));
+          expect(c.visibleChunkPointCount, lessThanOrEqualTo(8));
           expect(c.displayPointCount, 8);
           expect(c.sourcePointCount, 8);
           final cloud = _innerFigures(c.buildFigures()).first;
@@ -1891,7 +1895,7 @@ void main() {
           );
           expect(c.debugDynamicColorBuffer, isNotNull);
           expect(c.debugDynamicColorBuffer, hasLength(12));
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
 
           // Follow ON again → live device-follow first-person at the latest pose.
           c.setFollowEnabled(true);
@@ -2015,7 +2019,12 @@ void main() {
             ).whereType<Line3D>().where((l) => l.color == ringColor),
             isEmpty,
           );
-          expect(c.renderedPointCount, 12);
+          // The pose faces −Z while the default cloud lies on the z≈0 plane
+          // behind/at the camera: AABB culling may submit 0 points, but all 12
+          // display points remain in the data/base list & colour buffer.
+          expect(c.displayPointCount, 12);
+          expect(c.submittedPointCount, lessThanOrEqualTo(12));
+          expect(c.visibleChunkPointCount, lessThanOrEqualTo(12));
 
           // Snap the anchors to C = origin. Distances: 1.41 m (index 0) …
           // 12.82 m (index 11) → near yellow, far light blue.
@@ -2210,7 +2219,7 @@ void main() {
           expect(c.translation, Offset.zero);
           expect(c.perspective, isFalse);
           expect(c.sceneBounds.max.x, closeTo(8.0, 1e-9));
-          expect(c.renderedPointCount, 12);
+          expect(c.submittedPointCount, 12);
           // Distance colours now come from the free-orbit eye, never the pivot.
           expect(c.cameraWorldPositionViewer, isNot(c.pivotViewer));
           expect(c.debugDynamicColorBuffer, isNotNull);
@@ -2277,7 +2286,7 @@ void main() {
           expect(p.translation, Offset.zero);
           expect(p.perspective, isFalse);
           expect(p.sceneBounds.max.x, closeTo(12.0, 1e-9));
-          expect(p.renderedPointCount, 12);
+          expect(p.submittedPointCount, 12);
           p.onScaleEnd(ScaleEndDetails());
           await _flush();
 
@@ -2324,7 +2333,7 @@ void main() {
           c.setFocusMode(true);
           expect(c.focusModeEnabled, isTrue);
           expect(c.focusHasSelection, isFalse);
-          expect(c.renderedPointCount, 9);
+          expect(c.submittedPointCount, 9);
           expect(c.focusState.selectedCount, 0);
 
           // Tap the projected f0 at (600,270). f4 shares that pixel at a
@@ -2344,7 +2353,7 @@ void main() {
           // Focus is independent from the polygon-selection filter.
           expect(c.hasSelection, isFalse);
           expect(c.selectedCount, 0);
-          expect(c.renderedPointCount, 9);
+          expect(c.submittedPointCount, 9);
           expect(c.displayPointCount, 9);
           expect(c.sourcePointCount, 9);
 
@@ -2385,7 +2394,7 @@ void main() {
           c.setFocusRadius(2.5);
           expect(c.focusState.radiusMeters, 2.5);
           expect(c.focusState.selectedCount, 7);
-          expect(c.renderedPointCount, 9);
+          expect(c.submittedPointCount, 9);
           expect(c.focusState.centerViewer!.x, closeTo(2, 1e-6));
           final wide = c.debugDynamicColorBuffer!;
           expect(_u32(wide[6]), FocusColorModulator.highlightArgb);
@@ -2427,7 +2436,7 @@ void main() {
           expect(c.focusState.centerViewer!.x, closeTo(centerBefore.x, 1e-9));
           expect(c.focusState.centerViewer!.z, closeTo(centerBefore.z, 1e-9));
           expect(c.debugMessages.last, '未命中点云，请点击更靠近点云的位置');
-          expect(c.renderedPointCount, 9);
+          expect(c.submittedPointCount, 9);
 
           // Clear keeps Focus Mode enabled and restores the distance colours
           // exactly — the anchors were never changed by focusing.
@@ -2435,7 +2444,7 @@ void main() {
           expect(c.focusModeEnabled, isTrue);
           expect(c.focusHasSelection, isFalse);
           expect(c.focusState.selectedCount, 0);
-          expect(c.renderedPointCount, 9);
+          expect(c.submittedPointCount, 9);
           final cleared = c.debugDynamicColorBuffer!;
           expect(cleared, hasLength(9));
           for (var i = 0; i < 9; i++) {
@@ -2452,12 +2461,12 @@ void main() {
           expect(c.focusModeEnabled, isFalse);
           expect(c.focusHasSelection, isFalse);
           expect(c.debugDynamicColorBuffer, isNotNull);
-          expect(c.renderedPointCount, 9);
+          expect(c.submittedPointCount, 9);
           c.setColorMode(ViewerColorMode.flat);
           expect(c.debugDynamicColorBuffer, isNull);
           expect(_innerFigures(c.buildFigures()).first, isA<Group3D>());
           expect(
-            c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+            c.debugBasePoints.every((p) => p.color == const Color(0xFFFFFFFF)),
             isTrue,
           );
 
@@ -2465,7 +2474,7 @@ void main() {
           // static base colours stay untouched, focused points are cyan, the
           // rest are their dimmed height colour (hue retained), all opaque.
           c.setColorMode(ViewerColorMode.height);
-          final heightBase = c.renderedPoints
+          final heightBase = c.debugBasePoints
               .map((p) => p.color!.toARGB32())
               .toList();
           c.setFocusMode(true);
@@ -2486,7 +2495,7 @@ void main() {
               FocusColorModulator.apply(heightBase[i], focused: false),
             );
           }
-          expect(c.renderedPoints[8].color!.toARGB32(), heightBase[8]);
+          expect(c.debugBasePoints[8].color!.toARGB32(), heightBase[8]);
           c.setFocusMode(false);
           c.setColorMode(ViewerColorMode.distance);
           expect(c.debugDynamicColorBuffer, isNotNull);

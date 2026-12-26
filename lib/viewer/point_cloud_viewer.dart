@@ -18,16 +18,20 @@ import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
+import 'chunk_manager.dart';
+import 'chunked_cloud_figure.dart';
 import 'dynamic_cloud_figure.dart';
 import 'first_person_camera.dart';
 import 'focus_manager.dart';
 import 'scene_painter.dart';
 import 'pcd_file_parser.dart';
+import 'point_cloud_render_scheduler.dart';
 import 'viewer_color_pipeline.dart';
 import 'viewer_color_preference.dart';
 import 'viewer_pose.dart';
 import 'viewer_projection.dart';
 import 'viewer_settings.dart';
+import 'visibility_manager.dart';
 
 /// Initial camera of Capture's PCD viewer.
 const double kViewerInitialRotationX = -8;
@@ -143,6 +147,21 @@ class PointCloudViewerController extends ChangeNotifier {
   Int32List? _dynamicColorBuffer;
   final List<double> _anchorSample = <double>[];
   bool _colorModeChosenByUser = false;
+
+  /// Phase 1 spatial render scheduling. Chunks index the full display set and
+  /// never own/copy raw point data. The plan/metrics live in the scheduler.
+  final ChunkManager _chunkManager = ChunkManager();
+  final PointCloudRenderScheduler _renderScheduler =
+      PointCloudRenderScheduler();
+
+  /// Selection mask aligned with `_displayPoints` (non-zero = selected) for
+  /// the chunked cloud; selection *computation* always scans the full display.
+  Uint8List? _selectedMask;
+
+  /// Cloud points passing point-level `isVectorVisible` in the most recent
+  /// paint (null = no chunked paint yet / fallback path). Not a count of
+  /// distinguishable screen dots.
+  int? _lastVisiblePointCount;
 
   /// Diagnostic counter: how many times [_refreshDynamicColors] actually ran.
   /// Used by Phase 0.5 tests / benchmarks to prove each state mutation
@@ -461,15 +480,49 @@ class PointCloudViewerController extends ChangeNotifier {
   /// it grows with the scanned area (old occupied voxels stay represented).
   int get displayPointCount => _displayPoints.length;
 
-  /// Points in the current render list: the display set, the selection subset
-  /// when a polygon filter is active, downsampled only during a camera gesture
-  /// (existing interaction LOD, restored after 180 ms). Following / range
-  /// modes never remove points — all active points participate in rendering
-  /// (0.25: 0.24's local-sphere render cull was removed).
-  int get renderedPointCount => _activePoints.length;
+  // -------------------------------------------------------------------------
+  // Phase 1 render metrics — deliberately distinct, never mix them:
+  //  * visibleChunkPointCount: Σ pointCount of chunks passing the AABB/frustum
+  //    test (before point-level clipping, selection mask and gesture stride).
+  //  * submittedPointCount: points the cloud figure actually iterates/writes
+  //    (visible chunks, selection mask, gesture LOD stride; no overlays).
+  //  * visiblePointCount: points passing point-level isVectorVisible in the
+  //    last chunked paint (not distinguishable dots; null on fallback path).
+  //  * displayPointCount / sourcePointCount: full density display set / raw.
+  // -------------------------------------------------------------------------
+  bool get _chunkedPlanActive => _renderScheduler.plan.usesChunkPath;
 
-  /// Unmodifiable current render list (useful for tests / embedding).
-  List<Point3D> get renderedPoints => List<Point3D>.unmodifiable(_activePoints);
+  int get totalChunkCount => _chunkManager.chunks.length;
+  int get visibleChunkCount =>
+      _chunkedPlanActive ? _renderScheduler.plan.visibleChunkCount : 0;
+
+  /// AABB/frustum-visible chunk points. Falls back to the full display count
+  /// when chunk culling is unavailable on this frame (never hides data).
+  int get visibleChunkPointCount => _chunkedPlanActive
+      ? _renderScheduler.plan.visibleChunkPointCount
+      : _displayPoints.length;
+
+  /// Points actually submitted to the cloud figure (selection mask + gesture
+  /// LOD applied). Fallback path = legacy active list length.
+  int get submittedPointCount => _chunkedPlanActive
+      ? _renderScheduler.plan.submittedPointCount
+      : _activePoints.length;
+
+  /// Gesture LOD stride currently applied to submitted points (1 = none).
+  int get submittedStride =>
+      _chunkedPlanActive ? _renderScheduler.plan.submittedStride : 1;
+
+  /// Cloud points that passed point-level clipping (`isVectorVisible`) in the
+  /// most recent chunked paint; `null` when no such paint exists / fallback.
+  int? get visiblePointCount => _lastVisiblePointCount;
+
+  /// Full display set in viewer axes (read-only view for tests/diagnostics).
+  List<Point3D> get debugDisplayPoints =>
+      List<Point3D>.unmodifiable(_displayPoints);
+
+  /// Base colour list aligned with display indices (distance → display points;
+  /// height/flat → static colour points). For tests/diagnostics.
+  List<Point3D> get debugBasePoints => List<Point3D>.unmodifiable(_basePoints);
 
   int get selectedCount => _selectedIndices?.length ?? 0;
   bool get hasSelection => _selectedIndices != null;
@@ -557,6 +610,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _previewSourceCount = 0;
     _sourcePoints = List<Point3D>.of(result.points, growable: true);
     _rebuildDensityView();
+    _chunkManager.buildFromDisplayPoints(_displayPoints);
+    _lastVisiblePointCount = null;
     if (firstLoad) {
       _applyDefaultCamera();
       // In live pose-follow mode the first real cloud must still be centred on
@@ -593,6 +648,7 @@ class PointCloudViewerController extends ChangeNotifier {
       _rebuildSceneBounds();
     }
     _isLoading = false;
+    _syncSelectedMask();
     _refreshActive();
     _safeNotify(scene: true);
     return true;
@@ -622,6 +678,10 @@ class PointCloudViewerController extends ChangeNotifier {
     _heightPoints = <Point3D>[];
     _flatPoints = <Point3D>[];
     _activePoints = <Point3D>[];
+    _chunkManager.clear();
+    _renderScheduler.clear();
+    _selectedMask = null;
+    _lastVisiblePointCount = null;
     _minDistance = 0;
     _maxDistance = 0;
     _zMin = 0;
@@ -658,6 +718,10 @@ class PointCloudViewerController extends ChangeNotifier {
     _activeVoxelKeys.clear();
     _displayPoints = <Point3D>[];
     _activePoints = <Point3D>[];
+    _chunkManager.buildFromDisplayPoints(_displayPoints);
+    _renderScheduler.clear();
+    _selectedMask = null;
+    _lastVisiblePointCount = null;
     // New native session/revision: the old device pose (world frame may have
     // been replaced) is no longer valid; the next tracked pose re-establishes
     // the pose camera. Focus references/dynamic colours reset too.
@@ -732,7 +796,14 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _previewSourceCount = math.max(totalPoints, _sourcePoints.length);
     if (added.isNotEmpty) {
+      final start = _displayPoints.length;
       _displayPoints = <Point3D>[..._displayPoints, ...added];
+      _chunkManager.appendDisplayRange(
+        _displayPoints,
+        startIndex: start,
+        count: added.length,
+      );
+      _lastVisiblePointCount = null;
       _rebuildColorLists();
       _rebuildSceneBounds();
       _refreshActive();
@@ -968,7 +1039,7 @@ class PointCloudViewerController extends ChangeNotifier {
       return false;
     }
     _focus.setEnabled(true);
-    _focus.select(picked, _activePositions());
+    _focus.select(picked, _displayPositions());
     _refreshDynamicColors();
     _safeNotify(scene: true);
     return true;
@@ -986,15 +1057,9 @@ class PointCloudViewerController extends ChangeNotifier {
   void setFocusRadius(double radiusMeters) {
     if (_disposed || !radiusMeters.isFinite || radiusMeters <= 0) return;
     _focus.setRadius(radiusMeters);
-    _focus.recount(_activePositions());
+    _focus.recount(_displayPositions());
     _refreshDynamicColors();
     _safeNotify(scene: true);
-  }
-
-  Iterable<vm.Vector3> _activePositions() sync* {
-    for (final p in _activePoints) {
-      yield p.position;
-    }
   }
 
   /// Configurable device-centre offset (source/world metres; default zero =
@@ -1028,6 +1093,7 @@ class PointCloudViewerController extends ChangeNotifier {
       if (_perspective == enabled) return;
       _perspective = enabled;
     }
+    _updateRenderPlan();
     _safeNotify(scene: true);
   }
 
@@ -1042,6 +1108,7 @@ class PointCloudViewerController extends ChangeNotifier {
     );
     if ((next - _firstPersonConfig.fovDegrees).abs() < 1e-6) return;
     _firstPersonConfig = _firstPersonConfig.copyWith(fovDegrees: next);
+    _updateRenderPlan();
     _safeNotify(scene: true);
   }
 
@@ -1049,6 +1116,7 @@ class PointCloudViewerController extends ChangeNotifier {
   void setFirstPersonConfig(ViewerFirstPersonConfig config) {
     if (_disposed) return;
     _firstPersonConfig = config;
+    _updateRenderPlan();
     _safeNotify(scene: true);
   }
 
@@ -1103,6 +1171,8 @@ class PointCloudViewerController extends ChangeNotifier {
     if (density == _settings.density) return;
     _settings = _settings.copyWith(density: density);
     _rebuildDensityView();
+    _chunkManager.buildFromDisplayPoints(_displayPoints);
+    _lastVisiblePointCount = null;
     _rebuildSceneBounds();
     if (_selectionPolygon != null) {
       if (!_reapplySelectionWithPredictedScale(_selectionPolygon!)) {
@@ -1110,6 +1180,7 @@ class PointCloudViewerController extends ChangeNotifier {
         _selectionNeedsReapply = true;
       }
     }
+    _syncSelectedMask();
     _refreshActive();
     _safeNotify(scene: true);
   }
@@ -1138,6 +1209,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
     _rebuildDensityView();
+    _chunkManager.buildFromDisplayPoints(_displayPoints);
+    _lastVisiblePointCount = null;
     _rebuildSceneBounds();
     _refreshActive();
     unawaited(_colorPreference.save(ViewerColorMode.distance));
@@ -1221,6 +1294,10 @@ class PointCloudViewerController extends ChangeNotifier {
   void updateViewerSize(Size size) {
     if (size == _viewerSize) return;
     _viewerSize = size;
+    // Re-plan for the new viewport (same matrix/clip as the painter will use).
+    // No notification here (called during build); the painter repaints and the
+    // next host rebuild reads the updated metrics.
+    _updateRenderPlan();
   }
 
   void onScaleStart(ScaleStartDetails details) {
@@ -1482,10 +1559,78 @@ class PointCloudViewerController extends ChangeNotifier {
     return list;
   }
 
+  /// Rebuilds the selection mask aligned with the full display set after
+  /// `_selectedIndices` changes. Selection computation itself still scans all
+  /// `_displayPoints`; the mask only filters submitted render points.
+  void _syncSelectedMask() {
+    final indices = _selectedIndices;
+    if (indices == null) {
+      _selectedMask = null;
+      return;
+    }
+    final mask = Uint8List(_displayPoints.length);
+    for (final i in indices) {
+      if (i >= 0 && i < mask.length) mask[i] = 1;
+    }
+    _selectedMask = mask;
+  }
+
+  void _recordVisiblePointCount(int count) {
+    _lastVisiblePointCount = count;
+  }
+
+  /// Phase 1: re-evaluates the render plan from the SAME matrix + clip bounds
+  /// the painter uses (orbit shared builder / first-person projection, both
+  /// with -pivot translation) and feeds the scheduler. Called after any
+  /// change to camera, pivot/bounds, viewport, perspective/FOV, chunks,
+  /// selection mask, interaction LOD or data. No-op before chunks/viewport
+  /// exist → scheduler marks the plan as fallback (`usesChunkPath=false`).
+  void _updateRenderPlan() {
+    if (_displayPoints.isEmpty ||
+        _chunkManager.chunks.isEmpty ||
+        _viewerSize.width <= 0 ||
+        _viewerSize.height <= 0) {
+      _renderScheduler.update(chunkManager: null, frustum: null);
+      return;
+    }
+    final matrix = _buildProjectionMatrix();
+    if (matrix == null) {
+      _renderScheduler.update(chunkManager: _chunkManager, frustum: null);
+      return;
+    }
+    final pivot = _pivotCenter;
+    final effective = matrix.multiplied(
+      vm.Matrix4.translationValues(-pivot.x, -pivot.y, -pivot.z),
+    );
+    final frustum = ViewerFrustum.fromViewProjection(
+      effective,
+      ViewerClipSpec(
+        halfWidth: _viewerSize.width / 2,
+        halfHeight: _viewerSize.height / 2,
+        depthClip: poseCameraActive,
+        maxDepth: kViewerOrbitMaxDepth,
+      ),
+    );
+    _renderScheduler.update(
+      chunkManager: _chunkManager,
+      frustum: frustum,
+      interacting: _isInteracting,
+      interactionPointLimit: kViewerInteractionPointLimit,
+      selectedMask: _selectedMask,
+    );
+  }
+
   void _refreshActive() {
     _activePoints = _currentRenderPoints();
-    if (_focus.enabled) _focus.recount(_activePositions());
+    if (_focus.enabled) _focus.recount(_displayPositions());
+    _updateRenderPlan();
     _refreshDynamicColors();
+  }
+
+  Iterable<vm.Vector3> _displayPositions() sync* {
+    for (final p in _displayPoints) {
+      yield p.position;
+    }
   }
 
   void _enterInteractionMode() {
@@ -1521,36 +1666,33 @@ class PointCloudViewerController extends ChangeNotifier {
   void _refreshDynamicColors() {
     if (_disposed) return;
     _debugDynamicColorRefreshCount++;
-    if (!_usesDynamicColors || _activePoints.isEmpty) {
+    if (!_usesDynamicColors || _displayPoints.isEmpty) {
       _dynamicColorBuffer = null;
       _cameraDistanceColors.reset();
       return;
     }
-    final active = _activePoints;
-    final n = active.length;
+    final n = _displayPoints.length;
     var buf = _dynamicColorBuffer;
     if (buf == null || buf.length != n) {
       buf = Int32List(n);
       _dynamicColorBuffer = buf;
     }
     final camera = cameraWorldPositionViewer;
-    // 0.26: `距离着色` is always the dynamic camera-distance ramp.
     final useCameraDistance = _settings.colorMode == ViewerColorMode.distance;
     final focus = _focus.state;
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
     final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
+    final basePoints = _basePoints;
 
     if (useCameraDistance) {
-      // Dynamic anchors from the current camera→point distance distribution
-      // (sample at most ~4096 points; P10/P90; EMA-smoothed in the mapper).
-      // The EMA keeps converging toward the same P10/P90 target on repeated
-      // refreshes (so a snapped/moved camera settles even with no new pose);
-      // orientation-only changes never alter the target distances themselves.
+      // Phase 1: anchors are sampled from the FULL display set (never from the
+      // visible chunks / render list), so viewport culling and first-person
+      // orientation changes cannot alter the colour distribution.
       _anchorSample.clear();
       final stride = math.max(1, (n / 4096).ceil());
       for (var i = 0; i < n; i += stride) {
-        final p = active[i].position;
+        final p = _displayPoints[i].position;
         final dx = p.x - camera.x;
         final dy = p.y - camera.y;
         final dz = p.z - camera.z;
@@ -1560,8 +1702,7 @@ class PointCloudViewerController extends ChangeNotifier {
     }
 
     for (var i = 0; i < n; i++) {
-      final point = active[i];
-      final p = point.position;
+      final p = _displayPoints[i].position;
       int color;
       if (useCameraDistance) {
         final dx = p.x - camera.x;
@@ -1570,7 +1711,7 @@ class PointCloudViewerController extends ChangeNotifier {
         final d = math.sqrt(dx * dx + dy * dy + dz * dz);
         color = _cameraDistanceColors.colorFor(d);
       } else {
-        color = point.color?.toARGB32() ?? 0xFFFFFFFF;
+        color = basePoints[i].color?.toARGB32() ?? 0xFFFFFFFF;
       }
       if (focusActive && fc != null) {
         final dx = p.x - fc.x;
@@ -1600,8 +1741,10 @@ class PointCloudViewerController extends ChangeNotifier {
     // Orbit/pose camera moved (gesture, pinch, 适配, handoff): for dynamic
     // colour modes the distance from the camera position changed → rebuild the
     // colour buffer before the painter repaints. Static modes do nothing.
-    // Internal batch resets/hand-offs suppress this pass and refresh once
-    // after their pivot/bounds/active list are consistent (Phase 0.5).
+    // Plan is updated even during internal camera resets (the painter will
+    // repaint from the camera); the transient colour pass is still suppressed
+    // in batch resets (Phase 0.5) and the caller refreshes once afterwards.
+    _updateRenderPlan();
     if (_suppressCameraColorRefresh) return;
     if (_usesDynamicColors) _refreshDynamicColors();
   }
@@ -1699,6 +1842,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
   void _clearSelectionState() {
     _selectedIndices = null;
+    _selectedMask = null;
     _selectionPolygon = null;
     _selectionNeedsReapply = false;
   }
@@ -1770,13 +1914,39 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_displayPoints.isEmpty) return <Model3D>[];
 
     final center = _pivotCenter;
-    final Model3D cloud = _usesDynamicColors
-        ? (DynamicPointCloud3D(
-                points: _activePoints,
-                colorProvider: () => _dynamicColorBuffer,
-              )
-              as Model3D)
-        : (Group3D(_activePoints) as Model3D);
+    final plan = _renderScheduler.plan;
+    final chunked = plan.usesChunkPath && _chunkManager.chunks.isNotEmpty;
+    final Model3D cloud;
+    if (chunked) {
+      // Phase 1: only the plan's visible chunks are iterated; `points` stays
+      // the full aligned base list (not copied) and colours come from the full
+      // display-indexed buffer (or each base point's static colour).
+      cloud = _usesDynamicColors
+          ? ChunkedPointCloud3D(
+              points: _basePoints,
+              chunks: _chunkManager.chunks,
+              plan: plan,
+              colorProvider: () => _dynamicColorBuffer,
+              selectedMask: _selectedMask,
+              onVisiblePointCount: _recordVisiblePointCount,
+            )
+          : ChunkedGroupCloud3D(
+              points: _basePoints,
+              chunks: _chunkManager.chunks,
+              plan: plan,
+              selectedMask: _selectedMask,
+              onVisiblePointCount: _recordVisiblePointCount,
+            );
+    } else {
+      _lastVisiblePointCount = null;
+      cloud = _usesDynamicColors
+          ? (DynamicPointCloud3D(
+                  points: _activePoints,
+                  colorProvider: () => _dynamicColorBuffer,
+                )
+                as Model3D)
+          : (Group3D(_activePoints) as Model3D);
+    }
     final figures = <Model3D>[cloud];
     if (_followActive && _settings.showAxes) {
       // Reference ring around the current pose; its radius is the current
@@ -1931,6 +2101,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
     _selectionPolygon = List<Offset>.unmodifiable(polygon);
     _selectedIndices = indices;
+    _syncSelectedMask();
     _selectionModeEnabled = false;
     _selectionNeedsReapply = false;
     _refreshActive();
@@ -2016,6 +2187,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final indices = _computeSelectionIndices(polygon);
     if (indices == null) return false;
     _selectedIndices = indices;
+    _syncSelectedMask();
     _selectionNeedsReapply = false;
     return true;
   }
@@ -2026,7 +2198,14 @@ class PointCloudViewerController extends ChangeNotifier {
     if (firstPersonMatrix != null) return firstPersonMatrix;
 
     // Phase 1: shared with PointCloudScenePainter / ViewerFrustum so picking,
-    // selection, drawing and culling use exactly the same orbit matrix.
+    // selection, drawing and culling use exactly the same orbit matrix and the
+    // same painter-derived modelScale/viewScale.
+    prepareViewerCameraScale(
+      _camera,
+      _sceneBounds,
+      viewportWidth: _viewerSize.width,
+      viewportHeight: _viewerSize.height,
+    );
     return composeOrbitViewMatrix(
       _camera,
       _sceneBounds,

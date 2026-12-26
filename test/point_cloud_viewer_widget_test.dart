@@ -16,7 +16,8 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 import 'support/fake_pcd_parser.dart';
 
 const Size _portrait = Size(360, 800);
-const int _cloudVertexCount = 12 * 6; // 12 points × 6 vertices
+int _expectedPainterVertices(PointCloudViewerController c) =>
+    c.submittedPointCount * 6 + _axesVertexCount;
 const int _axesVertexCount = 3 * 6 + 6; // 3 axis lines + amber pivot point
 
 Finder _key(String value) => find.byKey(ValueKey<String>(value));
@@ -84,7 +85,9 @@ void main() {
         expect(painter.camera, same(c.camera));
         expect(painter.paintCount, greaterThanOrEqualTo(1));
         // 12 points × 6 vertices + 3 axis lines × 6 + amber pivot × 6.
-        expect(painter.lastVertexCount, _cloudVertexCount + _axesVertexCount);
+        expect(painter.lastVertexCount, _expectedPainterVertices(c));
+        expect(c.submittedPointCount, c.visibleChunkPointCount);
+        expect(c.submittedPointCount, lessThanOrEqualTo(12));
 
         // Pure black default background (Capture), deep blue on demand.
         expect(
@@ -106,38 +109,42 @@ void main() {
         // Capture figures: cloud first, then 3 axes + amber pivot on top.
         final figures = c.buildFigures();
         expect(figures, hasLength(5));
-        expect(c.renderedPointCount, 12);
+        expect(c.submittedPointCount, c.visibleChunkPointCount);
+        expect(c.submittedPointCount, lessThanOrEqualTo(12));
 
         // Axes switch hides the axes + pivot marker (vertex count drops) but
         // keeps the cloud.
         c.setShowAxes(false);
         await tester.pump();
         expect(c.buildFigures(), hasLength(1));
-        expect(_scenePainter(tester).lastVertexCount, _cloudVertexCount);
+        expect(
+          _scenePainter(tester).lastVertexCount,
+          c.submittedPointCount * 6,
+        );
         c.setShowAxes(true);
         await tester.pump();
         expect(
           _scenePainter(tester).lastVertexCount,
-          _cloudVertexCount + _axesVertexCount,
+          _expectedPainterVertices(c),
         );
 
         // Height colouring → teal→orange; flat → white; point size → widths.
         c.setColorMode(ViewerColorMode.height);
         await tester.pump();
-        expect(c.renderedPoints.first.color, viewerHeightColor(0));
-        expect(c.renderedPoints.last.color, viewerHeightColor(1));
+        expect(c.debugBasePoints.first.color, viewerHeightColor(0));
+        expect(c.debugBasePoints.last.color, viewerHeightColor(1));
 
         c.setColorMode(ViewerColorMode.flat);
         await tester.pump();
         expect(
-          c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+          c.debugBasePoints.every((p) => p.color == const Color(0xFFFFFFFF)),
           isTrue,
         );
 
         c.setPointWidth(3.0);
         await tester.pump();
-        expect(c.renderedPoints.every((p) => p.width == 3.0), isTrue);
-        expect(c.renderedPoints, hasLength(12));
+        expect(c.debugBasePoints.every((p) => p.width == 3.0), isTrue);
+        expect(c.debugBasePoints, hasLength(12));
         expect(
           c.rotationX,
           kViewerInitialRotationX,
@@ -166,7 +173,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 30));
 
         expect(c.isInteracting, isTrue);
-        expect(c.renderedPointCount, 12);
+        // Gesture LOD (limit 25k) does not stride 12 points; chunk culling may
+        // still submit fewer than the 12 display points.
+        expect(c.submittedPointCount, c.visibleChunkPointCount);
+        expect(c.submittedPointCount, lessThanOrEqualTo(12));
+        expect(c.submittedPointCount, greaterThan(0));
         expect(
           (c.rotationY - kViewerInitialRotationY).abs() > 0.01 ||
               (c.rotationX - kViewerInitialRotationX).abs() > 0.01,
@@ -248,7 +259,7 @@ void main() {
         Offset? bestOffset;
         vm.Vector3? bestPosition;
         var bestDistance = double.infinity;
-        for (final p in c.renderedPoints) {
+        for (final p in c.debugBasePoints) {
           final o = c.projectToScreen(p.position);
           if (o == null) continue;
           final d = (o - center).distanceSquared;
@@ -286,7 +297,7 @@ void main() {
         expect(c.hasData, isTrue, reason: 'pivot pick keeps the cloud');
         expect(
           _scenePainter(tester).lastVertexCount,
-          _cloudVertexCount + _axesVertexCount,
+          _expectedPainterVertices(c),
         );
 
         // Picking the pivot does not change the camera.
@@ -325,7 +336,7 @@ void main() {
         final center = Offset(c.viewerSize.width / 2, c.viewerSize.height / 2);
         Offset? target;
         var bestDistance = double.infinity;
-        for (final p in c.renderedPoints) {
+        for (final p in c.debugBasePoints) {
           final o = c.projectToScreen(p.position);
           if (o == null) continue;
           final d = (o - center).distanceSquared;
@@ -383,17 +394,21 @@ void main() {
           lessThan(12),
           reason: 'box filters out far points',
         );
-        expect(c.renderedPointCount, c.selectedCount);
+        // Chunk culling may drop selected points in culled chunks; the
+        // selection count itself is always computed on the full display.
+        expect(c.submittedPointCount, lessThanOrEqualTo(c.selectedCount));
+        expect(c.submittedPointCount, greaterThan(0));
         expect(
           c.displayPointCount,
           12,
           reason: 'display set stays the full sample',
         );
         expect(c.debugMessages.last, '选区完成：显示 ${c.selectedCount} / 12 个点');
-        // The scene painter now draws only the selected subset + axes/pivot.
+        // The scene painter now draws only submitted (selected ∩ visible
+        // chunks) points + axes/pivot.
         expect(
           _scenePainter(tester).lastVertexCount,
-          c.selectedCount * 6 + _axesVertexCount,
+          _expectedPainterVertices(c),
         );
         expect(_scenePainter(tester), same(painter));
 
@@ -402,11 +417,12 @@ void main() {
         await tester.pump();
         expect(c.hasSelection, isFalse);
         expect(c.selectedCount, 0);
-        expect(c.renderedPointCount, 12);
+        expect(c.submittedPointCount, c.visibleChunkPointCount);
+        expect(c.submittedPointCount, lessThanOrEqualTo(12));
         expect(c.debugMessages.last, '已取消选中，恢复全量显示');
         expect(
           _scenePainter(tester).lastVertexCount,
-          _cloudVertexCount + _axesVertexCount,
+          _expectedPainterVertices(c),
         );
 
         // A live snapshot while a filter is active keeps the selection applied
@@ -439,7 +455,7 @@ void main() {
           reason: 'selection survives live updates',
         );
         expect(c.selectedCount, selectedBefore);
-        expect(c.renderedPointCount, selectedBefore);
+        expect(c.submittedPointCount, lessThanOrEqualTo(selectedBefore));
         expect(c.rotationY, kViewerInitialRotationY);
         expect(c.pivotViewer, vm.Vector3.zero());
       } finally {
@@ -522,12 +538,13 @@ void main() {
       var hostTaps = 0;
       final c = await _pumpViewer(tester, onTap: () => hostTaps++);
       try {
-        final beforeCount = c.renderedPointCount;
-        expect(beforeCount, 12);
+        final beforeCount = c.submittedPointCount;
+        expect(c.displayPointCount, 12);
+        expect(beforeCount, inInclusiveRange(1, 12));
         // Pick a rendered point whose projection is well inside the viewport.
         Offset? target;
         var best = double.infinity;
-        for (final p in c.renderedPoints) {
+        for (final p in c.debugBasePoints) {
           final s = c.projectToScreen(p.position);
           if (s == null) continue;
           final d = (s - const Offset(180, 400)).distance;
@@ -567,13 +584,13 @@ void main() {
           reason: 'Focus tap must not trigger host overlay dismiss',
         );
         expect(
-          c.renderedPointCount,
+          c.submittedPointCount,
           beforeCount,
           reason: 'Focus highlights/dims but never filters points',
         );
         expect(
           _scenePainter(tester).lastVertexCount,
-          greaterThanOrEqualTo(12 * 6),
+          greaterThanOrEqualTo(beforeCount * 6),
         );
         // No polygon selection is created by Focus.
         expect(c.hasSelection, isFalse);
@@ -633,9 +650,9 @@ void main() {
         await tester.tapAt(target);
         await tester.pump(const Duration(milliseconds: 60));
         expect(c.focusHasSelection, isTrue);
-        expect(c.renderedPointCount, beforeCount);
+        expect(c.submittedPointCount, beforeCount);
         expect(
-          c.renderedPoints.every((p) => p.color == const Color(0xFFFFFFFF)),
+          c.debugBasePoints.every((p) => p.color == const Color(0xFFFFFFFF)),
           isTrue,
         );
         final flatBuf = c.debugDynamicColorBuffer!;
@@ -678,9 +695,8 @@ void main() {
       );
       final c = await _pumpViewer(tester, parser: parser);
       try {
-        const cloudCount = 4 * 6;
         expect(c.displayPointCount, 4);
-        expect(c.renderedPointCount, 4);
+        expect(c.submittedPointCount, inInclusiveRange(1, 4));
         expect(c.sourcePointCount, 4);
         final painter = _scenePainter(tester);
         final paintsBefore = painter.paintCount;
@@ -711,8 +727,8 @@ void main() {
         // Clipped vertices are zeroed by the painter, never dropped: the cloud
         // (4×6) and axes/pivot (3×6 + 6) are all still counted, even though the
         // axes at the origin are clipped at the camera plane.
-        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
-        expect(c.renderedPointCount, 4);
+        expect(painter.lastVertexCount, _expectedPainterVertices(c));
+        expect(c.submittedPointCount, inInclusiveRange(1, 4));
 
         // First-person projection uses the viewport height FOV (65°) and the
         // real camera position: 360×800 → f = 400 / tan(32.5°).
@@ -727,9 +743,9 @@ void main() {
         // the data and the render list.
         expect(c.projectToScreen(vm.Vector3(-3, 1, 0)), isNull);
         expect(c.projectToScreen(vm.Vector3(305, 0, 0)), isNull);
-        expect(c.renderedPointCount, 4);
+        expect(c.submittedPointCount, inInclusiveRange(1, 4));
         expect(c.sourcePointCount, 4);
-        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+        expect(painter.lastVertexCount, _expectedPainterVertices(c));
 
         // Tap-to-focus in first-person: the canvas tap at the projected point
         // picks that world point, highlights it cyan and dims the rest — while
@@ -761,8 +777,8 @@ void main() {
           );
           expect((focused[i] >> 24) & 0xFF, 0xFF);
         }
-        expect(c.renderedPointCount, 4);
-        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+        expect(c.submittedPointCount, inInclusiveRange(1, 4));
+        expect(painter.lastVertexCount, _expectedPainterVertices(c));
 
         // Orthographic first-person keeps the same vertex count and frames at
         // the 5 m reference depth: offset = (f/5)·x_cam (no perspective divide).
@@ -779,8 +795,8 @@ void main() {
         final o1 = c.projectToScreen(vm.Vector3(9, 3, 2))!;
         expect(o1.dx, closeTo(180 + f5 * 2, 1e-6));
         expect(o1.dy, closeTo(400 - f5 * 3, 1e-6));
-        expect(c.renderedPointCount, 4);
-        expect(painter.lastVertexCount, cloudCount + _axesVertexCount);
+        expect(c.submittedPointCount, inInclusiveRange(1, 4));
+        expect(painter.lastVertexCount, _expectedPainterVertices(c));
         expect(_key('capture-coverage-overlay'), findsNothing);
         expect(find.textContaining('热力'), findsNothing);
       } finally {

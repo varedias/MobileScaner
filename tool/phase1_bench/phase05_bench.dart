@@ -1,4 +1,4 @@
-// Phase 0.5 benchmark (NOT a product test; not part of `flutter test` default).
+﻿// Phase 0.5 benchmark (NOT a product test; not part of `flutter test` default).
 //
 // Run each case in its own process so memory/time are comparable:
 //   flutter test tool/phase1_bench/phase05_bench.dart --plain-name P05_AT
@@ -67,7 +67,7 @@ PointCloudScenePainter _painter(PointCloudViewerController c) {
 
 /// Nearest-to-centre projected point among the first [maxScan] rendered points.
 Offset? _findTarget(PointCloudViewerController c, {int maxScan = 20000}) {
-  final points = c.renderedPoints;
+  final points = c.debugBasePoints;
   final centre = Offset(_size.width / 2, _size.height / 2);
   Offset? best;
   var bestD = double.infinity;

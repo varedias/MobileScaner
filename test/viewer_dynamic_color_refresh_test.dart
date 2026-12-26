@@ -52,7 +52,7 @@ void main() {
     }
 
     Offset hitPoint() {
-      for (final p in c.renderedPoints) {
+      for (final p in c.debugBasePoints) {
         final s = c.projectToScreen(p.position);
         if (s != null) return s;
       }

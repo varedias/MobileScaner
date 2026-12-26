@@ -4271,7 +4271,7 @@ void main() {
         );
 
         // Focus ON → 1.2m hint + 清除(disabled) + 退出; never filters points.
-        final renderedBefore = h.viewer.renderedPointCount;
+        final renderedBefore = h.viewer.submittedPointCount;
         final displayBefore = h.viewer.displayPointCount;
         await _tapKey(tester, 'viewer-focus-toggle');
         expect(h.viewer.focusModeEnabled, isTrue);
@@ -4285,7 +4285,7 @@ void main() {
         expect(_k('viewer-focus-clear'), findsOneWidget);
         expect(_k('viewer-focus-exit'), findsOneWidget);
         expect(
-          h.viewer.renderedPointCount,
+          h.viewer.submittedPointCount,
           renderedBefore,
           reason: 'focus never filters',
         );
@@ -4327,7 +4327,7 @@ void main() {
           expect(h.viewer.focusModeEnabled, isTrue);
           expect(h.viewer.focusState.radiusMeters, 1.2);
           expect(
-            h.viewer.renderedPointCount,
+            h.viewer.submittedPointCount,
             renderedBefore,
             reason: 'focus never filters',
           );
@@ -4346,7 +4346,7 @@ void main() {
         expect(_k('viewer-focus-status'), findsNothing);
         expect(_k('viewer-focus-clear'), findsNothing);
         expect(_k('viewer-focus-exit'), findsNothing);
-        expect(h.viewer.renderedPointCount, renderedBefore);
+        expect(h.viewer.submittedPointCount, renderedBefore);
 
         // Overlays hide the bar (fullscreen), never contain its controls; state
         // retained while open and restored after closing.

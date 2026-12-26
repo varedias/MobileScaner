@@ -231,8 +231,8 @@ class TaskStatusPanel extends StatelessWidget {
               valueKey: const ValueKey<String>('live-status-display-points'),
             ),
             LiveInfoRow(
-              label: '渲染点数',
-              value: formatThousands(v.renderedPointCount),
+              label: '提交点数',
+              value: formatThousands(v.submittedPointCount),
               valueKey: const ValueKey<String>('live-status-render-points'),
             ),
             LiveInfoRow(

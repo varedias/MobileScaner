@@ -276,9 +276,9 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
                 value: formatThousands(c.displayPointCount),
               ),
               ViewerInfoRow(
-                label: '渲染点数',
+                label: '提交点数',
                 valueKey: const ValueKey<String>('viewer-info-render'),
-                value: formatThousands(c.renderedPointCount),
+                value: formatThousands(c.submittedPointCount),
                 trailing: c.isInteracting
                     ? '交互降采样'
                     : c.hasSelection

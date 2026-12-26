@@ -4,10 +4,16 @@ import 'package:ditredi/ditredi.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 import 'chunk_manager.dart';
+import 'dynamic_cloud_figure.dart';
 import 'point_cloud_render_scheduler.dart';
 
 /// Ditredi `Model3D` that writes ONLY the chunks in [plan] into the painter's
 /// shared typed buffers (Phase 1).
+///
+/// Extends [DynamicPointCloud3D] so existing callers/tests that treat the
+/// dynamic cloud as a `DynamicPointCloud3D` keep working; `points` is still
+/// the complete active base list (aligned with display indices) — only the
+/// *iteration* inside `paint` is restricted to the plan's visible chunks.
 ///
 /// * `verticesCount = plan.submittedPointCount * 6` — exactly the points the
 ///   scheduler counted (visible chunks ∩ selection mask, with the same gesture
@@ -15,39 +21,29 @@ import 'point_cloud_render_scheduler.dart';
 ///   controller and are not counted here.
 /// * `paint` iterates visible chunk indices in the same order as the scheduler;
 ///   skipped points (selection mask / stride) are not transformed and write no
-///   vertices. Invisible points (point-level `isVectorVisible == false`) write
-///   zero-area vertices exactly like `DynamicPointCloud3D`, and are NOT counted
-///   in `lastVisiblePointCount`.
+///   vertices. Invisible points (`isVectorVisible == false`) write zero-area
+///   vertices exactly like [DynamicPointCloud3D], and are NOT counted in
+///   [lastVisiblePointCount].
 /// * Colour lookup uses the **display index** into the controller's full
 ///   `Int32List` colour buffer (length = displayPointCount), or the base
-///   point's own colour when no dynamic buffer is active (height/flat/Focus
-///   off). No per-point `Point3D` copies are made here.
-/// * The figure never calls `drawVertices`; the single painter call still
-///   submits the whole scene from the reused buffers (one draw per paint).
-class ChunkedPointCloud3D implements Model3D<ChunkedPointCloud3D> {
+///   point's own colour when no dynamic buffer is active.
+/// * The figure never calls `drawVertices`; the painter still submits the whole
+///   scene once from the reused buffers.
+class ChunkedPointCloud3D extends DynamicPointCloud3D {
   ChunkedPointCloud3D({
-    required this.points,
+    required super.points,
+    required super.colorProvider,
     required this.chunks,
     required this.plan,
-    required this.colorProvider,
     this.selectedMask,
     this.onVisiblePointCount,
   });
-
-  /// Active base colour list aligned with the display indices
-  /// (`_displayPoints` in distance mode, `_heightPoints`/`_flatPoints` for
-  /// static modes; all built in display order).
-  final List<Point3D> points;
 
   /// `ChunkManager.chunks` (display index arrays + tight AABBs).
   final List<ViewerChunk> chunks;
 
   /// Reused plan filled by `PointCloudRenderScheduler.update`.
   final ViewerRenderPlan plan;
-
-  /// Full-display ARGB buffer (indexed by display index) or null when the
-  /// mode uses each base point's static colour.
-  final Int32List? Function() colorProvider;
 
   /// Optional selection mask (one byte per display index, non-zero = selected).
   final Uint8List? selectedMask;
@@ -97,8 +93,8 @@ class ChunkedPointCloud3D implements Model3D<ChunkedPointCloud3D> {
         final use = (candidateOrdinal % stride) == 0;
         candidateOrdinal++;
         if (!use) continue;
-        // `submitted` must stay within verticesCount()/6; plan is computed
-        // with the identical filters/order by PointCloudRenderScheduler.
+        // `submitted` stays within verticesCount()/6; the plan is computed with
+        // the identical filters/order by PointCloudRenderScheduler.
         final point = points[index];
         final p = _p..setFrom(point.position);
         matrix.perspectiveTransform(p);
@@ -154,12 +150,6 @@ class ChunkedPointCloud3D implements Model3D<ChunkedPointCloud3D> {
   );
 
   @override
-  List<Point3D> toPoints() => points;
-
-  @override
-  List<Line3D> toLines() => const <Line3D>[];
-
-  @override
   vm.Aabb3 getBounds() {
     final n = plan.visibleChunkCount;
     if (n <= 0) return vm.Aabb3.minMax(vm.Vector3.zero(), vm.Vector3.zero());
@@ -181,4 +171,63 @@ class ChunkedPointCloud3D implements Model3D<ChunkedPointCloud3D> {
       vm.Vector3(maxX, maxY, maxZ),
     );
   }
+}
+
+/// Static-colour (height / flat, Focus off) variant of the chunked cloud.
+///
+/// Extends [Group3D] so existing type checks (`isA<Group3D>`) and figure-count
+/// tests keep their meaning; it delegates painting to a [ChunkedPointCloud3D]
+/// with no dynamic colour buffer, so only the visible chunks are transformed
+/// and written. The inherited empty `figures` list is never used for painting.
+class ChunkedGroupCloud3D extends Group3D {
+  ChunkedGroupCloud3D({
+    required List<Point3D> points,
+    required List<ViewerChunk> chunks,
+    required ViewerRenderPlan plan,
+    Uint8List? selectedMask,
+    void Function(int count)? onVisiblePointCount,
+  }) : _delegate = ChunkedPointCloud3D(
+         points: points,
+         chunks: chunks,
+         plan: plan,
+         colorProvider: () => null,
+         selectedMask: selectedMask,
+         onVisiblePointCount: onVisiblePointCount,
+       ),
+       super(const <Model3D>[]);
+
+  final ChunkedPointCloud3D _delegate;
+
+  int get lastVisiblePointCount => _delegate.lastVisiblePointCount;
+
+  @override
+  int verticesCount() => _delegate.verticesCount();
+
+  @override
+  void paint(
+    DiTreDiConfig config,
+    DiTreDiController controller,
+    PaintViewPort viewPort,
+    Model3D model,
+    vm.Matrix4 matrix,
+    int vertexIndex,
+    Float32List zIndices,
+    Int32List colors,
+    Float32List vertices,
+  ) {
+    _delegate.paint(
+      config,
+      controller,
+      viewPort,
+      model,
+      matrix,
+      vertexIndex,
+      zIndices,
+      colors,
+      vertices,
+    );
+  }
+
+  @override
+  vm.Aabb3 getBounds() => _delegate.getBounds();
 }
