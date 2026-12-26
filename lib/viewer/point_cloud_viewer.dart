@@ -271,6 +271,25 @@ class PointCloudViewerController extends ChangeNotifier {
   ViewerFirstPersonConfig _firstPersonConfig;
   bool _firstPersonPerspective = true;
 
+  // v0.30 measurement 「漫游飞行」: an arbitrary 6DoF pose camera for selecting
+  // points (Minecraft-style fly + crosshair). It reuses the first-person
+  // projection/pick maths without changing device pose / trajectory follow
+  // state; beginFreeFly saves the previous camera, endFreeFly restores it.
+  ViewerCameraPose? _freeFlyPose;
+  double _flyYawDeg = 0;
+  double _flyPitchDeg = 0;
+  vm.Vector3 _flyStartPosition = vm.Vector3.zero();
+  vm.Aabb3? _flyWorldBounds;
+  bool _flySavedFollowEnabled = false;
+  vm.Vector3? _flySavedFollowSource;
+  vm.Vector3 _flySavedPivot = vm.Vector3.zero();
+  double _flySavedRotationX = 0;
+  double _flySavedRotationY = 0;
+  double _flySavedRotationZ = 0;
+  double _flySavedUserScale = 3;
+  Offset _flySavedTranslation = Offset.zero;
+  bool _flySavedPerspective = true;
+
   /// Free-orbit distance-colour camera rig: the eye sits this fraction of the
   /// scene spread behind the pivot along the orbit viewing direction. Gives a
   /// real, non-pivot camera position for distance colouring in free view.
@@ -475,20 +494,36 @@ class PointCloudViewerController extends ChangeNotifier {
   /// or live device-follow when the device position is tracked). When false
   /// the existing orbit/Euler camera is used (free observation, or legacy
   /// position-follow for old data without attitude+gravity).
-  bool get poseCameraActive => _followEnabled && _devicePoseCamera != null;
+  bool get poseCameraActive =>
+      _freeFlyPose != null || (_followEnabled && _devicePoseCamera != null);
   bool get hasDevicePose => _devicePoseCamera != null;
 
-  /// First-person camera is active (alias of [poseCameraActive]).
-  bool get firstPersonActive => poseCameraActive;
+  /// True while the measurement 「漫游飞行」 6DoF camera owns projection/picking.
+  /// Device pose / trajectory follow state is saved and restored around it.
+  bool get freeFlyActive => _freeFlyPose != null;
+
+  /// The free-fly camera pose in viewer axes (null unless [freeFlyActive]).
+  ViewerCameraPose? get freeFlyPose => _freeFlyPose;
+  vm.Vector3 get freeFlyPositionViewer =>
+      _freeFlyPose?.position ?? vm.Vector3.zero();
+  double get freeFlyYawDegrees => _flyYawDeg;
+  double get freeFlyPitchDegrees => _flyPitchDeg;
+  vm.Aabb3? get freeFlyWorldBoundsViewer => _flyWorldBounds;
+
+  /// First-person camera is active (alias of [poseCameraActive], excluding the
+  /// measurement free-fly camera used only in the PCD viewer).
+  bool get firstPersonActive => _freeFlyPose == null && poseCameraActive;
 
   /// Origin first-person: camera anchored at the world origin `(0,0,0)`,
   /// orientation from the latest valid device attitude+gravity (post viewer
   /// initial state / no live device position).
-  bool get firstPersonAtOrigin => poseCameraActive && !_followActive;
+  bool get firstPersonAtOrigin =>
+      _freeFlyPose == null && poseCameraActive && !_followActive;
 
   /// Live device-follow first-person: camera position = current tracked
   /// device position (live capture/replay while following).
-  bool get firstPersonFollowingDevice => poseCameraActive && _followActive;
+  bool get firstPersonFollowingDevice =>
+      _freeFlyPose == null && poseCameraActive && _followActive;
 
   /// Latest smoothed device camera pose (viewer axes); null when no valid
   /// attitude+gravity pose has been received yet. [position] is the actual
@@ -499,6 +534,7 @@ class PointCloudViewerController extends ChangeNotifier {
   /// `(0,0,0)`, latest device orientation) or live follow (device position +
   /// orientation). Null unless [firstPersonActive].
   ViewerCameraPose? get firstPersonCameraPose {
+    if (_freeFlyPose != null) return _freeFlyPose;
     if (!poseCameraActive) return null;
     final device = _devicePoseCamera!;
     if (_followActive) return device;
@@ -516,6 +552,7 @@ class PointCloudViewerController extends ChangeNotifier {
   ///  * free/orbit → real orbit-rig eye behind the pivot along the viewing
   ///    direction.
   vm.Vector3 get cameraWorldPositionViewer {
+    if (_freeFlyPose != null) return _freeFlyPose!.position;
     if (poseCameraActive) {
       return _followActive ? _devicePoseCamera!.position : vm.Vector3.zero();
     }
@@ -2918,6 +2955,232 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_usesDynamicColors) _refreshDynamicColors();
   }
 
+  // ---------------------------------------------------------------------------
+  // v0.30 measurement 「漫游飞行」 6DoF camera
+  // ---------------------------------------------------------------------------
+
+  vm.Vector3 get _flyWorldUpViewer {
+    final u = _devicePoseCamera?.up;
+    if (u != null &&
+        u.x.isFinite &&
+        u.y.isFinite &&
+        u.z.isFinite &&
+        u.length2 > 1e-12) {
+      return vm.Vector3.copy(u)..normalize();
+    }
+    return vm.Vector3(0, 1, 0);
+  }
+
+  ViewerCameraPose _freeFlyPoseFromAngles(vm.Vector3 position) {
+    final yaw = _flyYawDeg * math.pi / 180.0;
+    final pitch = _flyPitchDeg * math.pi / 180.0;
+    final cp = math.cos(pitch);
+    final forward = vm.Vector3(
+      math.sin(yaw) * cp,
+      math.sin(pitch),
+      math.cos(yaw) * cp,
+    );
+    final worldUp = _flyWorldUpViewer;
+    var right = forward.cross(worldUp);
+    if (right.length2 < 1e-9) {
+      right = vm.Vector3(-1, 0, 0);
+    } else {
+      right.normalize();
+    }
+    var up = right.cross(forward);
+    if (up.length2 < 1e-9) {
+      up = worldUp;
+    } else {
+      up.normalize();
+    }
+    return ViewerCameraPose(
+      position: vm.Vector3.copy(position),
+      forward: forward,
+      up: up,
+      right: right,
+      timestamp: 0,
+    );
+  }
+
+  void _applyFreeFlyPose() {
+    final pose = _freeFlyPoseFromAngles(_flyStartPosition);
+    _freeFlyPose = pose;
+    _pivotCenter = pose.position;
+    _rebuildSceneBounds();
+    _updateRenderPlan();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// Enters the measurement free-fly camera from the current view (orbit eye or
+  /// the current first-person pose). Saves the previous camera so
+  /// [endFreeFly] restores it exactly. Returns false when there is no data /
+  /// layout yet.
+  bool beginFreeFly() {
+    if (_disposed || _displayPoints.isEmpty) return false;
+    if (_freeFlyPose != null) return true;
+    if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return false;
+
+    // Current forward/up/position for the starting pose.
+    vm.Vector3 startPos;
+    vm.Vector3 startForward;
+    if (poseCameraActive) {
+      final fp = firstPersonCameraPose;
+      if (fp == null) return false;
+      startPos = vm.Vector3.copy(fp.position);
+      startForward = vm.Vector3.copy(fp.forward);
+    } else {
+      startPos = vm.Vector3.copy(cameraWorldPositionViewer);
+      startForward = _pivotCenter - startPos;
+      if (startForward.length2 < 1e-9) {
+        startForward = vm.Vector3(0, 0, 1);
+      } else {
+        startForward.normalize();
+      }
+    }
+    if (!startForward.x.isFinite ||
+        !startForward.y.isFinite ||
+        !startForward.z.isFinite) {
+      startForward = vm.Vector3(0, 0, 1);
+    }
+    startForward.normalize();
+    _flyStartPosition = startPos;
+    _flyYawDeg = math.atan2(startForward.x, startForward.z) * 180.0 / math.pi;
+    final clampedPitch = startForward.y.clamp(-1.0, 1.0).toDouble();
+    _flyPitchDeg = math.asin(clampedPitch) * 180.0 / math.pi;
+    _freeFlyEntryPosition = vm.Vector3.copy(startPos);
+    _flyEntryYawDeg = _flyYawDeg;
+    _flyEntryPitchDeg = _flyPitchDeg;
+
+    // Save previous camera/follow state.
+    _flySavedFollowEnabled = _followEnabled;
+    _flySavedFollowSource = _followSource;
+    _flySavedPivot = vm.Vector3.copy(_pivotCenter);
+    _flySavedRotationX = _camera.rotationX;
+    _flySavedRotationY = _camera.rotationY;
+    _flySavedRotationZ = _camera.rotationZ;
+    _flySavedUserScale = _camera.userScale;
+    _flySavedTranslation = _camera.translation;
+    _flySavedPerspective = _firstPersonPerspective;
+
+    // World bounds for soft movement limits (absolute viewer coords).
+    var minX = double.infinity, minY = double.infinity, minZ = double.infinity;
+    var maxX = -double.infinity,
+        maxY = -double.infinity,
+        maxZ = -double.infinity;
+    for (final p in _displayPoints) {
+      final v = p.position;
+      if (v.x < minX) minX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.z < minZ) minZ = v.z;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y > maxY) maxY = v.y;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+    if (!minX.isFinite || !maxX.isFinite) {
+      minX = startPos.x - 2;
+      maxX = startPos.x + 2;
+      minY = startPos.y - 2;
+      maxY = startPos.y + 2;
+      minZ = startPos.z - 2;
+      maxZ = startPos.z + 2;
+    }
+    _flyWorldBounds = vm.Aabb3.minMax(
+      vm.Vector3(
+        math.min(minX, startPos.x) - 1.5,
+        math.min(minY, startPos.y) - 1.5,
+        math.min(minZ, startPos.z) - 1.5,
+      ),
+      vm.Vector3(
+        math.max(maxX, startPos.x) + 1.5,
+        math.max(maxY, startPos.y) + 1.5,
+        math.max(maxZ, startPos.z) + 1.5,
+      ),
+    );
+
+    // Fly owns the pose camera; keep follow state saved/off for bounds/colour.
+    _followSource = null;
+    _firstPersonPerspective = true;
+    _ensureDynamicColorsFullRefresh();
+    _applyFreeFlyPose();
+    return true;
+  }
+
+  /// Adds a look delta in degrees (positive yaw turns left in viewer axes;
+  /// callers pass `-drag.dx` for natural FPS "drag right → look right").
+  void freeFlyLookBy(double deltaYawDeg, double deltaPitchDeg) {
+    if (_freeFlyPose == null || _disposed) return;
+    if (!deltaYawDeg.isFinite || !deltaPitchDeg.isFinite) return;
+    var yaw = (_flyYawDeg + deltaYawDeg) % 360.0;
+    if (yaw > 180) yaw -= 360;
+    if (yaw < -180) yaw += 360;
+    _flyYawDeg = yaw;
+    _flyPitchDeg = (_flyPitchDeg + deltaPitchDeg).clamp(-85.0, 85.0).toDouble();
+    _applyFreeFlyPose();
+  }
+
+  /// Moves the free-fly camera by metres in camera/world axes:
+  /// [forward] along the view direction (includes pitch), [strafe] along the
+  /// horizontal camera right, [up] along world up. Position is softly clamped
+  /// to the point-cloud bounds + 1.5 m margin so the user cannot get lost.
+  void freeFlyMoveBy({double forward = 0, double strafe = 0, double up = 0}) {
+    if (_freeFlyPose == null || _disposed) return;
+    if (!forward.isFinite || !strafe.isFinite || !up.isFinite) return;
+    final pose = _freeFlyPose!;
+    final worldUp = _flyWorldUpViewer;
+    final pos =
+        pose.position +
+        pose.forward * forward +
+        pose.right * strafe +
+        worldUp * up;
+    final b = _flyWorldBounds;
+    if (b != null) {
+      pos.x = pos.x.clamp(b.min.x, b.max.x).toDouble();
+      pos.y = pos.y.clamp(b.min.y, b.max.y).toDouble();
+      pos.z = pos.z.clamp(b.min.z, b.max.z).toDouble();
+    }
+    _flyStartPosition = pos;
+    _applyFreeFlyPose();
+  }
+
+  /// Returns to the fly starting pose (the view when the mode was entered).
+  void freeFlyResetView() {
+    if (_freeFlyPose == null || _disposed) return;
+    _flyStartPosition = vm.Vector3.copy(_freeFlyEntryPosition);
+    _flyYawDeg = _flyEntryYawDeg;
+    _flyPitchDeg = _flyEntryPitchDeg;
+    _applyFreeFlyPose();
+  }
+
+  // Entry pose snapshot for 复位视角 (separate from the live position).
+  vm.Vector3 _freeFlyEntryPosition = vm.Vector3.zero();
+  double _flyEntryYawDeg = 0;
+  double _flyEntryPitchDeg = 0;
+
+  /// Restores the camera that existed before [beginFreeFly] (orbit or device
+  /// first-person) and refreshes bounds / colours / render plan.
+  void endFreeFly() {
+    if (_freeFlyPose == null || _disposed) return;
+    _freeFlyPose = null;
+    _firstPersonPerspective = _flySavedPerspective;
+    _followEnabled = _flySavedFollowEnabled;
+    _followSource = _flySavedFollowSource;
+    _pivotCenter = vm.Vector3.copy(_flySavedPivot);
+    _withCameraColorRefreshSuppressed(() {
+      _camera.update(
+        rotationX: _flySavedRotationX,
+        rotationY: _flySavedRotationY,
+        rotationZ: _flySavedRotationZ,
+        userScale: _flySavedUserScale,
+        translation: _flySavedTranslation,
+      );
+    });
+    _rebuildSceneBounds();
+    _ensureDynamicColorsFullRefresh();
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
+
   /// First-person projection matrix (0.26). Vertices arrive relative to the
   /// effective camera anchor (`-pivot`; anchor = world origin for origin-
   /// first-person, or the current device position for live follow).
@@ -3499,6 +3762,126 @@ class PointCloudViewerController extends ChangeNotifier {
     return _projectToScreenWithMatrix(viewerPoint, matrix)?.offset;
   }
 
+  /// Projects a point in **PCD source coordinates** (metres) to the current
+  /// viewer canvas. Used by measurement overlays (which store/render source
+  /// coordinates, not viewer axes). Returns null without data / before layout.
+  Offset? projectSourceToScreen(vm.Vector3 sourcePoint) =>
+      projectToScreen(sourceToViewer(sourcePoint));
+
+  /// World "up" (opposite gravity) in **PCD source coordinates**. Prefers the
+  /// trajectory device pose's gravity-derived up; falls back to the SLAM source
+  /// world convention +Z when no pose/gravity is available. Used by measurement
+  /// to split a segment into horizontal / vertical components.
+  vm.Vector3 get upSource {
+    final upViewer = _devicePoseCamera?.up;
+    if (upViewer != null &&
+        upViewer.x.isFinite &&
+        upViewer.y.isFinite &&
+        upViewer.z.isFinite &&
+        upViewer.length2 > 1e-12) {
+      final source = viewerToSource(upViewer)..normalize();
+      if (source.x.isFinite && source.y.isFinite && source.z.isFinite) {
+        return source;
+      }
+    }
+    return vm.Vector3(0, 0, 1);
+  }
+
+  /// Full-display crosshair candidates for measurement selection (v0.30).
+  ///
+  /// * Searches **all display points** (independent of render LOD / submitted
+  ///   budget / Focus / polygon-selection filtering); never uses the 120k
+  ///   `_findNearestPoint` sampling stride.
+  /// * Candidates lie within [radius] screen pixels of [center] (the canvas
+  ///   centre for the measurement crosshair). Points behind the camera / outside
+  ///   the first-person near..far range are skipped by the shared projection.
+  /// * Ordering: points inside a tight inner radius (min(6 px, 0.4×radius)) come
+  ///   first, nearest depth first (prefer the visible surface under the
+  ///   crosshair); remaining candidates are ordered by screen distance, then
+  ///   depth. The caller can cycle through this list ("换一个").
+  /// * [maxCandidates] caps the returned list (1–24). Empty list = no point
+  ///   under/near the crosshair; the UI shows a no-candidate hint and never
+  ///   silently picks a far point.
+  /// * Read-only; does not mutate controller state or selection.
+  List<ViewerPickCandidate> pickCandidatesAt(
+    Offset center, {
+    double radius = 16.0,
+    int maxCandidates = 12,
+  }) {
+    if (_displayPoints.isEmpty ||
+        _viewerSize.width <= 0 ||
+        _viewerSize.height <= 0) {
+      return const <ViewerPickCandidate>[];
+    }
+    final matrix = _buildProjectionMatrix();
+    if (matrix == null) return const <ViewerPickCandidate>[];
+    final r = radius.isFinite ? radius.clamp(1.0, 200.0).toDouble() : 16.0;
+    final r2 = r * r;
+    final cap = maxCandidates.clamp(1, 24);
+    final inner = math.min(6.0, r * 0.4);
+    final points = _displayPoints;
+    final poseActive = poseCameraActive;
+    final fp = poseActive ? firstPersonCameraPose : null;
+    final forward = fp?.forward;
+    final near = _firstPersonConfig.sanitizedNear;
+    final far = _firstPersonConfig.sanitizedFar;
+    final halfW = _viewerSize.width / 2;
+    final halfH = _viewerSize.height / 2;
+    final out = <_PickCandidateScratch>[];
+    for (var i = 0; i < points.length; i++) {
+      final p = points[i].position;
+      if (!_projectToScreenFast(
+        p,
+        matrix,
+        halfW: halfW,
+        halfH: halfH,
+        poseActive: poseActive,
+        forward: forward,
+        near: near,
+        far: far,
+      )) {
+        continue;
+      }
+      final dx = _projScreenX - center.dx;
+      final dy = _projScreenY - center.dy;
+      final d2 = dx * dx + dy * dy;
+      if (!d2.isFinite || d2 > r2) continue;
+      out.add(
+        _PickCandidateScratch(
+          displayIndex: i,
+          screenX: _projScreenX,
+          screenY: _projScreenY,
+          screenDistance: math.sqrt(d2),
+          depth: _projDepth,
+          inner: d2 <= inner * inner,
+          viewerPosition: p,
+        ),
+      );
+    }
+    out.sort((a, b) {
+      if (a.inner != b.inner) return a.inner ? -1 : 1;
+      if (a.inner) {
+        final d = a.depth.compareTo(b.depth);
+        if (d != 0) return d;
+        return a.screenDistance.compareTo(b.screenDistance);
+      }
+      final sd = a.screenDistance.compareTo(b.screenDistance);
+      if (sd != 0) return sd;
+      return a.depth.compareTo(b.depth);
+    });
+    final count = math.min(cap, out.length);
+    return <ViewerPickCandidate>[
+      for (var i = 0; i < count; i++)
+        ViewerPickCandidate(
+          displayIndex: out[i].displayIndex,
+          sourcePosition: viewerToSource(out[i].viewerPosition),
+          screenPosition: Offset(out[i].screenX, out[i].screenY),
+          screenDistance: out[i].screenDistance,
+          depth: out[i].depth,
+        ),
+    ];
+  }
+
   vm.Vector3? _findNearestPoint(Offset tapPosition) {
     if (!ViewerPerfProbe.enabled) return _findNearestPointImpl(tapPosition);
     final sw = Stopwatch()..start();
@@ -3606,6 +3989,46 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 }
 
+/// One full-display point candidate for the measurement crosshair magnet.
+/// [sourcePosition] is in PCD source world coordinates (metres); [depth] is the
+/// same projected depth key used by the existing nearest-point picker
+/// (smaller = nearer camera).
+class ViewerPickCandidate {
+  const ViewerPickCandidate({
+    required this.displayIndex,
+    required this.sourcePosition,
+    required this.screenPosition,
+    required this.screenDistance,
+    required this.depth,
+  });
+
+  final int displayIndex;
+  final vm.Vector3 sourcePosition;
+  final Offset screenPosition;
+  final double screenDistance;
+  final double depth;
+}
+
+class _PickCandidateScratch {
+  const _PickCandidateScratch({
+    required this.displayIndex,
+    required this.screenX,
+    required this.screenY,
+    required this.screenDistance,
+    required this.depth,
+    required this.inner,
+    required this.viewerPosition,
+  });
+
+  final int displayIndex;
+  final double screenX;
+  final double screenY;
+  final double screenDistance;
+  final double depth;
+  final bool inner;
+  final vm.Vector3 viewerPosition;
+}
+
 class _ProjectedPoint {
   const _ProjectedPoint({required this.offset, required this.depth});
 
@@ -3630,12 +4053,21 @@ class _ProjectedPoint {
 /// repainted through its `repaint` Listenable (scene changes + camera), and
 /// only rebuilds its typed buffers when the vertex count changes.
 class PointCloudViewer extends StatefulWidget {
-  const PointCloudViewer({super.key, required this.controller, this.onTap});
+  const PointCloudViewer({
+    super.key,
+    required this.controller,
+    this.onTap,
+    this.onTapPosition,
+  });
 
   final PointCloudViewerController controller;
 
   /// Single-tap callback (host: close an open overlay). Null = taps ignored.
   final VoidCallback? onTap;
+
+  /// Optional tap with local canvas position (measurement quick tap-to-pick).
+  /// When set, double-tap pivot is disabled so the tap resolves immediately.
+  final ValueChanged<Offset>? onTapPosition;
 
   @override
   State<PointCloudViewer> createState() => _PointCloudViewerState();
@@ -3719,6 +4151,7 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                     if (c.focusModeEnabled) {
                       c.focusAt(details.localPosition);
                     } else {
+                      widget.onTapPosition?.call(details.localPosition);
                       widget.onTap?.call();
                     }
                   },
@@ -3729,6 +4162,7 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                       // the view. Without a double-tap recogniser single taps
                       // resolve immediately instead of waiting for the timeout.
                       (widget.onTap != null ||
+                          widget.onTapPosition != null ||
                           c.selectionModeEnabled ||
                           c.isSelectingRegion ||
                           c.focusModeEnabled ||

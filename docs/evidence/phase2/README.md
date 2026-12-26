@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）。** 全量测试最终 **393 pass**（v0.27 移除旧废弃 UI 用例后 387；v0.29 快速出 PCD +6 → 393），format 111 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）。** 全量测试最终 **405 pass**（v0.29 后 393；v0.30 选点/测量 +12 → 405），format 116 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -115,6 +115,15 @@
 - **直接结果**：回放结束自动 finish → 保存 → AppShell 直接 `Navigator.push(PcdViewerPage(filePath, fileName))`；返回后 `task.clearResult()` → 文件 tab（新 PCD 在点云列表）、idle、fast 清除。
 - **测试**：+6 → **393 pass**；`p2-10-fast-pcd/README.md` + logs（controller fast 2、file action 1、AppShell flow 3、full 393、format）；analyze clean、format 111 files 0 changed。
 - **限制/审计**：未真机/真实 PCAP 验证 8× 丢包/地图质量（可降速/自适应）；取消保留部分 PCD；进度是回放发送包数；实时采集无此模式（仅录包）；未跑原生构建/真机；无截图。
+
+## 12. v0.30 — 选点功能（准星磁吸 P0 + 漫游飞行 P1）+ 两点长度 + 测量浮窗（用户 22:48 讨论 / 随后授权实现）
+
+- **范围**：按用户「选点功能完善 + 先做两点长度 + 浮窗先做，其他工具后续添加；按选点节奏推进」：一次交付 **P0 环绕准星磁吸** 与 **P1 漫游飞行**；仅实现两点长度，角度/面积/体积/截面为禁用占位。
+- **P0**：PCD 查看器左下独立「测量」入口（`pcd-viewer-measure`；不进右下四工具簇）；测量模式隐藏 Focus/原工具，右侧 `OverlayPanel` 测量浮窗；画布中心准星 + **全 display** `pickCandidatesAt`（无 120k stride/LOD/Focus/选区过滤；紧半径近深度优先，其余屏幕距离→深度；半径 8/16/26px；候选 `1/N` + 换一个；无候选不静默取远点）；`选点` 同步全 display 精确重算；放大镜（3.2×真实候选）；圆环/连线按真实源点实时投影；Orbit 保留轻点选点（`onTapPosition`）；撤销/清空/删除；进入测量关 Focus/清选区，返回优先退出测量。
+- **P1**：`PointCloudViewerController` 新增 6DoF `freeFly` 相机（beginFreeFly / freeFlyLookBy / freeFlyMoveBy / freeFlyResetView / endFreeFly；复用 first-person 投影/拾取；完整保存/恢复原 Orbit/第一人称状态；AABB+1.5m 软边界；entry 复位）。UI：D-pad 前后左右（按住连续/单击 0.09m）、▲升/▼降、精调（0.015m）、复位视角、全画布拖动转向（0.16°/px，pitch±85°）、环绕↔漫游切换；退出/返回/dispose 自动结束 fly。
+- **长度**：`lib/measure/measure_geometry.dart`（3D 直线距离 + 水平 + 带符号高差 + 坡度%；`upSource` 轨迹重力优先→源 +Z；NaN/零向量/重复点安全）；浮窗结果 `长度 N · X.XXX m` + 详情 + 草稿预览 + 记录列表；未持久化（会话内）。
+- **测试**：+12 → **405 pass**（geometry 5、候选 API 2、widget 5：完整 5.000/2.236 m、无候选、多候选换一个、800×360@1.3、漫游飞行）；既有测试 0 改动；PCD 查看器原 27 项回归全过；analyze clean；format 116 files 0 changed；证据 `p2-11-measure-crosshair/README.md` + logs。
+- **未做/限制**：仅长度；未持久化/导出；测量时 Focus 状态不自动恢复；未做平面/边缘/角点吸附、端点拖动；漫游仅触屏 D-pad+拖动（无桌面 WASD）；精调只降速；无真机验证/截图/golden；1M 候选性能未单独基准；快速点选未单独 widget 测试。
 
 ## 8. 归档
 

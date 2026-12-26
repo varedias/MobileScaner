@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出）
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度）
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -186,6 +186,15 @@
 - **测试**：controller +2（fast 8× 无 preview/snapshot/viewer、自动保存、不污染普通回放速度；失败重试保持 fast）；文件入口 +1（仅录包、菜单/弹层、回调、异常提示）；AppShell flow +3（成功：从文件入口到进度屏→无建模/无 viewer→直接 PcdViewerPage→返回文件；取消；失败/返回文件）。总 **393 tests all pass**；analyze clean；format 111 files 0 changed；证据 `docs/evidence/phase2/p2-10-fast-pcd/`。
 - **限制/审计**：8× 未在真机/真实 PCAP 验证丢包与地图质量（可改 4×/6× 或自适应/背压，当前未做）；仅 `.zz/.pcap` 录包；取消按原停止语义保留已注册部分 PCD（只是不自动打开）；进度是回放已发送包数，不是 SLAM 逐帧进度；未跑原生构建/真机、无截图。
 
+### 3.10 v0.30 — 选点与两点长度（独立测量模块，不改变 PCD 优化管线）
+
+- **范围**：静态 PCD 结果页（`PcdViewerPage`），实时建模页不变。新增 `lib/measure/measure_geometry.dart`（纯几何）+ `lib/ui/library/pcd_measure_widgets.dart`（overlay/浮窗/飞行控件）+ `PcdViewerPage` 测量会话；PCD 查看器既有渲染/25k LOD/live 平滑/Focus/第一人称不参与测量。
+- **选点 P0**：全 display `pickCandidatesAt`（不走 120k 采样 budget；不受 25k render LOD/淡出/Focus/选区影响）；准星磁吸 + 候选圆环/连线 + 放大镜 3.2× + 候选 `1/N` 换一个 + 无候选提示（不静默取远点）；吸附 8/16/26px；`选点` 时全 display 精确重算；Orbit 轻点选点保留；撤销/清空/删除；进入测量关 Focus/清选区，退出恢复工具/Focus；测量浮窗右侧停靠。
+- **漫游飞行 P1**：`beginFreeFly/endFreeFly` 6DoF 相机复用 first-person 投影/拾取；完整保存/恢复原 Orbit/第一人称；D-pad + 升降 + 精调（0.015m）+ 复位视角 + 拖动转向（0.16°/px，pitch±85°）；软边界 AABB+1.5m；与环绕切换；不改变 live/轨迹/位姿语义（`firstPersonActive` 等 getter 排除 fly）。
+- **长度**：`measurePointPair`：3D 欧氏距离（主值）+ 水平（⊥up）+ 带符号高差 + 坡度%/坡角；up 优先轨迹重力→源 +Z；3 位小数显示，标注「点云估算，非计量级」；`LengthRecord` 列表（当前页面会话，未持久化/导出）。
+- **未做**：角度/面积/体积/截面（禁用占位）；sidecar/报告；平面/边缘/角点吸附、端点拖动；桌面 WASD；真机验证。
+- **测试**：+12 → **405 all pass**；analyze clean；format 116 files 0 changed；原 PCD 查看器 27 项回归全过；证据 `docs/evidence/phase2/p2-11-measure-crosshair/`。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -225,7 +234,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **393 tests all pass**（387 + v0.29 快速出 PCD 6 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **405 tests all pass**（393 + v0.30 选点/测量 12 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -243,6 +252,7 @@
 | 投影/剔除/调度依赖 | `viewer_projection.dart`、`first_person_camera.dart`、`visibility_manager.dart`、`viewer_pose.dart`、`scene_painter.dart` |
 | 任务管线 | `lib/task/mapping_task_controller.dart`（preview 批处理、trajectory stat 跳过、pose 路径） |
 | Live UI | `lib/ui/live/live_mapping_page.dart`（v0.27 显示/无控制面板；v0.28 停止回右下角）、`live_widgets.dart`（无视野模式）、`live_control_panel.dart` 已删除；`viewer_analysis_bar.dart` 恢复 live 聚焦 |
+| 选点/测量 | `lib/measure/measure_geometry.dart`（两点长度纯几何）、`lib/ui/library/pcd_measure_widgets.dart`（准星 overlay/浮窗/飞行控件）、`lib/viewer/point_cloud_viewer.dart`（pickCandidatesAt/upSource/projectSourceToScreen/freeFly）、`lib/ui/library/pcd_viewer_page.dart`（测量会话/入口/接线） |
 | 快速出 PCD | `lib/task/mapping_task_controller.dart`（fastReplaySpeed=8、fast 定时器/跳过 preview/snapshot/viewer load）、`lib/app/app_shell.dart`（`_FastPcdScreen`、直达 `PcdViewerPage`）、`lib/ui/files/{recorded_file_card,file_manager_page}.dart`（⚡ 入口） |
 | 分析条 | `lib/ui/viewer_analysis_bar.dart`（`showFocus`；live=false，PCD=true） |
 | 基准 | `tool/phase2_bench/{live_display_bench,live_stability_bench,pick_selection_bench,alpha_fade_probe_test}.dart` |
@@ -257,6 +267,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **选点/测量 v0.30**：仅两点长度；记录仅会话内（未持久化/导出）；测量进入关 Focus/清选区，退出不恢复；未做平面/边缘吸附/端点拖动/桌面 WASD；放大镜仅半径内候选；候选 90ms 防抖；未真机验证/无截图；1M 级候选耗时未基准。
 - **快速出 PCD v0.29**：仅录包；8× 未真机验证；取消保留部分 PCD；进度为回放发送包数；实时采集不在范围；无截图。
 - **UI v0.27/v0.28**：全屏不再有跟随位姿/状态/适配/回放速度入口（窗口模式保留）；**live 保留/恢复 Focus**（v0.28 更正；PCD 同样保留）；视野模式固定默认 5m（无 UI 选项）；停止并保存：全屏右下角悬浮（窗口模式仍在左侧 HUD 底部）；蓝线跟随环已删除；未跑真机/截图，需用户体感确认。
 - **基准噪声**：headless 单次 8 ticks、Dart JIT、Windows host；同一指标多次运行有 ±几 ms 波动（real paint 13.5–16.1ms 等）；不把单次 avg 当设备 FPS。手机数据为 P2-0/P2-1 旧基线，不代表当前版本真机表现。

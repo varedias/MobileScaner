@@ -7,6 +7,7 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
+import '../../measure/measure_geometry.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
 import '../../viewer/trajectory.dart';
@@ -16,6 +17,7 @@ import '../map_tools_panel.dart';
 import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
+import 'pcd_measure_widgets.dart';
 
 /// 回看页可打开的浮窗：`显示`（显示设置）与 `工具`（地图工具）。
 /// 同一时间只开一个；两者都非模态、右侧停靠。
@@ -125,6 +127,21 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// 每次 [_load] 递增；异步读取 PCD / 轨迹侧车返回后丢弃过期结果。
   int _loadSeq = 0;
 
+  // --- v0.30 measurement mode: crosshair selection + two-point length ---------
+  bool _measuring = false;
+  bool _measureFly = false;
+  bool _flyFine = false;
+  int _measureSnapRadius = 16;
+  int _nextMeasureId = 1;
+  final List<vm.Vector3> _measureDraft = <vm.Vector3>[];
+  final List<LengthRecord> _measureRecords = <LengthRecord>[];
+  List<ViewerPickCandidate> _measureCandidates = const <ViewerPickCandidate>[];
+  int _measureCandidateIndex = 0;
+  String? _measureHint;
+  Timer? _measurePickTimer;
+  Timer? _measureFlyHoldTimer;
+  PcdFlyDirection? _measureFlyHoldDir;
+
   @override
   void initState() {
     super.initState();
@@ -135,6 +152,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     final explicit = widget.fileName?.trim() ?? '';
     _title = explicit.isNotEmpty ? explicit : fileNameOf(widget.filePath);
     _messageSub = _viewer.messages.listen(_onViewerMessage);
+    _viewer.addListener(_onViewerChanged);
     unawaited(_readFileSize());
     unawaited(_load());
   }
@@ -143,8 +161,323 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void dispose() {
     _messageSub?.cancel();
     _messageSub = null;
+    _measurePickTimer?.cancel();
+    _measurePickTimer = null;
+    _stopMeasureFlyHold();
+    _viewer.removeListener(_onViewerChanged);
+    if (_viewer.freeFlyActive) _viewer.endFreeFly();
     if (_ownsViewer) _viewer.dispose();
     super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.30 测量：准星磁吸选点 + 两点长度（环绕准星 / 漫游飞行）
+  // ---------------------------------------------------------------------------
+
+  /// Debounced crosshair candidate refresh: camera / data notifications reset
+  /// the timer, so full-display projection only runs after movement settles
+  /// (and on demand when confirming a point). Never blocks camera gestures.
+  void _onViewerChanged() {
+    if (!_measuring) return;
+    _measurePickTimer?.cancel();
+    _measurePickTimer = Timer(const Duration(milliseconds: 90), () {
+      _measurePickTimer = null;
+      if (!mounted || !_measuring) return;
+      _refreshMeasureCandidates();
+    });
+  }
+
+  void _scheduleMeasureCandidates({bool immediate = false}) {
+    _measurePickTimer?.cancel();
+    _measurePickTimer = Timer(
+      immediate ? Duration.zero : const Duration(milliseconds: 90),
+      () {
+        _measurePickTimer = null;
+        if (!mounted || !_measuring) return;
+        _refreshMeasureCandidates();
+      },
+    );
+  }
+
+  void _refreshMeasureCandidates() {
+    if (!mounted || !_measuring) return;
+    final size = _viewer.viewerSize;
+    if (size.width <= 0 || size.height <= 0) return;
+    final list = _viewer.pickCandidatesAt(
+      size.center(Offset.zero),
+      radius: _measureSnapRadius.toDouble(),
+      maxCandidates: 12,
+    );
+    if (!mounted || !_measuring) return;
+    setState(() {
+      _measureCandidates = list;
+      if (_measureCandidateIndex >= list.length) _measureCandidateIndex = 0;
+    });
+  }
+
+  void _enterMeasureMode() {
+    if (!_viewer.hasData || _measuring) return;
+    _measurePickTimer?.cancel();
+    if (_viewer.focusModeEnabled) _viewer.setFocusMode(false);
+    if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
+      _viewer.clearSelection();
+    }
+    setState(() {
+      _panel = null;
+      _measuring = true;
+      _measureFly = false;
+      _flyFine = false;
+      _measureHint = null;
+      _measureDraft.clear();
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _exitMeasureMode() {
+    if (!_measuring) return;
+    _measurePickTimer?.cancel();
+    _measurePickTimer = null;
+    _stopMeasureFlyHold();
+    if (_viewer.freeFlyActive) _viewer.endFreeFly();
+    setState(() {
+      _measuring = false;
+      _measureFly = false;
+      _flyFine = false;
+      _measureHint = null;
+      _measureDraft.clear();
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+    });
+  }
+
+  void _showMeasureHint(String text) {
+    if (!mounted) return;
+    setState(() => _measureHint = text);
+  }
+
+  void _cycleMeasureCandidate() {
+    if (_measureCandidates.length <= 1) return;
+    setState(() {
+      _measureCandidateIndex =
+          (_measureCandidateIndex + 1) % _measureCandidates.length;
+      _measureHint = null;
+    });
+  }
+
+  void _cycleMeasureSnap() {
+    setState(() {
+      _measureSnapRadius = switch (_measureSnapRadius) {
+        8 => 16,
+        16 => 26,
+        _ => 8,
+      };
+      _measureHint = null;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  /// Adds one picked source point. Second point completes a length record and
+  /// resets the draft for the next measurement. Rejects a duplicated point.
+  void _addMeasurePoint(
+    vm.Vector3 source, {
+    List<ViewerPickCandidate>? candidates,
+    int candidateIndex = 0,
+  }) {
+    if (_measureDraft.isNotEmpty &&
+        (_measureDraft.first - source).length < 1e-6) {
+      _showMeasureHint('两点重合，请选另一个点');
+      return;
+    }
+    var completed = false;
+    setState(() {
+      _measureHint = null;
+      if (candidates != null) {
+        _measureCandidates = candidates;
+        _measureCandidateIndex = candidates.isEmpty
+            ? 0
+            : candidateIndex.clamp(0, candidates.length - 1);
+      }
+      _measureDraft.add(vm.Vector3.copy(source));
+      if (_measureDraft.length == 2) {
+        final result = measurePointPair(
+          _measureDraft[0],
+          _measureDraft[1],
+          up: _viewer.upSource,
+        );
+        _measureRecords.add(LengthRecord(id: _nextMeasureId++, result: result));
+        _measureDraft.clear();
+        completed = true;
+      }
+    });
+    if (completed) _scheduleMeasureCandidates(immediate: true);
+  }
+
+  /// 「选点」: always re-runs the exact full-display candidate query at the
+  /// crosshair centre (never trusts a stale preview). No candidate → hint and
+  /// no point is added.
+  void _confirmMeasurePoint() {
+    if (!_measuring) return;
+    final size = _viewer.viewerSize;
+    if (size.width <= 0 || size.height <= 0) {
+      _showMeasureHint('画布尚未就绪，请稍后重试');
+      return;
+    }
+    final fresh = _viewer.pickCandidatesAt(
+      size.center(Offset.zero),
+      radius: _measureSnapRadius.toDouble(),
+      maxCandidates: 12,
+    );
+    if (fresh.isEmpty) {
+      setState(() {
+        _measureCandidates = const <ViewerPickCandidate>[];
+        _measureCandidateIndex = 0;
+        _measureHint = '准星附近没有点，请靠近或转向后再选';
+      });
+      return;
+    }
+    final i = _measureCandidateIndex.clamp(0, fresh.length - 1);
+    _addMeasurePoint(
+      fresh[i].sourcePosition,
+      candidates: fresh,
+      candidateIndex: i,
+    );
+  }
+
+  /// Quick tap-to-pick in orbit mode (kept alongside the crosshair): nearest
+  /// full-display point within 28 px of the tap. Fly mode uses the crosshair +
+  /// 选点 button only (the look layer swallows taps).
+  void _onMeasureTapAt(Offset localPosition) {
+    if (!_measuring || _measureFly) return;
+    final hits = _viewer.pickCandidatesAt(
+      localPosition,
+      radius: 28.0,
+      maxCandidates: 1,
+    );
+    if (hits.isEmpty) {
+      _showMeasureHint('轻点处没有点，请用准星对准后按「选点」');
+      return;
+    }
+    _addMeasurePoint(hits.first.sourcePosition);
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _undoMeasure() {
+    if (!_measuring) return;
+    setState(() {
+      _measureHint = null;
+      if (_measureDraft.isNotEmpty) {
+        _measureDraft.removeLast();
+      } else if (_measureRecords.isNotEmpty) {
+        _measureRecords.removeLast();
+      }
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _clearMeasure() {
+    if (!_measuring) return;
+    setState(() {
+      _measureDraft.clear();
+      _measureRecords.clear();
+      _measureHint = null;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _deleteMeasureRecord(int id) {
+    if (!_measuring) return;
+    setState(() {
+      _measureRecords.removeWhere((r) => r.id == id);
+      _measureHint = null;
+    });
+  }
+
+  void _onMeasureCameraMode(bool fly) {
+    if (!_measuring || fly == _measureFly) return;
+    _stopMeasureFlyHold();
+    if (fly) {
+      final ok = _viewer.beginFreeFly();
+      if (!ok) {
+        _showMeasureHint('当前无法进入漫游（点云/画布未就绪）');
+        return;
+      }
+      setState(() {
+        _measureFly = true;
+        _flyFine = false;
+        _measureHint = null;
+        _measureCandidates = const <ViewerPickCandidate>[];
+        _measureCandidateIndex = 0;
+      });
+    } else {
+      if (_viewer.freeFlyActive) _viewer.endFreeFly();
+      setState(() {
+        _measureFly = false;
+        _flyFine = false;
+        _measureHint = null;
+        _measureCandidates = const <ViewerPickCandidate>[];
+        _measureCandidateIndex = 0;
+      });
+    }
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _onFlyLookDelta(Offset delta) {
+    if (!_measuring || !_measureFly) return;
+    // Natural FPS drag: drag right → look right; drag up → look up.
+    _viewer.freeFlyLookBy(-delta.dx * 0.16, -delta.dy * 0.16);
+  }
+
+  void _stepFly(PcdFlyDirection dir) {
+    if (!_measureFly) return;
+    final step = _flyFine ? 0.015 : 0.09;
+    switch (dir) {
+      case PcdFlyDirection.forward:
+        _viewer.freeFlyMoveBy(forward: step);
+      case PcdFlyDirection.back:
+        _viewer.freeFlyMoveBy(forward: -step);
+      case PcdFlyDirection.left:
+        _viewer.freeFlyMoveBy(strafe: -step);
+      case PcdFlyDirection.right:
+        _viewer.freeFlyMoveBy(strafe: step);
+      case PcdFlyDirection.up:
+        _viewer.freeFlyMoveBy(up: step);
+      case PcdFlyDirection.down:
+        _viewer.freeFlyMoveBy(up: -step);
+    }
+  }
+
+  void _startMeasureFlyHold(PcdFlyDirection dir) {
+    if (!_measureFly) return;
+    _stopMeasureFlyHold();
+    _measureFlyHoldDir = dir;
+    _stepFly(dir);
+    _measureFlyHoldTimer = Timer.periodic(const Duration(milliseconds: 55), (
+      _,
+    ) {
+      if (!mounted || !_measureFly) return;
+      final d = _measureFlyHoldDir;
+      if (d != null) _stepFly(d);
+    });
+  }
+
+  void _stopMeasureFlyHold() {
+    _measureFlyHoldTimer?.cancel();
+    _measureFlyHoldTimer = null;
+    _measureFlyHoldDir = null;
+  }
+
+  void _toggleFlyFine() {
+    if (!_measureFly) return;
+    setState(() => _flyFine = !_flyFine);
+  }
+
+  void _resetFlyView() {
+    if (!_measureFly) return;
+    _stopMeasureFlyHold();
+    _viewer.freeFlyResetView();
+    _scheduleMeasureCandidates(immediate: true);
   }
 
   // ---------------------------------------------------------------------------
@@ -326,6 +659,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// 返回语义：先关设置面板 → 再退出全屏 → 最后才离开页面。
   /// 窗口模式下顶栏返回箭头使用它；全屏下顶栏隐藏，由系统返回键触发。
   void _handleBack() {
+    if (_measuring) {
+      _exitMeasureMode();
+      return;
+    }
     if (_overlayOpen) {
       _closeOverlay();
       return;
@@ -358,10 +695,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     final isSide = screen.width > screen.height * 1.15 && screen.width >= 560;
     return PopScope(
       // 面板打开 / 全屏时拦截系统返回：先关面板 → 再退出全屏 → 最后才出页面。
-      canPop: !_overlayOpen && !_isFullscreen,
+      canPop: !_overlayOpen && !_isFullscreen && !_measuring,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_overlayOpen) {
+        if (_measuring) {
+          _exitMeasureMode();
+        } else if (_overlayOpen) {
           _closeOverlay();
         } else if (_isFullscreen) {
           _exitFullscreen();
@@ -388,8 +727,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               // 画布上不渲染 LegendCard；右下工具簇与左下分析条在数据就绪且
               // 任一浮窗关闭时显示（窗口 / 全屏同一位置，不因全屏而隐藏）；
               // 浮窗打开时一起让位，避免与右侧面板重叠。
-              final showTools = hasData && _panel == null;
-              final showAnalysis = hasData && _panel == null;
+              final showTools = hasData && _panel == null && !_measuring;
+              final showAnalysis = hasData && _panel == null && !_measuring;
 
               return Stack(
                 children: <Widget>[
@@ -427,6 +766,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                               controller: c,
                               // 点击未被设置面板遮挡的画布 → 关闭面板。
                               onTap: _overlayOpen ? _closeOverlay : null,
+                              // v0.30: measurement quick tap-to-pick (orbit mode;
+                              // fly has its own look layer + crosshair confirm).
+                              onTapPosition: _measuring && !_measureFly
+                                  ? _onMeasureTapAt
+                                  : null,
                             ),
                             if (loading || failed || empty)
                               Positioned.fill(
@@ -466,7 +810,38 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                       ),
                               ),
                             if (showAnalysis) _buildAnalysisBar(c, insets),
+                            if (showTools) _buildMeasureEntry(c, insets),
                             if (showTools) _buildTools(c, insets),
+                            // v0.30 measurement layers. Fly look layer is below
+                            // the crosshair overlay & controls; control buttons
+                            // sit above it and receive their own touches.
+                            if (_measuring && _measureFly)
+                              Positioned.fill(
+                                child: GestureDetector(
+                                  key: const ValueKey<String>(
+                                    'measure-look-area',
+                                  ),
+                                  behavior: HitTestBehavior.opaque,
+                                  onPanUpdate: (d) => _onFlyLookDelta(d.delta),
+                                ),
+                              ),
+                            if (_measuring)
+                              PcdMeasureOverlay(
+                                controller: c,
+                                draft: _measureDraft,
+                                records: _measureRecords,
+                                candidates: _measureCandidates,
+                                candidateIndex: _measureCandidateIndex,
+                                flyMode: _measureFly,
+                              ),
+                            if (_measuring && _measureFly)
+                              PcdMeasureFlyControls(
+                                fine: _flyFine,
+                                onHoldStart: _startMeasureFlyHold,
+                                onHoldEnd: _stopMeasureFlyHold,
+                                onToggleFine: _toggleFlyFine,
+                                onReset: _resetFlyView,
+                              ),
                           ],
                         ),
                       ),
@@ -474,6 +849,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                   ),
                   if (_overlayOpen)
                     _buildOverlayPanel(
+                      size: screen,
+                      isSide: isSide,
+                      insets: insets,
+                    ),
+                  if (_measuring)
+                    _buildMeasureWindow(
                       size: screen,
                       isSide: isSide,
                       insets: insets,
@@ -507,6 +888,66 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
           // 窗口模式画布较矮（800×360 + 1.3× 时仅 ~237 高），用紧凑分析条
           // （更小内边距 / 字号）；只有 Focus 按钮 + 状态，空间充足。
           child: ViewerAnalysisBar(controller: c, compact: !_isFullscreen),
+        ),
+      ),
+    );
+  }
+
+  /// v0.30 测量入口：独立的左下浮动胶囊（不加入右下四工具簇，避免破坏
+  /// 既有布局/工具数量；也不与 bottom=60 的分析条重叠）。仅数据就绪且
+  /// 没有浮窗/测量模式时显示。
+  Widget _buildMeasureEntry(PointCloudViewerController c, EdgeInsets insets) {
+    return Positioned(
+      left: 12 + insets.left,
+      bottom: 12 + insets.bottom,
+      child: Semantics(
+        button: true,
+        label: '打开测量（准星选点 + 两点长度）',
+        child: Material(
+          color: CaptureColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          elevation: 0,
+          child: InkWell(
+            key: const ValueKey<String>('pcd-viewer-measure'),
+            onTap: _enterMeasureMode,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: CaptureColors.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: CaptureColors.borderStrong),
+                boxShadow: const <BoxShadow>[
+                  BoxShadow(
+                    color: Color(0x1A000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.straighten_rounded,
+                    size: 18,
+                    color: CaptureColors.primary,
+                  ),
+                  SizedBox(width: 6),
+                  Text(
+                    '测量',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                      color: CaptureColors.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -568,6 +1009,79 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// v0.30 测量浮窗：右侧停靠（与显示/工具浮窗同款 OverlayPanel 外壳）；
+  /// 非模态——画布仍可拖动/准星选点。测量模式隐藏原工具簇与 Focus 条。
+  Widget _buildMeasureWindow({
+    required Size size,
+    required bool isSide,
+    required EdgeInsets insets,
+  }) {
+    ViewerPickCandidate? activeCandidate() {
+      if (_measureCandidates.isEmpty) return null;
+      final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
+      return _measureCandidates[i];
+    }
+
+    String? previewLabel;
+    if (_measureDraft.isNotEmpty) {
+      final c = activeCandidate();
+      if (c != null) {
+        previewLabel = measurePointPair(
+          _measureDraft.first,
+          c.sourcePosition,
+          up: _viewer.upSource,
+        ).label;
+      }
+    }
+    final panel = OverlayPanel(
+      key: const ValueKey<String>('pcd-measure-window'),
+      title: '测量',
+      onBack: _exitMeasureMode,
+      onClose: _exitMeasureMode,
+      side: isSide,
+      child: PcdMeasurePanel(
+        flyMode: _measureFly,
+        draft: _measureDraft,
+        records: _measureRecords,
+        candidates: _measureCandidates,
+        candidateIndex: _measureCandidateIndex,
+        snapRadius: _measureSnapRadius,
+        hint: _measureHint,
+        previewLabel: previewLabel,
+        onCameraMode: _onMeasureCameraMode,
+        onConfirm: _confirmMeasurePoint,
+        onCycle: _cycleMeasureCandidate,
+        onUndo: _undoMeasure,
+        onClear: _clearMeasure,
+        onSnapCycle: _cycleMeasureSnap,
+        onDeleteRecord: _deleteMeasureRecord,
+      ),
+    );
+    if (isSide) {
+      final width = (size.width * 0.45).clamp(300.0, 370.0).toDouble();
+      return Positioned(
+        top: 6 + insets.top,
+        bottom: 8 + insets.bottom,
+        right: 8 + insets.right,
+        width: width,
+        child: panel,
+      );
+    }
+    final maxHeight = math.min(
+      size.height * 0.72,
+      math.max(240.0, size.height - 24),
+    );
+    return Positioned(
+      left: 10 + insets.left,
+      right: 10 + insets.right,
+      bottom: 10 + insets.bottom,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: panel,
       ),
     );
   }
