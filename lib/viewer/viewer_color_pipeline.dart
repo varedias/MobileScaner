@@ -43,31 +43,49 @@ class CameraDistanceColors {
 
   /// ARGB for normalised t in [0,1] over the continuous 5-stop ramp; clamps
   /// out-of-range/non-finite t, always opaque.
+  ///
+  /// Phase 0.5: no per-call allocation. The previous `_rgb()` helper created
+  /// two `List<int>` objects for every call (≈220k lists per 111,841-point
+  /// refresh, ≈1M per 1M-point refresh). Channel values are extracted inline
+  /// from the const ARGB stops with the exact same integer math, so the ARGB
+  /// output is bit-identical to the old implementation (verified by the
+  /// reference differential test in `viewer_color_pipeline_test.dart`).
   static int at(double t) {
-    final tt = t.isFinite ? t.clamp(0.0, 1.0) : 0.0;
-    // Find segment [i, i+1] containing tt.
-    var i = 0;
-    while (i < _stopT.length - 2 && tt > _stopT[i + 1]) {
-      i++;
+    // Manual finite/clamp + fixed segment selection avoids the generic
+    // `double.clamp`/loop/list lookups on this per-point hot path. It is
+    // bit-identical to the legacy formula (differential test).
+    final double tt;
+    if (!t.isFinite || t <= 0.0) {
+      tt = 0.0;
+    } else if (t >= 1.0) {
+      tt = 1.0;
+    } else {
+      tt = t;
+    }
+    final int i;
+    if (tt <= _stopT[1]) {
+      i = 0;
+    } else if (tt <= _stopT[2]) {
+      i = 1;
+    } else if (tt <= _stopT[3]) {
+      i = 2;
+    } else {
+      i = 3;
     }
     final t0 = _stopT[i], t1 = _stopT[i + 1];
-    final u = t1 <= t0 ? 0.0 : ((tt - t0) / (t1 - t0)).clamp(0.0, 1.0);
-    final a = _rgb(_stopArgb[i]);
-    final b = _rgb(_stopArgb[i + 1]);
-    final r = _lerp(a[0], b[0], u);
-    final g = _lerp(a[1], b[1], u);
-    final bl = _lerp(a[2], b[2], u);
+    final u = ((tt - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    final a = _stopArgb[i];
+    final b = _stopArgb[i + 1];
+    final r = _lerp((a >> 16) & 0xFF, (b >> 16) & 0xFF, u);
+    final g = _lerp((a >> 8) & 0xFF, (b >> 8) & 0xFF, u);
+    final bl = _lerp(a & 0xFF, b & 0xFF, u);
     return 0xFF000000 | (r << 16) | (g << 8) | bl;
   }
 
-  static int _lerp(int a, int b, double t) =>
-      (a + (b - a) * t).round().clamp(0, 255);
-
-  static List<int> _rgb(int argb) => <int>[
-    (argb >> 16) & 0xFF,
-    (argb >> 8) & 0xFF,
-    argb & 0xFF,
-  ];
+  static int _lerp(int a, int b, double t) {
+    final v = (a + (b - a) * t).round();
+    return v < 0 ? 0 : (v > 255 ? 255 : v);
+  }
 }
 
 /// Camera-distance → colour mapping with **dynamic anchors** from the current

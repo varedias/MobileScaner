@@ -502,4 +502,65 @@ void main() {
       expect(flat.text, '单色 · #FFFFFF');
     });
   });
+
+  // Phase 0.5: the optimized at() removed the per-call _rgb() List<int>
+  // allocations. This reference keeps the exact legacy list-based formula and
+  // asserts bit-identical ARGB for the stops, boundaries and 10k samples.
+  test(
+    'Phase 0.5 at() is bit-identical to the legacy _rgb list-based formula',
+    () {
+      const stopT = <double>[0.0, 0.22, 0.50, 0.78, 1.0];
+      const stopArgb = <int>[
+        CameraDistanceColors.nearArgb,
+        CameraDistanceColors.cyanArgb,
+        CameraDistanceColors.midArgb,
+        CameraDistanceColors.lightMidArgb,
+        CameraDistanceColors.farArgb,
+      ];
+      int lerp(int a, int b, double t) =>
+          (a + (b - a) * t).round().clamp(0, 255);
+      List<int> rgb(int argb) => <int>[
+        (argb >> 16) & 0xFF,
+        (argb >> 8) & 0xFF,
+        argb & 0xFF,
+      ];
+      int legacyAt(double t) {
+        final tt = t.isFinite ? t.clamp(0.0, 1.0) : 0.0;
+        var i = 0;
+        while (i < stopT.length - 2 && tt > stopT[i + 1]) {
+          i++;
+        }
+        final t0 = stopT[i], t1 = stopT[i + 1];
+        final u = t1 <= t0 ? 0.0 : ((tt - t0) / (t1 - t0)).clamp(0.0, 1.0);
+        final a = rgb(stopArgb[i]);
+        final b = rgb(stopArgb[i + 1]);
+        final r = lerp(a[0], b[0], u);
+        final g = lerp(a[1], b[1], u);
+        final bl = lerp(a[2], b[2], u);
+        return 0xFF000000 | (r << 16) | (g << 8) | bl;
+      }
+
+      final samples = <double>[
+        ...stopT,
+        for (final e in stopT) ...<double>[e - 1e-9, e + 1e-9],
+        -5.0,
+        -1e-9,
+        -0.0,
+        1.0000000001,
+        2.0,
+        1e9,
+        double.nan,
+        double.infinity,
+        double.negativeInfinity,
+        for (var i = 0; i <= 10000; i++) i / 10000.0,
+      ];
+      for (final t in samples) {
+        expect(
+          CameraDistanceColors.at(t),
+          legacyAt(t),
+          reason: 'at($t) must stay bit-identical to the legacy formula',
+        );
+      }
+    },
+  );
 }

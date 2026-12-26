@@ -143,6 +143,15 @@ class PointCloudViewerController extends ChangeNotifier {
   final List<double> _anchorSample = <double>[];
   bool _colorModeChosenByUser = false;
 
+  /// Diagnostic counter: how many times [_refreshDynamicColors] actually ran.
+  /// Used by Phase 0.5 tests / benchmarks to prove each state mutation
+  /// refreshes the dynamic colour buffer exactly once (no duplicate passes).
+  int _debugDynamicColorRefreshCount = 0;
+
+  /// Public diagnostic (also used by `tool/phase1_bench`, which is not a test
+  /// library, hence no `@visibleForTesting`).
+  int get debugDynamicColorRefreshCount => _debugDynamicColorRefreshCount;
+
   // 0.26 first-person camera config (FOV / near / far / zoom limits) and
   // projection preference for the first-person camera. Free-orbit keeps its
   // own `_perspective` default (orthographic) + `透视投影` switch.
@@ -265,6 +274,15 @@ class PointCloudViewerController extends ChangeNotifier {
     vm.Vector3(1, 1, 1),
   );
   bool _isInteracting = false;
+
+  /// Phase 0.5: internal camera resets/hand-offs (_applyDefaultCamera,
+  /// _handoffPoseToOrbit) update the DiTreDiController inside a batch whose
+  /// caller performs exactly one [_refreshActive] / [_refreshDynamicColors]
+  /// after the pivot/bounds/active list are consistent. Suppress the camera
+  /// listener's transient colour pass during that window (the painter still
+  /// repaints from the camera's own notification). User gestures never set
+  /// this flag and keep their per-camera-update refresh.
+  bool _suppressCameraColorRefresh = false;
   bool _selectionModeEnabled = false;
   bool _isSelectingRegion = false;
   bool _selectionNeedsReapply = false;
@@ -793,7 +811,6 @@ class PointCloudViewerController extends ChangeNotifier {
       _rebuildSceneBounds();
       _refreshActive();
     }
-    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -812,7 +829,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _pivotCenter = vm.Vector3.zero();
     _rebuildSceneBounds();
     _refreshActive();
-    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -856,7 +872,6 @@ class PointCloudViewerController extends ChangeNotifier {
       _rebuildSceneBounds();
     }
     _refreshActive();
-    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -877,7 +892,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _pivotCenter = vm.Vector3.zero();
     _rebuildSceneBounds();
     _refreshActive();
-    _refreshDynamicColors();
     _safeNotify(scene: true);
     return true;
   }
@@ -906,7 +920,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _pivotCenter = _toViewerAxes(_followSource!);
     _rebuildSceneBounds();
     _refreshActive();
-    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -925,7 +938,6 @@ class PointCloudViewerController extends ChangeNotifier {
           : _toViewerAxes(_followSource!);
       _rebuildSceneBounds();
       _refreshActive();
-      _refreshDynamicColors();
       _safeNotify(scene: true);
     }
   }
@@ -1053,7 +1065,6 @@ class PointCloudViewerController extends ChangeNotifier {
       _rebuildColorLists();
     }
     _refreshActive();
-    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -1066,7 +1077,6 @@ class PointCloudViewerController extends ChangeNotifier {
     // height/flat remain static lists (Focus adds the modulation buffer).
     _rebuildColorLists();
     _refreshActive();
-    _refreshDynamicColors();
     unawaited(_colorPreference.save(mode));
     _safeNotify(scene: true);
   }
@@ -1100,7 +1110,6 @@ class PointCloudViewerController extends ChangeNotifier {
       }
     }
     _refreshActive();
-    _refreshDynamicColors();
     _safeNotify(scene: true);
   }
 
@@ -1130,7 +1139,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _rebuildSceneBounds();
     _refreshActive();
-    _refreshDynamicColors();
     unawaited(_colorPreference.save(ViewerColorMode.distance));
     _safeNotify(scene: true);
     _emit('已恢复默认显示设置');
@@ -1511,6 +1519,7 @@ class PointCloudViewerController extends ChangeNotifier {
   /// follow, or the free-orbit eye — never the pivot as a proxy.
   void _refreshDynamicColors() {
     if (_disposed) return;
+    _debugDynamicColorRefreshCount++;
     if (!_usesDynamicColors || _activePoints.isEmpty) {
       _dynamicColorBuffer = null;
       _cameraDistanceColors.reset();
@@ -1590,6 +1599,9 @@ class PointCloudViewerController extends ChangeNotifier {
     // Orbit/pose camera moved (gesture, pinch, 适配, handoff): for dynamic
     // colour modes the distance from the camera position changed → rebuild the
     // colour buffer before the painter repaints. Static modes do nothing.
+    // Internal batch resets/hand-offs suppress this pass and refresh once
+    // after their pivot/bounds/active list are consistent (Phase 0.5).
+    if (_suppressCameraColorRefresh) return;
     if (_usesDynamicColors) _refreshDynamicColors();
   }
 
@@ -1633,19 +1645,20 @@ class PointCloudViewerController extends ChangeNotifier {
   /// perspective), so the free view is framed as a whole-map overview.
   void _handoffPoseToOrbit(ViewerCameraPose anchorPose) {
     final euler = orbitEulerFromCameraPose(anchorPose);
-    _camera.update(
-      rotationX: euler.rotationX,
-      rotationY: euler.rotationY,
-      rotationZ: euler.rotationZ,
-      translation: Offset.zero,
-      userScale: kViewerDefaultUserScale,
-    );
+    _withCameraColorRefreshSuppressed(() {
+      _camera.update(
+        rotationX: euler.rotationX,
+        rotationY: euler.rotationY,
+        rotationZ: euler.rotationZ,
+        translation: Offset.zero,
+        userScale: kViewerDefaultUserScale,
+      );
+    });
     _pivotCenter = anchorPose.position;
     // followEnabled is already false here → _followActive false → global bounds
     // around the camera anchor; _followSource is kept for live return.
     _rebuildSceneBounds();
     _refreshActive();
-    _refreshDynamicColors();
   }
 
   void _exitPoseFollowForGesture() {
@@ -1658,14 +1671,29 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
+  /// Runs an internal camera mutation without letting [_onCameraChanged] do a
+  /// transient dynamic-colour pass; the caller must refresh once afterwards
+  /// (Phase 0.5). The camera still notifies the painter as usual.
+  void _withCameraColorRefreshSuppressed(void Function() update) {
+    final previous = _suppressCameraColorRefresh;
+    _suppressCameraColorRefresh = true;
+    try {
+      update();
+    } finally {
+      _suppressCameraColorRefresh = previous;
+    }
+  }
+
   void _applyDefaultCamera() {
-    _camera.update(
-      rotationX: kViewerInitialRotationX,
-      rotationY: kViewerInitialRotationY,
-      rotationZ: kViewerInitialRotationZ,
-      translation: Offset.zero,
-      userScale: kViewerDefaultUserScale,
-    );
+    _withCameraColorRefreshSuppressed(() {
+      _camera.update(
+        rotationX: kViewerInitialRotationX,
+        rotationY: kViewerInitialRotationY,
+        rotationZ: kViewerInitialRotationZ,
+        translation: Offset.zero,
+        userScale: kViewerDefaultUserScale,
+      );
+    });
   }
 
   void _clearSelectionState() {
