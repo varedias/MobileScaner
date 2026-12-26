@@ -73,6 +73,15 @@ class ViewerFocusManager {
     return count;
   }
 
+  /// Incremental count update for live preview appends (default frozen anchor
+  /// path must not recount the full display on every 10 Hz tick). Only the
+  /// newly added points inside the current world-space sphere contribute.
+  void addSelectedCount(int delta) {
+    if (!_state.hasSelection || delta == 0) return;
+    final next = _state.selectedCount + delta;
+    _state = _state.copyWith(selectedCount: next < 0 ? 0 : next);
+  }
+
   /// Clears the highlight but keeps Focus Mode enabled (ready to re-pick).
   void clear() {
     if (!_state.hasSelection && _state.selectedCount == 0) return;

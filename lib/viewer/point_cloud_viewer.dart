@@ -163,6 +163,28 @@ class PointCloudViewerController extends ChangeNotifier {
   /// distinguishable screen dots.
   int? _lastVisiblePointCount;
 
+  // Phase 1 / P1-7 colour-anchor state. Anchors are sampled from the FULL
+  // display set, independent of chunk visibility / selection / gesture LOD.
+  //   * live append: anchors FROZEN; new points use current valid anchors;
+  //   * camera position C change: EMA anchors + ONE explicit global
+  //     invalidation + full-display recolour;
+  //   * camera rotation only (first-person, same C): anchors + colour buffer
+  //     untouched;
+  //   * chunk visibility / viewport / selection / gesture changes: untouched;
+  //   * Focus / colour mode / data / density changes: forced full recolour with
+  //     the current anchors (or a snap for new data/mode).
+  vm.Vector3? _anchorCameraViewer;
+  vm.Vector3? _anchorForwardViewer;
+  bool _anchorResetPending = true;
+  bool _forceFullColorRefresh = true;
+  bool _dynamicColorsGloballyInvalid = true;
+  bool _poseSettleCandidate = false;
+  int _anchorGeneration = 0;
+  int _debugFullColorRefreshCount = 0;
+  int _debugIncrementalColorAppendCount = 0;
+  int _debugLastFullColorWriteCount = 0;
+  int _debugLastIncrementalColorWriteCount = 0;
+
   /// Diagnostic counter: how many times [_refreshDynamicColors] actually ran.
   /// Used by Phase 0.5 tests / benchmarks to prove each state mutation
   /// refreshes the dynamic colour buffer exactly once (no duplicate passes).
@@ -171,6 +193,30 @@ class PointCloudViewerController extends ChangeNotifier {
   /// Public diagnostic (also used by `tool/phase1_bench`, which is not a test
   /// library, hence no `@visibleForTesting`).
   int get debugDynamicColorRefreshCount => _debugDynamicColorRefreshCount;
+
+  /// Anchor / colour-invalidation diagnostics (Phase 1 / P1-7).
+  int get debugAnchorGeneration => _anchorGeneration;
+  bool get debugColorsGloballyInvalid => _dynamicColorsGloballyInvalid;
+  int get debugFullColorRefreshCount => _debugFullColorRefreshCount;
+  int get debugIncrementalColorAppendCount => _debugIncrementalColorAppendCount;
+  int get debugLastFullColorWriteCount => _debugLastFullColorWriteCount;
+  int get debugLastIncrementalColorWriteCount =>
+      _debugLastIncrementalColorWriteCount;
+  int get debugChunkBuildCount => _chunkManager.debugBuildCount;
+  double? get debugDistanceAnchorNear =>
+      _cameraDistanceColors.hasAnchors ? _cameraDistanceColors.near : null;
+  double? get debugDistanceAnchorFar =>
+      _cameraDistanceColors.hasAnchors ? _cameraDistanceColors.far : null;
+
+  /// Orientation associated with the last anchor update (diagnostics only;
+  /// anchor values/colour validity never depend on orientation).
+  vm.Vector3? get debugAnchorForwardViewer => _anchorForwardViewer == null
+      ? null
+      : vm.Vector3.copy(_anchorForwardViewer!);
+
+  /// Identity token of the mutable `_displayPoints` list. Live appends must
+  /// grow this list in place (addAll), never replace it with a full copy.
+  Object get debugDisplayListIdentity => _displayPoints;
 
   // 0.26 first-person camera config (FOV / near / far / zoom limits) and
   // projection preference for the first-person camera. Free-orbit keeps its
@@ -444,12 +490,17 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get _usesDynamicColors =>
       _focus.enabled || _settings.colorMode == ViewerColorMode.distance;
 
-  /// Reused render-layer colour buffer (ARGB per active point) for dynamic
-  /// colour modes; null for the original static colour modes.
+  /// Reused render-layer colour buffer for dynamic colour modes; null for the
+  /// original static colour modes. Entries are indexed by **display index**
+  /// (0..displayPointCount-1); spare capacity from geometric growth is hidden
+  /// by returning a fresh view/copy of exactly `displayPointCount` entries.
   @visibleForTesting
-  Int32List? get debugDynamicColorBuffer => _dynamicColorBuffer == null
-      ? null
-      : Int32List.fromList(_dynamicColorBuffer!);
+  Int32List? get debugDynamicColorBuffer {
+    final buf = _dynamicColorBuffer;
+    if (buf == null) return null;
+    final n = math.min(_displayPoints.length, buf.length);
+    return Int32List.fromList(Int32List.sublistView(buf, 0, n));
+  }
 
   /// Latest tracked pose from which the follow view is computed (world/PCD
   /// coordinates), or null before the first tracked pose / after [clear].
@@ -493,6 +544,7 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get _chunkedPlanActive => _renderScheduler.plan.usesChunkPath;
 
   int get totalChunkCount => _chunkManager.chunks.length;
+  int get debugRenderPlanGeneration => _renderScheduler.plan.generation;
   int get visibleChunkCount =>
       _chunkedPlanActive ? _renderScheduler.plan.visibleChunkCount : 0;
 
@@ -506,7 +558,20 @@ class PointCloudViewerController extends ChangeNotifier {
   /// LOD applied). Fallback path = legacy active list length.
   int get submittedPointCount => _chunkedPlanActive
       ? _renderScheduler.plan.submittedPointCount
-      : _activePoints.length;
+      : _fallbackSubmittedPointCount();
+
+  /// Legacy fallback count (chunks/viewport unavailable): selected subset or
+  /// full display, downsampled by the same gesture-LOD rule. Does not depend
+  /// on the cached `_activePoints` list (which live append no longer rebuilds).
+  int _fallbackSubmittedPointCount() {
+    final base = _selectedIndices?.length ?? _displayPoints.length;
+    if (base <= 0) return 0;
+    if (_isInteracting && base > kViewerInteractionPointLimit) {
+      final stride = (base / kViewerInteractionPointLimit).ceil();
+      return ((base - 1) ~/ stride) + 1;
+    }
+    return base;
+  }
 
   /// Gesture LOD stride currently applied to submitted points (1 = none).
   int get submittedStride =>
@@ -612,6 +677,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
+    _resetDynamicColorState();
     if (firstLoad) {
       _applyDefaultCamera();
       // In live pose-follow mode the first real cloud must still be centred on
@@ -672,8 +738,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _poseTracker.reset();
     _devicePoseCamera = null;
     _focus.reset();
-    _dynamicColorBuffer = null;
-    _cameraDistanceColors.reset();
+    _resetDynamicColorState();
     _displayPoints = <Point3D>[];
     _heightPoints = <Point3D>[];
     _flatPoints = <Point3D>[];
@@ -722,6 +787,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _renderScheduler.clear();
     _selectedMask = null;
     _lastVisiblePointCount = null;
+    _resetDynamicColorState();
     // New native session/revision: the old device pose (world frame may have
     // been replaced) is no longer valid; the next tracked pose re-establishes
     // the pose camera. Focus references/dynamic colours reset too.
@@ -776,6 +842,10 @@ class PointCloudViewerController extends ChangeNotifier {
         _isLoading = false;
         _previewSourceCount = _sourcePoints.length;
         _rebuildDensityView();
+        _chunkManager.buildFromDisplayPoints(_displayPoints);
+        _syncSelectedMask();
+        _lastVisiblePointCount = null;
+        _resetDynamicColorState();
       }
     }
     final width = _settings.pointWidth;
@@ -797,16 +867,67 @@ class PointCloudViewerController extends ChangeNotifier {
     _previewSourceCount = math.max(totalPoints, _sourcePoints.length);
     if (added.isNotEmpty) {
       final start = _displayPoints.length;
-      _displayPoints = <Point3D>[..._displayPoints, ...added];
+      // P1-7: grow the SAME display list in place (no whole-list copy); chunks
+      // update locally (untouched chunks keep identity/indices/bounds).
+      _displayPoints.addAll(added);
       _chunkManager.appendDisplayRange(
         _displayPoints,
         startIndex: start,
         count: added.length,
       );
       _lastVisiblePointCount = null;
-      _rebuildColorLists();
-      _rebuildSceneBounds();
-      _refreshActive();
+
+      // Selection mask (if any) is aligned to display indices; new points are
+      // not selected. Existing selection indices stay valid (append-only).
+      final oldMask = _selectedMask;
+      if (oldMask != null) {
+        final nextMask = Uint8List(_displayPoints.length);
+        nextMask.setRange(0, oldMask.length, oldMask);
+        _selectedMask = nextMask;
+      }
+
+      // Focus count is maintained incrementally over the full display set.
+      final focusActive = _focus.enabled && _focus.hasSelection;
+      if (focusActive) {
+        var inside = 0;
+        for (final p in added) {
+          if (_focus.state.contains(p.position)) inside++;
+        }
+        _focus.addSelectedCount(inside);
+      }
+
+      if (_settings.colorMode == ViewerColorMode.distance) {
+        // DEFAULT 10 Hz PATH: no full colour-list rebuild, no full bounds scan,
+        // no full active-list copy, no anchor update. Old colour entries are
+        // left untouched; only the new display indices are coloured with the
+        // current valid (frozen) anchors. If colours are not currently valid
+        // (e.g. anchors not initialised yet) this performs ONE controlled full
+        // refresh instead — never a partial refresh of only the new points.
+        _accumulateDisplayStatsWithAdded(start);
+        _extendSceneBoundsWithAdded(added);
+        _appendDistanceColors(start);
+        _updateRenderPlan();
+      } else {
+        // Static height/flat lists depend on the whole-cloud ranges, so they
+        // are rebuilt; the chunk/plan path still only culls/submits chunks.
+        _rebuildColorLists();
+        _rebuildSceneBounds();
+        if (_usesDynamicColors) {
+          // Focus modulation over a static colour mode: one full pass.
+          _forceFullColorRefresh = true;
+          _dynamicColorsGloballyInvalid = true;
+          _refreshDynamicColors();
+        } else {
+          _dynamicColorBuffer = null;
+          _cameraDistanceColors.reset();
+          _anchorCameraViewer = null;
+          _anchorForwardViewer = null;
+          _anchorResetPending = true;
+          _forceFullColorRefresh = true;
+          _dynamicColorsGloballyInvalid = true;
+        }
+        _updateRenderPlan();
+      }
       _safeNotify(scene: true);
     }
   }
@@ -853,6 +974,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _interactionRestoreTimer = null;
     _isInteracting = false;
     _applyDefaultCamera();
+    _ensureDynamicColorsFullRefresh();
     if (enabled) {
       if (_devicePoseCamera != null) {
         // First-person mode re-entered:
@@ -900,6 +1022,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _applyDefaultCamera();
     _pivotCenter = vm.Vector3.zero();
     _rebuildSceneBounds();
+    _ensureDynamicColorsFullRefresh();
     _refreshActive();
     _safeNotify(scene: true);
   }
@@ -943,7 +1066,12 @@ class PointCloudViewerController extends ChangeNotifier {
       _pivotCenter = cam.position;
       _rebuildSceneBounds();
     }
-    _refreshActive();
+    _poseSettleCandidate = true;
+    try {
+      _refreshActive();
+    } finally {
+      _poseSettleCandidate = false;
+    }
     _safeNotify(scene: true);
   }
 
@@ -963,6 +1091,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _applyDefaultCamera();
     _pivotCenter = vm.Vector3.zero();
     _rebuildSceneBounds();
+    _ensureDynamicColorsFullRefresh();
     _refreshActive();
     _safeNotify(scene: true);
     return true;
@@ -1024,6 +1153,7 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_disposed) return;
     if (_focus.enabled == enabled) return;
     _focus.setEnabled(enabled);
+    _ensureDynamicColorsFullRefresh();
     _refreshDynamicColors();
     _safeNotify(scene: true);
   }
@@ -1040,6 +1170,7 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _focus.setEnabled(true);
     _focus.select(picked, _displayPositions());
+    _ensureDynamicColorsFullRefresh();
     _refreshDynamicColors();
     _safeNotify(scene: true);
     return true;
@@ -1049,6 +1180,7 @@ class PointCloudViewerController extends ChangeNotifier {
   void clearFocus() {
     if (_disposed || !_focus.hasSelection) return;
     _focus.clear();
+    _ensureDynamicColorsFullRefresh();
     _refreshDynamicColors();
     _safeNotify(scene: true);
   }
@@ -1058,6 +1190,7 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_disposed || !radiusMeters.isFinite || radiusMeters <= 0) return;
     _focus.setRadius(radiusMeters);
     _focus.recount(_displayPositions());
+    _ensureDynamicColorsFullRefresh();
     _refreshDynamicColors();
     _safeNotify(scene: true);
   }
@@ -1141,6 +1274,7 @@ class PointCloudViewerController extends ChangeNotifier {
     if (mode == _settings.colorMode) return;
     _colorModeChosenByUser = true;
     _settings = _settings.copyWith(colorMode: mode);
+    _resetDynamicColorState();
     // Only the active static colour list is kept built. `distance` is the 0.26
     // dynamic camera-distance ramp (render-layer buffer, no Point3D churn);
     // height/flat remain static lists (Focus adds the modulation buffer).
@@ -1173,6 +1307,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
+    _resetDynamicColorState();
     _rebuildSceneBounds();
     if (_selectionPolygon != null) {
       if (!_reapplySelectionWithPredictedScale(_selectionPolygon!)) {
@@ -1211,6 +1346,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
+    _resetDynamicColorState();
     _rebuildSceneBounds();
     _refreshActive();
     unawaited(_colorPreference.save(ViewerColorMode.distance));
@@ -1235,6 +1371,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
     _applyDefaultCamera();
+    _ensureDynamicColorsFullRefresh();
     if (poseCameraActive) {
       _pivotCenter = firstPersonCameraPose!.position;
       _rebuildSceneBounds();
@@ -1663,44 +1800,72 @@ class PointCloudViewerController extends ChangeNotifier {
   /// `C` is the actual camera world position (`cameraWorldPositionViewer`):
   /// origin for origin-first-person, the current device position in live
   /// follow, or the free-orbit eye — never the pivot as a proxy.
-  void _refreshDynamicColors() {
-    if (_disposed) return;
-    _debugDynamicColorRefreshCount++;
-    if (!_usesDynamicColors || _displayPoints.isEmpty) {
-      _dynamicColorBuffer = null;
-      _cameraDistanceColors.reset();
-      return;
-    }
-    final n = _displayPoints.length;
+  /// Marks the whole dynamic colour layer as invalid and forces the next
+  /// refresh to recolour the FULL display set (not just new/visible points).
+  void _ensureDynamicColorsFullRefresh() {
+    _forceFullColorRefresh = true;
+    _dynamicColorsGloballyInvalid = true;
+  }
+
+  /// Resets anchor/colour state for new data, density, colour mode or clear.
+  /// The next distance refresh snaps anchors from the full display sample.
+  void _resetDynamicColorState() {
+    _dynamicColorBuffer = null;
+    _cameraDistanceColors.reset();
+    _anchorCameraViewer = null;
+    _anchorForwardViewer = null;
+    _anchorResetPending = true;
+    _forceFullColorRefresh = true;
+    _dynamicColorsGloballyInvalid = true;
+    _anchorGeneration++;
+  }
+
+  /// Grows the colour buffer geometrically and returns it. Valid entries are
+  /// 0..displayPointCount-1; spare capacity is intentionally hidden from
+  /// `debugDynamicColorBuffer` (which returns a length-display view).
+  Int32List _ensureDynamicColorCapacity(int n) {
     var buf = _dynamicColorBuffer;
-    if (buf == null || buf.length != n) {
-      buf = Int32List(n);
-      _dynamicColorBuffer = buf;
+    if (buf == null || buf.length < n) {
+      final newLen = buf == null
+          ? n
+          : math.max(n, math.max(512, buf.length * 2));
+      final next = Int32List(newLen);
+      if (buf != null) next.setRange(0, math.min(buf.length, newLen), buf);
+      _dynamicColorBuffer = next;
+      buf = next;
     }
-    final camera = cameraWorldPositionViewer;
-    final useCameraDistance = _settings.colorMode == ViewerColorMode.distance;
+    return buf;
+  }
+
+  /// Samples distances from the FULL display set (never from visible chunks,
+  /// render lists or the selection subset) and updates the EMA anchors.
+  void _sampleAndUpdateAnchors(int n, vm.Vector3 camera, {required bool snap}) {
+    _anchorSample.clear();
+    final stride = math.max(1, (n / 4096).ceil());
+    for (var i = 0; i < n; i += stride) {
+      final p = _displayPoints[i].position;
+      final dx = p.x - camera.x;
+      final dy = p.y - camera.y;
+      final dz = p.z - camera.z;
+      _anchorSample.add(math.sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    _cameraDistanceColors.updateAnchorsFromSample(_anchorSample, snap: snap);
+  }
+
+  /// ONE controlled full-display colour pass using the current anchors.
+  /// Used for initial snap, camera-C anchor changes, Focus/mode changes and as
+  /// the safe fallback of live append when colours are globally invalid.
+  void _fullDynamicColorPass(
+    int n,
+    vm.Vector3 camera, {
+    required bool useCameraDistance,
+  }) {
+    final buf = _ensureDynamicColorCapacity(n);
     final focus = _focus.state;
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
     final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
     final basePoints = _basePoints;
-
-    if (useCameraDistance) {
-      // Phase 1: anchors are sampled from the FULL display set (never from the
-      // visible chunks / render list), so viewport culling and first-person
-      // orientation changes cannot alter the colour distribution.
-      _anchorSample.clear();
-      final stride = math.max(1, (n / 4096).ceil());
-      for (var i = 0; i < n; i += stride) {
-        final p = _displayPoints[i].position;
-        final dx = p.x - camera.x;
-        final dy = p.y - camera.y;
-        final dz = p.z - camera.z;
-        _anchorSample.add(math.sqrt(dx * dx + dy * dy + dz * dz));
-      }
-      _cameraDistanceColors.updateAnchorsFromSample(_anchorSample);
-    }
-
     for (var i = 0; i < n; i++) {
       final p = _displayPoints[i].position;
       int color;
@@ -1708,8 +1873,9 @@ class PointCloudViewerController extends ChangeNotifier {
         final dx = p.x - camera.x;
         final dy = p.y - camera.y;
         final dz = p.z - camera.z;
-        final d = math.sqrt(dx * dx + dy * dy + dz * dz);
-        color = _cameraDistanceColors.colorFor(d);
+        color = _cameraDistanceColors.colorFor(
+          math.sqrt(dx * dx + dy * dy + dz * dz),
+        );
       } else {
         color = basePoints[i].color?.toARGB32() ?? 0xFFFFFFFF;
       }
@@ -1722,6 +1888,239 @@ class PointCloudViewerController extends ChangeNotifier {
       }
       buf[i] = color;
     }
+    _forceFullColorRefresh = false;
+    _dynamicColorsGloballyInvalid = false;
+    _debugFullColorRefreshCount++;
+    _debugLastFullColorWriteCount = n;
+    _debugLastIncrementalColorWriteCount = 0;
+  }
+
+  /// Incremental live-append colouring (default distance mode): only the new
+  /// display indices [startIndex..n) are written, using the CURRENT FROZEN
+  /// anchors. Existing entries [0..startIndex) are never touched.
+  void _appendDistanceColors(int startIndex) {
+    final n = _displayPoints.length;
+    if (n <= startIndex) return;
+    final camera = cameraWorldPositionViewer;
+    // If appending expanded the orbit scene bounds enough to move the orbit
+    // eye C (free view), the frozen anchors no longer describe the current
+    // camera. Treat it like any other C change: EMA anchors, explicit global
+    // invalidation, ONE full-display pass (never a partial refresh).
+    final anchorC = _anchorCameraViewer;
+    if (!_anchorResetPending &&
+        anchorC != null &&
+        (camera - anchorC).length >= 1e-9) {
+      _sampleAndUpdateAnchors(n, camera, snap: false);
+      _anchorCameraViewer = vm.Vector3.copy(camera);
+      final poseForward = poseCameraActive
+          ? firstPersonCameraPose?.forward
+          : null;
+      _anchorForwardViewer = poseForward == null
+          ? null
+          : vm.Vector3.copy(poseForward);
+      _anchorGeneration++;
+      _dynamicColorsGloballyInvalid = true;
+      _fullDynamicColorPass(n, camera, useCameraDistance: true);
+      return;
+    }
+    // Anchors/colour layer not valid yet → do ONE controlled full refresh
+    // (which also initialises/snap anchors and recolours the old points).
+    if (_anchorResetPending ||
+        _dynamicColorsGloballyInvalid ||
+        !_cameraDistanceColors.hasAnchors ||
+        _anchorCameraViewer == null) {
+      _forceFullColorRefresh = true;
+      _refreshDynamicColors();
+      return;
+    }
+    final buf = _ensureDynamicColorCapacity(n);
+    final focus = _focus.state;
+    final focusActive = focus.enabled && focus.hasSelection;
+    final fc = focus.centerViewer;
+    final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
+    for (var i = startIndex; i < n; i++) {
+      final p = _displayPoints[i].position;
+      final dx = p.x - camera.x;
+      final dy = p.y - camera.y;
+      final dz = p.z - camera.z;
+      var color = _cameraDistanceColors.colorFor(
+        math.sqrt(dx * dx + dy * dy + dz * dz),
+      );
+      if (focusActive && fc != null) {
+        final fx = p.x - fc.x;
+        final fy = p.y - fc.y;
+        final fz = p.z - fc.z;
+        final inside = fx * fx + fy * fy + fz * fz <= fr2;
+        color = FocusColorModulator.apply(color, focused: inside);
+      }
+      buf[i] = color;
+    }
+    _debugIncrementalColorAppendCount++;
+    _debugLastIncrementalColorWriteCount = n - startIndex;
+    _debugLastFullColorWriteCount = 0;
+  }
+
+  /// Updates the legacy distance/Z stats from only the appended display range
+  /// (no full rebuild). Old points' stats are preserved.
+  void _accumulateDisplayStatsWithAdded(int startIndex) {
+    if (startIndex == 0) {
+      _minDistance = double.infinity;
+      _maxDistance = 0.0;
+      _zMin = double.infinity;
+      _zMax = double.negativeInfinity;
+    }
+    for (var i = startIndex; i < _displayPoints.length; i++) {
+      final p = _displayPoints[i].position;
+      final d = p.length;
+      if (d < _minDistance) _minDistance = d;
+      if (d > _maxDistance) _maxDistance = d;
+      if (p.y < _zMin) _zMin = p.y;
+      if (p.y > _zMax) _zMax = p.y;
+    }
+    if (!_minDistance.isFinite) _minDistance = 0;
+    if (!_maxDistance.isFinite) _maxDistance = 0;
+    if (!_zMin.isFinite) _zMin = 0;
+    if (!_zMax.isFinite) _zMax = 0;
+  }
+
+  /// Expands the symmetric scene bounds by the appended points only. Follow
+  /// mode keeps its fixed local bounds (±followRange×3), so nothing is scanned.
+  void _extendSceneBoundsWithAdded(List<Point3D> added) {
+    if (_followActive) return;
+    // Free-orbit live preview: the FIRST appended batch frames the cloud; after
+    // that the scene bounds are frozen so the orbit eye C (and therefore the
+    // distance anchors and every old colour) does not drift on each 10 Hz tick.
+    // Data/chunks still grow with every append; 适配 can re-frame on demand.
+    if (_livePreview && _displayPoints.length > added.length) return;
+    var maxX = math.max(_sceneBounds.max.x, -_sceneBounds.min.x);
+    var maxY = math.max(_sceneBounds.max.y, -_sceneBounds.min.y);
+    var maxZ = math.max(_sceneBounds.max.z, -_sceneBounds.min.z);
+    final c = _pivotCenter;
+    for (final point in added) {
+      final p = point.position;
+      final x = (p.x - c.x).abs();
+      final y = (p.y - c.y).abs();
+      final z = (p.z - c.z).abs();
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+    _sceneBounds = vm.Aabb3.minMax(
+      vm.Vector3(-maxX, -maxY, -maxZ),
+      vm.Vector3(maxX, maxY, maxZ),
+    );
+  }
+
+  /// Dynamic colour refresh entry point (Phase 1 / P1-7 policy).
+  ///
+  /// The anchors are computed from the FULL display set; visibility/LOD never
+  /// feed them. Policy:
+  /// * first use / data / mode reset → snap anchors + full recolour;
+  /// * camera position C changed → EMA anchors + explicit global invalidation +
+  ///   ONE full recolour of all display points;
+  /// * pose update at the SAME C and SAME forward → settle the EMA toward the
+  ///   same distribution + full recolour (existing v0.26 pose convergence);
+  /// * rotation-only (first-person, same C) → anchors & colours untouched;
+  /// * Focus change / forced invalidation → full recolour with current anchors;
+  /// * otherwise (selection, gesture, chunk visibility, viewport, width…):
+  ///   leave anchors and colour entries exactly as they are.
+  void _refreshDynamicColors() {
+    if (_disposed) return;
+    _debugDynamicColorRefreshCount++;
+    final n = _displayPoints.length;
+    if (!_usesDynamicColors || n == 0) {
+      _dynamicColorBuffer = null;
+      _cameraDistanceColors.reset();
+      _anchorCameraViewer = null;
+      _anchorForwardViewer = null;
+      _anchorResetPending = true;
+      _forceFullColorRefresh = true;
+      _dynamicColorsGloballyInvalid = true;
+      return;
+    }
+    final camera = cameraWorldPositionViewer;
+    final useCameraDistance = _settings.colorMode == ViewerColorMode.distance;
+    final poseForward = poseCameraActive
+        ? firstPersonCameraPose?.forward
+        : null;
+
+    if (!useCameraDistance) {
+      // Static height/flat (+ optional Focus modulation): controlled full pass;
+      // distance anchors are parked until distance mode is entered again.
+      _cameraDistanceColors.reset();
+      _anchorCameraViewer = null;
+      _anchorForwardViewer = null;
+      _anchorResetPending = true;
+      _fullDynamicColorPass(n, camera, useCameraDistance: false);
+      return;
+    }
+
+    final needsInit =
+        _anchorResetPending ||
+        !_cameraDistanceColors.hasAnchors ||
+        _anchorCameraViewer == null;
+    if (needsInit) {
+      _cameraDistanceColors.reset();
+      _sampleAndUpdateAnchors(n, camera, snap: true);
+      _anchorCameraViewer = vm.Vector3.copy(camera);
+      _anchorForwardViewer = poseForward == null
+          ? null
+          : vm.Vector3.copy(poseForward);
+      _anchorResetPending = false;
+      _anchorGeneration++;
+      _dynamicColorsGloballyInvalid = true;
+      _fullDynamicColorPass(n, camera, useCameraDistance: true);
+      return;
+    }
+
+    final cameraSame = (camera - _anchorCameraViewer!).length < 1e-9;
+    if (!cameraSame) {
+      // Camera moved to a new world position: anchors follow the new distance
+      // distribution (EMA), the whole colour layer is explicitly invalidated
+      // and ONE controlled full refresh recolours every display point.
+      _sampleAndUpdateAnchors(n, camera, snap: false);
+      _anchorCameraViewer = vm.Vector3.copy(camera);
+      _anchorForwardViewer = poseForward == null
+          ? null
+          : vm.Vector3.copy(poseForward);
+      _anchorGeneration++;
+      _dynamicColorsGloballyInvalid = true;
+      _fullDynamicColorPass(n, camera, useCameraDistance: true);
+      return;
+    }
+
+    // Same camera position: anchors never depend on orientation, visibility,
+    // selection or gesture LOD. A pose-update sample may keep settling the EMA
+    // toward the SAME distance distribution at this C (existing v0.26 pose
+    // convergence); if the anchor values are already converged (e.g. after a
+    // snap) a rotation-only update leaves them BIT-identical and skips the
+    // colour pass entirely. `_anchorGeneration` only advances when the anchor
+    // values actually change.
+    if (_poseSettleCandidate) {
+      final oldNear = _cameraDistanceColors.near;
+      final oldFar = _cameraDistanceColors.far;
+      _sampleAndUpdateAnchors(n, camera, snap: false);
+      final changed =
+          _cameraDistanceColors.near != oldNear ||
+          _cameraDistanceColors.far != oldFar;
+      if (changed) {
+        if (poseForward != null) {
+          _anchorForwardViewer = vm.Vector3.copy(poseForward);
+        }
+        _anchorGeneration++;
+        _dynamicColorsGloballyInvalid = true;
+        _fullDynamicColorPass(n, camera, useCameraDistance: true);
+        return;
+      }
+      // Converged anchors: a pose orientation update does not touch them.
+    }
+
+    if (_forceFullColorRefresh) {
+      _fullDynamicColorPass(n, camera, useCameraDistance: true);
+      return;
+    }
+    // Rotation-only / chunk visibility / selection / gesture: anchors and the
+    // colour buffer stay exactly as they are.
   }
 
   Future<void> _restoreSavedColorMode() async {
@@ -1732,6 +2131,7 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_settings.colorMode != ViewerColorMode.distance) return;
     if (saved == _settings.colorMode) return;
     _settings = _settings.copyWith(colorMode: saved);
+    _resetDynamicColorState();
     _rebuildColorLists();
     _refreshActive();
     _safeNotify(scene: true);
@@ -1802,6 +2202,7 @@ class PointCloudViewerController extends ChangeNotifier {
     // followEnabled is already false here → _followActive false → global bounds
     // around the camera anchor; _followSource is kept for live return.
     _rebuildSceneBounds();
+    _ensureDynamicColorsFullRefresh();
     _refreshActive();
   }
 
