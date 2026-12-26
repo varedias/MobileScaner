@@ -102,7 +102,7 @@
 | 按钮 | 作用 |
 | --- | --- |
 | **适配** | 回到默认缩放与视图中心（第一人称下回到当前相机锚点并保持第一人称；自由 Orbit 下重置全局取景）。 |
-| **工具** | `自由选区`（开始/退出选区、清除选区；画闭合圈筛选显示点，仅影响显示，不改原始 PCD）；`旋转中心`（显示当前旋转中心 / 旋转中心归零）；`重新加载`（从磁盘重新读取 PCD 与轨迹）；`数据概览`（原始/显示/渲染点数与旋转中心）。 |
+| **工具** | `自由选区`（开始/退出选区、清除选区；画闭合圈筛选显示点，仅影响显示，不改原始 PCD）；`旋转中心`（显示当前旋转中心 / 旋转中心归零）；`重新加载`（从磁盘重新读取 PCD 与轨迹）；`数据概览`（原始/显示/提交点数与旋转中心）。 |
 | **显示** | 点大小；着色方式；背景（纯黑/深蓝）；坐标轴；轨迹；透视投影；点云密度；恢复默认。 |
 | **全屏** | 隐藏顶栏与概览、画布铺满；再次点 `退出全屏` 或按系统返回先退出全屏。 |
 
@@ -180,20 +180,28 @@
 
 ### 3. 实时增量预览与点云完整性
 
-- **10 Hz 增量预览**：用增量预览流替代早期 1.5 s 的全量 PCD 快照；预览缓冲复用、原地追加显示点、相机/旋转中心不被重置；颜色/投影只在数据/相机变化时重算，不阻塞每帧绘制。
-- **完整性与显示隔离**：所有源点保留，体素密度（稀疏/标准/密集/超密）只决定**显示点集**；不设点数上限、不淘汰旧点；最终 PCD 始终保存全部已注册点（实测 283,889 点）；实时轨迹/完整轨迹可开关；第一人称投影仅做标准 near/far/视口裁剪，数据、显示集、渲染列表与颜色缓冲保持完整；`原始/显示/渲染点数` 分开统计，便于核对。
+- **10 Hz 增量预览**：用增量预览流替代早期 1.5 s 的全量 PCD 快照；预览缓冲复用、显示点列表原地 `addAll`（不整表复制）、Chunk 局部追加、相机/旋转中心不被重置；默认距离着色 **冻结锚点**，只为新增显示索引写颜色（旧点逐位不变）；颜色缓冲几何扩容；live 追加期间不重建全量颜色表/全量 `_activePoints`，一次 notify；真实 279k 8k/tick 基准 avg 11.5 ms（P1-6 基线 37.2 ms），合成 1M avg 11.6 ms（基线 114.5 ms）（JIT/headless，非 FPS；见 Phase 1 证据）。
+- **完整性与显示隔离**：所有源点保留，体素密度（稀疏/标准/密集/超密）只决定**显示点集**；不设点数上限、不淘汰旧点；最终 PCD 始终保存全部已注册点（实测 283,889 点）；实时轨迹/完整轨迹可开关；第一人称投影仅做标准 near/far/视口裁剪，数据、显示集、base 点列表与全 display 颜色缓冲保持完整；**Chunk/AABB 剔除只减少"提交/绘制"的点，不删数据或显示点**。`原始/显示/提交/可见 Chunk 点/点级可见` 指标分开统计（定义见 Phase 1 证据 §3），不再使用含糊的"渲染点数"。
 - **自由选区不影响数据**：闭合多边形只筛选当前显示集（开始选区/退出选区/清除选区），不改原始 PCD、不写入文件；Focus 与选区互相独立。
 - **效果**：实时画面持续出图、回看地图点数完整；超密显示 279,110 原始 → 111,841 显示，最终保存仍为全量点云。
 
 ### 4. 距离着色与 Focus 的显示算法
 
-- **真实相机距离 + 动态范围**：`C` 取实际相机世界位置（原点第一人称 = (0,0,0)；设备跟随 = 设备位置；自由 Orbit = 真实 eye，而非旋转中心 pivot）；每帧对 active 点距离采样（≤4096 步长）取 **P10/P90** 作锚点，EMA（0.22）平滑并在首帧/重进模式时快照；跨度不足或靠近时自动保底，避免退化；相机旋转不改 C/目标距离，前后移动则及时响应。
+- **真实相机距离 + 动态范围**：`C` 取实际相机世界位置（原点第一人称 = (0,0,0)；设备跟随 = 设备位置；自由 Orbit = 真实 eye，而非旋转中心 pivot）；锚点只从 **完整 display 集**采样（≤4096 步长，与可见 Chunk/选区/手势 LOD 无关）取 **P10/P90**，EMA（0.22）；首帧/重进模式/数据/密度/颜色模式切换时快照；跨度不足或靠近时自动保底，避免退化。**锚点一致性（Phase 1）**：live 追加默认冻结锚点、新点用当前有效锚点着色；相机位置 C 改变 → 显式全局失效 + 一次全 display 重着色（不只更新新增/可见点）；第一人称原地旋转、Chunk 可见性/视口变化、选区、手势 LOD 不改锚点/颜色；自由 Orbit 旋转会移动真实 eye C，按相机位置变化处理；Focus 只重着色不改锚点。
 - **连续 5 段渐变**：`#FFE600`（近亮黄）→ `#4AEBFF`（亮青桥接）→ `#1E6BFF`（中距饱和蓝）→ `#66B0FF` → `#AFD6FF`（远浅蓝）；RGB 连续插值、alpha 恒 0xFF、无硬分界/灰段；远点变浅但仍清晰可辨，不白/不透明。
-- **CPU 缓冲复用**：距离色不构造逐点 `Point3D` 色表，统一写入复用 `Int32List`；`DynamicPointCloud3D` 复用顶点/颜色缓冲；颜色/投影计算只在相机、姿态、Focus 或数据变化时执行，不在每帧 paint 里重算。
-- **Focus 1.2 m**：三维世界距离球（默认 1.2 m，可配 0.1–10 m）；球内直接**亮青 `#45F2FF`** 高亮；球外保留底层色相，仅亮度 ×0.42、饱和度 ×0.92；不删点、不筛点、不改选区；支持重选、清除、退出。
-- **效果**：真实 279k 图（111,841 显示点）原点距离分布 P10/P50/P90 = 2.57/6.84/15.81 m，截图可见黄→青→蓝→浅蓝连续渐变；Focus 1.2 m 选中 1735 点（live 516 点），亮青簇与外围距离色相同时清晰；桌面 JIT 探针：姿态/相机更新颜色重算约 37 ms、Focus 开关约 15 ms、Focus 点选约 55 ms（每次交互一次性，非每帧；真机未采集帧率）。
+- **CPU 缓冲复用**：距离色不构造逐点 `Point3D` 色表，统一写入复用 `Int32List`（全 display 索引，几何扩容）；`ChunkedPointCloud3D`/`DynamicPointCloud3D` 复用 painter 的顶点/颜色/z typed buffer；**仍单次 `drawVertices`**，不按 Chunk 多次 draw；颜色/投影只在相机、姿态、Focus、数据或增量新点变化时计算，不在每帧 paint 里重算。
+- **Focus 1.2 m**：三维世界距离球（默认 1.2 m，可配 0.1–10 m）；球内直接**亮青 `#45F2FF`** 高亮；球外保留底层色相，仅亮度 ×0.42、饱和度 ×0.92；不删点、不筛点、不改选区、不计入提交/可见点数；Focus 计数始终对完整 display 集（live 追加增量更新）；支持重选、清除、退出。
+- **效果**：真实 279k 图（111,841 显示点）原点距离分布 P10/P50/P90 = 2.57/6.84/15.81 m，截图可见黄→青→蓝→浅蓝连续渐变；Focus 1.2 m 选中 1735 点（live 516 点），亮青簇与外围距离色相同时清晰；Phase 1 的 JIT/headless 基准、校准与限制见 [docs/evidence/phase1/README.md](docs/evidence/phase1/README.md)。
 
-### 5. 回放与兼容性
+### 5. Phase 1 渲染调度 / 分块 / 增量一致性（P1-1…P1-9）
+
+- **Chunk 剔除**：`ChunkManager` 固定 2 m 空间网格（P1-8 校准默认；real 583 chunks avg 191.8/P95 811/max 2,738；synth 1M 1,048 chunks avg 486.2/P95 969/max 1,448）；`ViewerFrustum` + `VisibilityManager` 做保守 AABB/frustum 剔除（Orbit 正交无 near、Orbit 透视跨 w=0 保留、第一人称 6 平面 near/far）；第一人称+live AABB 点剔除均值 real 57.2% / synth 78.2%；Orbit 全局取景按设计 ~0%。
+- **渲染调度与单次绘制**：`PointCloudRenderScheduler` 产出复用 plan（可见 chunks、`visibleChunkPointCount`、`submittedPointCount`、手势 stride、选区 mask）；`ChunkedPointCloud3D` 只遍历可见 chunk∩选区∩stride 的索引，写现有 typed buffer；painter 单次 `drawVertices`、typed buffer 复用保持不变；全可见时与旧 `DynamicPointCloud3D` 顶点/颜色逐字节一致。
+- **指标语义**：`visibleChunkPointCount`（AABB 层）、`submittedPointCount`（图元提交：可见 chunk∩选区∩手势 LOD，不含 overlay）、`visiblePointCount`（最近一次 chunked paint 中通过点级 `isVectorVisible` 的云点数，**不代表屏幕可辨认像素数**）、`displayPointCount`、`sourcePointCount`、`selectedCount`、Focus 计数严格分开；`renderedPointCount/renderedPoints` 已移除，UI 改称 **提交点数**。
+- **正确性优先**：零 false-negative 剔除测试（真实 painter 作 oracle）；数据/显示/base/颜色缓冲完整；选区和 Focus 对全 display 解耦；live 旧色不变、相机 C 变化才全量刷新；`_activePoints`/选区/手势旧语义保留；回退路径在无 chunks/零视口时走旧全量图元且 `visiblePointCount=null`。
+- **性能（JIT/headless，非设备 FPS）**：plan 更新 real avg 0.012 ms / synth 0.026 ms（目标 ≤2/≤5 ms）；live 8k/tick real avg 37.18→11.48 ms、synth 114.47→11.60 ms（P1-6→P1-7；3.24×/9.87×）；无 chunks 重建/无全量颜色刷新/无锚点更新；详见 [docs/evidence/phase1/p1-8.md](docs/evidence/phase1/p1-8.md) 与 [Phase 1 总证据](docs/evidence/phase1/README.md)。5M+ 未测。
+
+### 6. 回放与兼容性
 
 - 回放速度 `0.5×–2×` 默认 0.75×，播放中可调；回放结束自动保存 PCD 并进入结果卡；
 - 旧 12 列轨迹/旧地图无姿态：安全回退自由 Orbit，新距离渐变仍按真实 Orbit eye 计算；旧版保存的 `相机距离` 设置自动回落默认 `距离着色`；
@@ -203,18 +211,21 @@
 
 ## 六、验证摘要
 
-- **自动化**：`flutter analyze` 无问题；`dart format` 83 文件 0 变更；`flutter test` **329 项全过**（相机投影/第一人称、颜色管线、Focus、控制器/组件、任务/回放、文件/地图/设置页面、历史兼容等）。
-- **真机/模拟器实测**（最终 APK，Android 模拟器 API 36.1 x86_64，2400×1080 横屏；真机 vivo 仍锁屏未测）：
+- **自动化（Phase 1 最终）**：`flutter analyze --no-pub` 无问题；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench` 0 变更；`flutter test --no-pub` **378 项全过**（Phase 0.5/1 新增：投影共享、Frustum/VisibilityManager、ChunkManager、RenderScheduler、ChunkedPointCloud3D、指标/解耦、live 增量/锚点；以及相机/颜色/Focus/选区/控制器/组件/任务回放/页面/历史兼容）。证据：[docs/evidence/phase1/README.md](docs/evidence/phase1/README.md)、[p1-8.md](docs/evidence/phase1/p1-8.md)。
+- **Phase 1 基准（真实 279k + 合成 1M；Windows host，Dart JIT/flutter_tester，非设备 FPS）**：Chunk 默认 fixed 2 m（real 583 / synth 1,048 chunks，avg 191.8/486.2，P95 811/969，max 2,738/1,448）；plan avg 0.012/0.026 ms（目标 ≤2/≤5 ms）；live 8k/tick avg 37.18→11.48 ms（real，3.24×）、114.47→11.60 ms（synth，9.87×）；新路径 0 chunk 重建 / 0 全量颜色刷新 / 0 锚点更新 / 8,000 增量写/ tick；旧颜色逐位不变。5M+ 未测。
+- **Phase 1 模拟器回归（Android 模拟器 Medium_Phone_API_36.1 x86_64，debug APK）**：真实 279k 原点第一人称/数据概览（原始 279,110 / 显示 111,841 / **提交 65,947**）；Focus 1.2 m 选中 1577 点亮青高亮；拖动→自由 Orbit（提交 111,841）→`回到第一人称`；自由选区（提交 14,847）+清除；密度标准（显示 20,742）/超密；全屏；旧图（280,217/111,652）Orbit fallback；live 回放完成（283,744 点 / 739 匹配 / 52.8 ms / 00:32）并见实时距离渐变截图。无崩溃/ANR；**未采 FrameTiming/设备 FPS，非真机性能**；详见 [p1-9/emulator-regression.md](docs/evidence/phase1/p1-9/emulator-regression.md)（9 张截图）
+- **0.26 基线真机/模拟器实测**（Phase 1 之前；Android 模拟器 API 36.1 x86_64，2400×1080 横屏；真机 vivo 仍锁屏未测）：
   - 回看 `L_20261225_074816_H.pcd`：279,110 原始 / 111,841 显示；原点第一人称；Focus 1.2 m 选中 1735 点；拖动 → 自由 Orbit → `回到第一人称` → 原点；透视/正交切换；旧地图 `L_20261224_161930_H.pcd`（280,217 点）正常回退自由 Orbit。
   - 回放 `test_replay (7).zz`（0.75×）：283,889 点 / 731 有效匹配 / 77.9 ms / 00:33；227 行轨迹 / 207 tracked / 207 行带重力；live Focus 1.2 m 选中 516 点。
   - 一次早期回放因宿主同时运行测试仅 tracked 19 行（25,501 点），已剔除并重跑；回放对模拟器时序敏感。
-- **完整证据与截图**：[docs/evidence/0.26/README.md](docs/evidence/0.26/README.md)、[verification.txt](docs/evidence/0.26/verification.txt)（13 张最终 clean APK 截图、真实回放 PCD/轨迹、测试与性能记录、APK 校验值）。
+- **完整证据与截图**：[docs/evidence/0.26/README.md](docs/evidence/0.26/README.md)、[verification.txt](docs/evidence/0.26/verification.txt)（0.26 基线截图/真实回放 PCD/轨迹/测试与性能记录/APK 校验值）；Phase 1 证据见 [docs/evidence/phase1/README.md](docs/evidence/phase1/README.md)。
 
 ### 已知限制（如实）
 
-- 仅 Android 模拟器实测；iOS / Web / 桌面 / 鸿蒙未运行；vivo 真机未测。
+- 仅 Android 模拟器实测（0.26 基线；Phase 1 模拟器回归状态见上/证据）；iOS / Web / 桌面 / 鸿蒙未运行；vivo 真机未测；5M+ 未测。
+- Phase 1：固定网格不二次分裂超满单元；auto-cbrt 仅显式 opt-in；height/flat live 追加仍全量重建静态色表（默认 distance 路径才增量优化）；free-orbit live 追加冻结取景 bounds（首批框住；新远点可能视口外但数据/显示完整）；JIT/headless 计时存在 host 波动与偶发尖峰，**不等同设备 FPS**；未采 FrameTiming。
 - 第一人称依赖有效姿态与重力：旧图/无侧车/无重力保持自由 Orbit；live 在首个有效位姿到达前短暂为自由 Orbit。
-- 第一人称按标准透视视锥（near 0.08 m / far 300 m / 视口）裁剪相机后方、过近、过远或屏外点——数据/显示集/渲染列表/颜色缓冲仍完整，这些点不可见且不可拾取；相机原点处的坐标轴被近裁剪（第一人称通常无轴，Orbit 可见）。
+- 第一人称按标准透视视锥（near 0.08 m / far 300 m / 视口）裁剪相机后方、过近、过远或屏外点；AABB Chunk 剔除只减少提交/绘制——数据/显示集/base 点/全 display 颜色缓冲仍完整，提交且通过点级裁剪的点才计入 `visiblePointCount`；相机原点处的坐标轴被近裁剪（第一人称通常无轴，Orbit 可见）。
 - 第一人称单指拖动转自由 Orbit 时，使用当前锚点与默认 3× 取景（保持朝向；非 scale 无缝衔接）；`适配` 可恢复取景。
 - FOV 默认 65° 垂直（API 可配 35°–85°，无 UI）；Focus 半径默认 1.2 m（API 可调 0.1–10 m，无 UI 滑杆）；Focus 高亮为固定亮青，无动画过渡；远浅蓝在非常密的远点簇叠加时肉眼偏亮（单点仍为浅蓝、不透明）。
 - 回放默认 0.75× 为模拟器时序稳妥值；真机 1× 未验证；一次模拟器回放出现过跟踪丢失，重跑恢复。

@@ -81,7 +81,7 @@ dedupe removed the 2nd dynamic-colour pass (pose update refreshes 2→1, real
 bit-identical output; absolute refresh/Focus targets were **not** met on the
 current JIT host (see the report for actual numbers, environment and remaining
 bottlenecks: per-point distance/colour arithmetic, 120k-budget picking
-allocations, host JIT variance). Phase 1 Chunk/Frustum work is not started yet.
+allocations, host JIT variance). Phase 1 Chunk/Frustum/render-scheduling/anchor-consistency work is complete; see the next section and `docs/evidence/phase1/`.
 
 
 ## Phase 1 additions (P1-4 / P1-7 / P1-8)
