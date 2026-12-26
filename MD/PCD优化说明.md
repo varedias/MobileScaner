@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度）
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配）
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -196,6 +196,15 @@
 - **未做**：角度/面积/体积/截面（禁用占位）；sidecar/报告；平面/边缘/角点吸附、端点拖动；桌面 WASD；真机验证。
 - **测试**：+12 → **405 all pass**；analyze clean；format 116 files 0 changed；原 PCD 查看器 27 项回归全过；证据 `docs/evidence/phase2/p2-11-measure-crosshair/`。
 
+### 3.11 v0.31 — 实时建模查看器 vs 事后结果查看器分离；事后完整静态 + 冻结颜色；去除适配
+
+- **职责分离**：实时建模查看器（`LiveMappingPage` 内嵌 `PointCloudViewer`）只保留 Focus/显示/状态等实时功能，**不显示测量/漫游等事后功能**；测量（准星/漫游/长度）只在事后 `PcdViewerPage`。live 渲染仍保持 25k 稳定选点/frontier/sticky、动态相机距离色、fade/颜色过渡（`postViewMode` 默认 false，仅 PcdViewerPage 设 true）。live 测试新增断言 `pcd-viewer-measure`/`pcd-measure-*` 不存在。
+- **事后最完整静态数据**：`PointCloudViewerController.postViewMode`；静态非交互时 `_activeRenderBudget` = display 长度、`staticPointLimit` = display 长度，所有**视锥可见** display 点提交（无 25k LOD；保留 chunk 视锥剔除）；交互手势时仍 25k 预算；松手恢复全量。29,791 点网格测试：默认视图 26,381 visible → 静态 submitted 26,381（>25k）；交互 ≤25,000；松手 26,381。不修改 display/source/pick/selection/Focus。
+- **事后颜色冻结**：post 距离色首次刷新捕获 `_postColorCameraViewer`；之后 Orbit/缩放/平移/手势恢复均用冻结参考相机，不再随相机重算（`debugDynamicColorBuffer` 逐项不变）；Focus/颜色模式切换在冻结锚点下仍更新；数据加载/密度/模式切换重置锚点一次再冻结；高度/单色本来静态；live 动态颜色不变。
+- **去除适配**：PCD 查看器右下工具 4→3：工具/显示/全屏（`pcd-viewer-fit` 移除；`工具` 的选区/旋转中心/重载/数据概览保留）；live 窗口右侧 rail 只保留「显示」（`live-rail-fit` 移除）；`resetView` API 保留（测试直接调 controller.resetView 验证复位）。
+- **测试**：+1（v0.31 事后查看器）→ **406 pass**；PCD 27、live 34、measure 6 更新后全过；analyze clean；format 116 files 0 changed；证据 `docs/evidence/phase2/p2-13-post-view-separation/`。
+- **限制**：静态全量在 111k/509k/1M 的真机帧时/内存未测（用户要求最完整；若过大可后续加开关/上限）；不关闭视锥剔除；冻结锚定首次/切模式相机；live 25k/动态颜色/fade 未变。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -235,7 +244,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **405 tests all pass**（393 + v0.30 选点/测量 12 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **406 tests all pass**（405 + v0.31 post-view 1 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -268,6 +277,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **事后查看 v0.31**：完整静态=全部视锥可见点（屏外点转动即现）；未真机测 509k/1M 静态全量；颜色冻结锚定首次/切模式相机；live 渲染未变；适配 UI 已移除、resetView API 保留。
 - **选点/测量 v0.30**：仅两点长度；记录仅会话内（未持久化/导出）；测量进入关 Focus/清选区，退出不恢复；未做平面/边缘吸附/端点拖动/桌面 WASD；放大镜仅半径内候选；候选 90ms 防抖；未真机验证/无截图；1M 级候选耗时未基准。
 - **快速出 PCD v0.29**：仅录包；8× 已禁用改为 2× + 停止前排空（仍需真机复测）；取消保留部分 PCD；进度为回放发送包数；实时采集不在范围；无截图。
 - **UI v0.27/v0.28**：全屏不再有跟随位姿/状态/适配/回放速度入口（窗口模式保留）；**live 保留/恢复 Focus**（v0.28 更正；PCD 同样保留）；视野模式固定默认 5m（无 UI 选项）；停止并保存：全屏右下角悬浮（窗口模式仍在左侧 HUD 底部）；蓝线跟随环已删除；未跑真机/截图，需用户体感确认。

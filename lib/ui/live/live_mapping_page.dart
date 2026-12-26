@@ -53,7 +53,7 @@ enum _LiveOverlay { display, status, result }
 ///  * **Windowed active/terminal** (`fullscreen == false`, e.g. after 退出全屏):
 ///    the regular left control card (HUD / terminal dock) beside the viewer
 ///    card, with a 全屏 button (`live-enter-fullscreen`) to re-enter fullscreen.
-///    The 适配 / 显示 rail sits on the viewer card. During an active replay the
+///    The 显示 rail sits on the viewer card (适配 removed). During an active replay the
 ///    HUD offers the same 回放速度 chips as the fullscreen 控制 panel.
 ///
 /// `onExitFullscreen` / `onEnterFullscreen` are wired by AppShell (which hides
@@ -659,13 +659,10 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
             Positioned(
               right: 8,
               bottom: 8,
-              child: _ViewerRail(
-                onFit: viewer.resetView,
-                onDisplay: _openDisplay,
-              ),
+              child: _ViewerRail(onDisplay: _openDisplay),
             ),
           // Analysis toolbar — bottom-left inside the viewer card. Reserve the
-          // bottom-right strip for the 适配 / 显示 rail (172 logical px incl.
+          // bottom-right strip for the 显示 rail (172 logical px incl.
           // 1.3× text) so the two never collide; the bar wraps internally.
           if (showAnalysis)
             Positioned(
@@ -1288,12 +1285,12 @@ class _ExitFullscreenButton extends StatelessWidget {
   }
 }
 
-/// Compact white floating rail on the black canvas (windowed layout): 适配
-/// (reset camera) and 显示 (display settings overlay).
+/// Compact white floating rail on the black canvas (windowed layout): 显示
+/// (display settings overlay) only. 「适配」 was removed per user request; the
+/// live viewer stays centred on 聚焦 + 显示/状态 controls.
 class _ViewerRail extends StatelessWidget {
-  const _ViewerRail({required this.onFit, required this.onDisplay});
+  const _ViewerRail({required this.onDisplay});
 
-  final VoidCallback onFit;
   final VoidCallback onDisplay;
 
   @override
@@ -1310,14 +1307,6 @@ class _ViewerRail extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _RailButton(
-            buttonKey: const ValueKey<String>('live-rail-fit'),
-            icon: Icons.center_focus_strong_rounded,
-            label: '适配',
-            semanticLabel: '适配视角：重置相机并将旋转中心归零',
-            onTap: onFit,
-          ),
-          Container(width: 1, height: 18, color: PtColors.border),
           _RailButton(
             buttonKey: const ValueKey<String>('live-rail-display'),
             icon: Icons.tune_rounded,

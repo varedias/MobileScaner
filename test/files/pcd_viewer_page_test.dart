@@ -17,7 +17,6 @@ import 'package:pointtrail_flutter/viewer/viewer_color_pipeline.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 
 const ValueKey<String> _displayKey = ValueKey<String>('pcd-viewer-display');
-const ValueKey<String> _fitKey = ValueKey<String>('pcd-viewer-fit');
 const ValueKey<String> _mapToolsKey = ValueKey<String>('pcd-viewer-map-tools');
 const ValueKey<String> _mapToolsPanelKey = ValueKey<String>(
   'pcd-viewer-map-tools-panel',
@@ -284,6 +283,17 @@ Future<void> _waitForOutcome(WidgetTester tester) async {
   fail('点云加载在 800ms 内未完成');
 }
 
+/// v0.31: the 适配 button was removed from the PCD viewer. Tests that used it
+/// to reset the camera call the controller API directly (the same resetView
+/// behaviour remains available programmatically / by double-tap pivot etc.).
+Future<void> _resetView(WidgetTester tester) async {
+  tester
+      .widget<PointCloudViewer>(find.byType(PointCloudViewer))
+      .controller
+      .resetView();
+  await tester.pump();
+}
+
 /// 打开「显示设置」浮窗（`显示` 工具）：只含显示控制 + 密度 + 恢复默认。
 Future<void> _openOverlay(WidgetTester tester) async {
   await tester.tap(find.byKey(_displayKey));
@@ -352,9 +362,7 @@ Offset? _pickFocusPoint(
   final bar = barFinder.evaluate().isEmpty
       ? Rect.zero
       : tester.getRect(barFinder);
-  final toolTop = tester
-      .getRect(find.byKey(const ValueKey<String>('pcd-viewer-fit')))
-      .top;
+  final toolTop = tester.getRect(find.byKey(_mapToolsKey)).top;
   final anchor = Offset(
     canvas.left + canvas.width * 0.60,
     canvas.top + canvas.height * 0.42,
@@ -524,8 +532,8 @@ void main() {
       findsNothing,
     );
 
-    // 右下角常驻工具簇：适配 · 工具 · 显示 · 全屏 四枚直接可见，无需先开菜单
-    // 或面板。v0.21 起查看器移除「分享」按钮（文件分享保留在「文件」页）。
+    // 右下角常驻工具簇：工具 · 显示 · 全屏 三枚直接可见，无需先开菜单
+    // 或面板。v0.31 按用户要求移除「适配」；v0.21 起移除「分享」。
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.textContaining('近 '), findsNothing);
     expect(find.textContaining('远 '), findsNothing);
@@ -535,7 +543,6 @@ void main() {
     );
     expect(find.text('分享'), findsNothing);
     const toolKeys = <String>[
-      'pcd-viewer-fit',
       'pcd-viewer-map-tools',
       'pcd-viewer-display',
       'pcd-viewer-fullscreen',
@@ -544,20 +551,20 @@ void main() {
       final finder = find.byKey(ValueKey<String>(key));
       expect(finder, findsOneWidget, reason: key);
       final rect = tester.getRect(finder);
-      // 四个工具都在右下角（800×360 屏幕内、y 超过中线、x 在右半屏）。
+      // 工具都在右下角（800×360 屏幕内、y 超过中线、x 在右半屏）。
       expect(rect.right, lessThanOrEqualTo(800), reason: '$key right');
       expect(rect.bottom, lessThanOrEqualTo(360), reason: '$key bottom');
       expect(rect.left, greaterThan(340), reason: '$key left');
       expect(rect.top, greaterThan(250), reason: '$key top');
     }
-    // 右下工具簇只有 4 个按钮（适配 / 工具 / 显示 / 全屏），没有分享。
-    expect(find.byType(CapturePillButton), findsNWidgets(4));
-    expect(find.text('适配'), findsOneWidget);
+    // 右下工具簇只有 3 个按钮（工具 / 显示 / 全屏），没有适配/分享。
+    expect(find.byType(CapturePillButton), findsNWidgets(3));
+    expect(find.text('适配'), findsNothing);
     expect(find.text('工具'), findsOneWidget);
     expect(find.text('显示'), findsOneWidget);
     expect(find.text('全屏'), findsOneWidget);
     expect(find.text('退出全屏'), findsNothing);
-    // 工具 / 显示 为主色蓝胶囊；适配 / 全屏为白底。
+    // 工具 / 显示 为主色蓝胶囊；全屏为白底。
     final toolsMaterial = tester.widget<Material>(
       find
           .descendant(
@@ -577,12 +584,6 @@ void main() {
           .first,
     );
     expect(displayMaterial.color, const Color(0xFF005B8F));
-    final fitMaterial = tester.widget<Material>(
-      find
-          .descendant(of: find.byKey(_fitKey), matching: find.byType(Material))
-          .first,
-    );
-    expect(fitMaterial.color, const Color(0xFFFFFFFF));
 
     // v0.26 左下角分析条：只剩 聚焦（覆盖 / 热力已彻底移除）；无侧车 / 无位姿
     // → 无「回到第一人称」/「回到设备视角」；位于右下四工具行上方、不重叠；
@@ -849,7 +850,7 @@ void main() {
       // 「数据概览」只剩页面顶部卡片（浮窗内不再有同名 section）。
       expect(find.text('数据概览'), findsOneWidget);
       // 面板打开时右下工具暂时让位给面板，关闭后恢复。
-      expect(find.byKey(_fitKey), findsNothing);
+      expect(find.byKey(_mapToolsKey), findsNothing);
       expect(find.byKey(_mapToolsKey), findsNothing);
       // 面板停靠在右侧（横屏），不覆盖左侧画布。
       final panelRect = tester.getRect(find.byKey(_overlayKey));
@@ -866,7 +867,6 @@ void main() {
       expect(find.byType(PcdViewerPage), findsOneWidget);
       // 面板关闭后右下工具簇恢复可见（适配 · 工具 · 显示 · 全屏）。
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -1080,7 +1080,7 @@ void main() {
     await tester.pump();
     expect(controller.pivotViewer.length, greaterThan(0));
 
-    await tester.tap(find.byKey(_fitKey));
+    await _resetView(tester);
     await tester.pump(const Duration(milliseconds: 100));
     expect(controller.rotationX, kViewerInitialRotationX);
     expect(controller.rotationY, kViewerInitialRotationY);
@@ -1134,7 +1134,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 60));
       expect(controller.userScale, 7.5);
-      await tester.tap(find.byKey(_fitKey));
+      await _resetView(tester);
       await tester.pump(const Duration(milliseconds: 100));
       expect(controller.userScale, kViewerDefaultUserScale);
       expect(controller.userScale, isNot(1.0));
@@ -1179,7 +1179,7 @@ void main() {
     expect(find.byType(PointCloudViewer), findsOneWidget);
     expect(find.byKey(_legendKey), findsNothing);
     expect(find.byKey(_displayKey), findsNothing, reason: '无数据时不显示显示设置入口');
-    expect(find.byKey(_fitKey), findsNothing);
+    expect(find.byKey(_mapToolsKey), findsNothing);
     // 概览卡在无数据时隐藏。
     expect(
       find.byKey(const ValueKey<String>('pcd-viewer-overview')),
@@ -1458,7 +1458,6 @@ void main() {
       expect(find.byKey(_backKey), findsNothing);
       expect(find.text('退出全屏'), findsOneWidget);
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -1494,7 +1493,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('回到第一人称'), findsNothing);
-      final toolTop = tester.getRect(find.byKey(_fitKey)).top;
+      final toolTop = tester.getRect(find.byKey(_mapToolsKey)).top;
       final a0 = tester.getRect(analysisFinder);
       expect(a0.left, greaterThanOrEqualTo(0));
       expect(a0.right, lessThanOrEqualTo(800));
@@ -1620,7 +1619,6 @@ void main() {
         .painter;
     expect(painterBefore, isNotNull);
     for (final key in const <String>[
-      'pcd-viewer-fit',
       'pcd-viewer-map-tools',
       'pcd-viewer-display',
       'pcd-viewer-fullscreen',
@@ -1665,7 +1663,6 @@ void main() {
     expect(find.text('退出全屏'), findsOneWidget);
     expect(find.text('全屏'), findsNothing);
     for (final key in const <String>[
-      'pcd-viewer-fit',
       'pcd-viewer-map-tools',
       'pcd-viewer-display',
       'pcd-viewer-fullscreen',
@@ -1770,7 +1767,7 @@ void main() {
     expect(panelRect.left, greaterThan(300));
     expect(panelRect.height, greaterThan(320));
     // 面板打开期间：工具让位、仍处于全屏（顶栏 / 概览保持隐藏）。
-    expect(find.byKey(_fitKey), findsNothing);
+    expect(find.byKey(_mapToolsKey), findsNothing);
     expect(find.byKey(_backKey), findsNothing);
     expect(find.byKey(_overviewKey), findsNothing);
     expect(find.byKey(_legendKey), findsNothing);
@@ -1822,7 +1819,6 @@ void main() {
     expect(find.byKey(_overviewKey), findsNothing);
     expect(find.text('退出全屏'), findsOneWidget);
     for (final key in const <String>[
-      'pcd-viewer-fit',
       'pcd-viewer-map-tools',
       'pcd-viewer-display',
       'pcd-viewer-fullscreen',
@@ -1920,7 +1916,7 @@ void main() {
     expect(find.byKey(_backKey), findsNothing);
     expect(find.byKey(_overviewKey), findsNothing);
     expect(find.text('退出全屏'), findsOneWidget);
-    expect(find.byKey(_fitKey), findsOneWidget);
+    expect(find.byKey(_mapToolsKey), findsOneWidget);
     expect(find.byKey(_mapToolsKey), findsOneWidget);
     expect(find.text('地图工具'), findsNothing);
 
@@ -1938,7 +1934,7 @@ void main() {
     expect(find.byKey(_backKey), findsNothing);
     expect(find.byKey(_overviewKey), findsNothing);
     expect(find.text('退出全屏'), findsOneWidget);
-    expect(find.byKey(_fitKey), findsOneWidget);
+    expect(find.byKey(_mapToolsKey), findsOneWidget);
 
     // 返回 #2：退出全屏；不离开页面，顶栏 / 概览 / 「全屏」恢复。
     await tester.binding.handlePopRoute();
@@ -2084,7 +2080,6 @@ void main() {
         isTrue,
       );
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -2120,7 +2115,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 60));
       expect(controller.userScale, 7.5);
-      await tester.tap(find.byKey(_fitKey));
+      await _resetView(tester);
       await tester.pump(const Duration(milliseconds: 100));
       expect(controller.userScale, kViewerDefaultUserScale);
       expect(controller.rotationX, kViewerInitialRotationX);
@@ -2294,7 +2289,6 @@ void main() {
         const Rect.fromLTWH(0, 0, 800, 360),
       );
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -2824,7 +2818,6 @@ void main() {
 
       // 默认：四枚工具（适配 · 工具 · 显示 · 全屏）；不打开任何浮窗。
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -2844,7 +2837,6 @@ void main() {
       expect(find.text('显示设置'), findsNothing);
       expect(find.byType(PointCloudViewer), findsOneWidget);
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -2947,7 +2939,6 @@ void main() {
       expect(find.byType(MapToolsPanel), findsNothing);
       expect(find.byType(PcdViewerPage), findsOneWidget);
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -3026,7 +3017,6 @@ void main() {
       expect(controller.selectionModeEnabled, isTrue);
       expect(controller.hasSelection, isFalse);
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -4031,12 +4021,11 @@ void main() {
       expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
       // 右下四工具仍在（CapturePillButton 恰 4；分析条胶囊是独立组件），
       // 分析条在工具行上方、不重叠。
-      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.byType(CapturePillButton), findsNWidgets(3));
       final barRect = tester.getRect(
         find.byKey(const ValueKey<String>('viewer-analysis-bar')),
       );
       for (final key in const <String>[
-        'pcd-viewer-fit',
         'pcd-viewer-map-tools',
         'pcd-viewer-display',
         'pcd-viewer-fullscreen',
@@ -4356,7 +4345,7 @@ void main() {
       expect(find.text('回到第一人称'), findsNothing);
       expect(find.text('回到设备视角'), findsNothing);
       expect(find.textContaining('%'), findsNothing);
-      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.byType(CapturePillButton), findsNWidgets(3));
       final barRect0 = tester.getRect(
         find.byKey(const ValueKey<String>('viewer-analysis-bar')),
       );
@@ -4670,7 +4659,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 60));
       expect(controller.firstPersonActive, isTrue);
-      await tester.tap(find.byKey(_fitKey));
+      await _resetView(tester);
       await tester.pump(const Duration(milliseconds: 100));
       expect(controller.userScale, kViewerDefaultUserScale);
       expect(controller.translation, Offset.zero);
@@ -4706,7 +4695,7 @@ void main() {
         userScale: 5.5,
       );
       await tester.pump(const Duration(milliseconds: 60));
-      await tester.tap(find.byKey(_fitKey));
+      await _resetView(tester);
       await tester.pump(const Duration(milliseconds: 100));
       expect(
         controller.firstPersonActive,
@@ -4874,7 +4863,7 @@ void main() {
         find.byKey(const ValueKey<String>('viewer-coverage-toggle')),
         findsNothing,
       );
-      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.byType(CapturePillButton), findsNWidgets(3));
       expect(find.textContaining('%'), findsNothing);
       expect(tester.takeException(), isNull);
 
@@ -4955,7 +4944,7 @@ void main() {
         findsNothing,
       );
       expect(find.textContaining('热力'), findsNothing);
-      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.byType(CapturePillButton), findsNWidgets(3));
       expect(find.textContaining('%'), findsNothing);
       expect(controller.loads, 3);
       expect(tester.takeException(), isNull);
@@ -5039,7 +5028,7 @@ void main() {
         findsNothing,
       );
       expect(find.textContaining('热力'), findsNothing);
-      expect(find.byType(CapturePillButton), findsNWidgets(4));
+      expect(find.byType(CapturePillButton), findsNWidgets(3));
       expect(find.textContaining('%'), findsNothing);
       expect(controller.loads, 4);
       expect(tester.takeException(), isNull);
@@ -5091,7 +5080,7 @@ void main() {
         const ValueKey<String>('viewer-analysis-bar'),
       );
       expect(barFinder, findsOneWidget);
-      final toolTop = tester.getRect(find.byKey(_fitKey)).top;
+      final toolTop = tester.getRect(find.byKey(_mapToolsKey)).top;
       final bar0 = tester.getRect(barFinder);
       expect(bar0.left, greaterThanOrEqualTo(0));
       expect(bar0.right, lessThanOrEqualTo(800));
@@ -5156,7 +5145,7 @@ void main() {
   );
 
   testWidgets(
-    '四工具布局：914×411 与 1280×720 + 1.3× 字体下 适配 · 工具 · 显示 · 全屏 均在右下、不溢出；工具 / 显示浮窗右侧停靠；显示浮窗滚到底（恢复默认）含透视投影行不溢出且可切透视',
+    '三工具布局：914×411 与 1280×720 + 1.3× 字体下 工具 · 显示 · 全屏 均在右下、不溢出；工具 / 显示浮窗右侧停靠；显示浮窗滚到底（恢复默认）含透视投影行不溢出且可切透视',
     (tester) async {
       final file = _writePcd(sandbox, 'layout.pcd', points: 6);
       addTearDown(tester.view.resetPhysicalSize);
@@ -5186,9 +5175,8 @@ void main() {
         expect(tester.takeException(), isNull);
         final w = spec.size.width;
         final h = spec.size.height;
-        expect(find.byType(CapturePillButton), findsNWidgets(4));
+        expect(find.byType(CapturePillButton), findsNWidgets(3));
         for (final key in const <String>[
-          'pcd-viewer-fit',
           'pcd-viewer-map-tools',
           'pcd-viewer-display',
           'pcd-viewer-fullscreen',
@@ -5207,7 +5195,7 @@ void main() {
           );
           expect(rect.bottom, lessThanOrEqualTo(h), reason: '$key bottom @$h');
         }
-        expect(tester.takeException(), isNull, reason: '四工具 @$w×$h 不应溢出');
+        expect(tester.takeException(), isNull, reason: '三工具 @$w×$h 不应溢出');
 
         // v0.26：左下分析条只剩 聚焦（热力 / 覆盖图例已移除）在屏内、位于
         // 右下工具行上方；聚焦状态卡展开后仍不溢出 / 不重叠、无百分比。
@@ -5230,9 +5218,7 @@ void main() {
           findsNothing,
         );
         expect(find.text('回到第一人称'), findsNothing);
-        final toolTop = tester
-            .getRect(find.byKey(const ValueKey<String>('pcd-viewer-fit')))
-            .top;
+        final toolTop = tester.getRect(find.byKey(_mapToolsKey)).top;
         final bar0 = tester.getRect(analysisFinder);
         expect(bar0.left, greaterThanOrEqualTo(0));
         expect(bar0.right, lessThanOrEqualTo(w));
@@ -5351,7 +5337,7 @@ void main() {
         await tester.tapAt(Offset(40, h * 0.55));
         await _waitOverlayClosed(tester);
         expect(find.byKey(_mapToolsKey), findsOneWidget);
-        expect(find.byType(CapturePillButton), findsNWidgets(4));
+        expect(find.byType(CapturePillButton), findsNWidgets(3));
         expect(tester.takeException(), isNull);
       }
     },

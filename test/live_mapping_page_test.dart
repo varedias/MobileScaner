@@ -992,8 +992,15 @@ void main() {
         expect(_k('live-waiting-radar'), findsNothing);
         expect(_k('capture-viewer-canvas'), findsOneWidget);
         expect(_k('legend-card'), findsNothing);
-        expect(_k('live-rail-fit'), findsOneWidget);
+        // v0.31: 适配 removed from the live viewer rail; only 显示 remains.
+        expect(_k('live-rail-fit'), findsNothing);
+        expect(find.text('适配'), findsNothing);
         expect(_k('live-rail-display'), findsOneWidget);
+        // Live modeling viewer never shows measurement/post-result tools
+        // (measure lives only in the post-result PcdViewerPage).
+        expect(_k('pcd-viewer-measure'), findsNothing);
+        expect(_k('pcd-measure-window'), findsNothing);
+        expect(_k('pcd-measure-overlay'), findsNothing);
 
         // Capture stats line in the status panel (archive counters are tested
         // separately).
@@ -1076,7 +1083,7 @@ void main() {
     );
 
     _liveTest(
-      'snapshot feed loads viewer + trajectory (no legend / no distance hint box); 显示 settings: 距离着色(default)/高度着色/单色 → 轨迹 switch → density chips (no budget) → 适配 resets camera',
+      'snapshot feed loads viewer + trajectory (no legend / no distance hint box); 显示 settings: 距离着色(default)/高度着色/单色 → 轨迹 switch → density chips (no budget) → 适配 removed (只保留显示)',
       (tester, h) async {
         // Native trajectory CSV (best-effort path overlay; polled while capturing).
         File(
@@ -1292,22 +1299,14 @@ void main() {
         expect(_k('legend-card'), findsNothing);
         expect(find.textContaining('距离着色'), findsNothing);
 
-        // 适配 = viewer.resetView; silent.
-        viewer.camera.update(
-          rotationX: 33,
-          rotationY: 210,
-          translation: const Offset(8, -4),
-          userScale: 2.0,
-        );
-        await tester.pump();
-        await _tapKey(tester, 'live-rail-fit');
-        expect(viewer.rotationX, kViewerInitialRotationX);
-        expect(viewer.rotationY, kViewerInitialRotationY);
-        expect(viewer.rotationZ, 0);
-        expect(viewer.translation, Offset.zero);
-        expect(viewer.userScale, kViewerDefaultUserScale);
+        // v0.31: 适配 removed from the live viewer rail; resetView stays a
+        // programmatic controller API only (no UI button / no SnackBar).
+        expect(_k('live-rail-fit'), findsNothing);
+        expect(find.text('适配'), findsNothing);
+        expect(_k('live-rail-display'), findsOneWidget);
+        expect(_k('pcd-viewer-measure'), findsNothing);
         expect(viewer.hasData, isTrue);
-        expect(find.byType(SnackBar), findsNothing, reason: '适配 is silent');
+        expect(find.byType(SnackBar), findsNothing);
       },
     );
 
@@ -1418,8 +1417,9 @@ void main() {
         expect(_k('live-dock-speed-0.5'), findsNothing);
         expect(find.text('回放速度'), findsNothing);
         expect(_k('live-hud-panel'), findsNothing);
-        expect(_k('live-rail-fit'), findsOneWidget);
+        expect(_k('live-rail-fit'), findsNothing);
         expect(_k('live-rail-display'), findsOneWidget);
+        expect(_k('pcd-viewer-measure'), findsNothing);
         expect(_k('legend-card'), findsNothing);
         expect(_k('live-status-button'), findsOneWidget);
 

@@ -349,6 +349,18 @@ class PointCloudViewerController extends ChangeNotifier {
   bool _disposed = false;
   int _loadSeq = 0;
 
+  // v0.31 post-result viewer mode (PcdViewerPage only; live mapping leaves
+  // this false):
+  //  * static (non-interacting) frames submit the FULL display set — no 25k
+  //    render-only LOD; only interaction frames keep the 25k gesture budget
+  //    ("移动的时候不显示那么多点" is allowed).
+  //  * distance colouring is frozen to the reference camera captured on the
+  //    first colour pass; camera orbit/zoom/pan never recolour it, so the
+  //    point cloud colours stay stable while inspecting the result. Focus /
+  //    colour-mode changes still refresh (at the same frozen reference).
+  bool _postViewMode = false;
+  vm.Vector3? _postColorCameraViewer;
+
   /// True while points are being appended incrementally from the native
   /// preview stream (smooth live rendering) rather than loaded from a PCD file.
   bool _livePreview = false;
@@ -446,6 +458,21 @@ class PointCloudViewerController extends ChangeNotifier {
   Stream<String> get messages => _messages.stream;
 
   ViewerSettings get settings => _settings;
+
+  /// True for the post-result PCD viewer (`PcdViewerPage`): full static data +
+  /// frozen camera-distance colours; interaction keeps the gesture LOD budget.
+  bool get postViewMode => _postViewMode;
+
+  /// Switches the post-result viewer rendering policy. Live mapping keeps false
+  /// (its existing 25k stable-lod + dynamic live colours are unchanged).
+  void setPostViewMode(bool enabled) {
+    if (_disposed || _postViewMode == enabled) return;
+    _postViewMode = enabled;
+    _postColorCameraViewer = null;
+    _resetDynamicColorState();
+    _refreshActive();
+    _safeNotify(scene: true);
+  }
 
   /// Capture camera controller (rotation / translation / userScale). Also keeps
   /// `scale` in sync with ditredi's `modelScale * viewScale * userScale`.
@@ -656,9 +683,16 @@ class PointCloudViewerController extends ChangeNotifier {
       ? _renderScheduler.plan.submittedPointCount
       : _fallbackSubmittedPointCount();
 
-  int get _activeRenderBudget => _isInteracting
-      ? kViewerInteractionPointLimit
-      : kViewerStaticRenderPointLimit;
+  int get _activeRenderBudget {
+    if (_isInteracting) return kViewerInteractionPointLimit;
+    if (_postViewMode) {
+      // Post-result viewer: show the most complete static data set. No 25k
+      // render-only LOD when the camera is at rest; while moving, the normal
+      // interaction budget still applies (fewer points during gestures).
+      return math.max(1, _displayPoints.length);
+    }
+    return kViewerStaticRenderPointLimit;
+  }
 
   int _fallbackStrideFor(int base) {
     final budget = _activeRenderBudget;
@@ -2178,7 +2212,9 @@ class PointCloudViewerController extends ChangeNotifier {
       frustum: frustum,
       interacting: _isInteracting,
       interactionPointLimit: kViewerInteractionPointLimit,
-      staticPointLimit: kViewerStaticRenderPointLimit,
+      staticPointLimit: _postViewMode
+          ? math.max(1, _displayPoints.length)
+          : kViewerStaticRenderPointLimit,
       selectedMask: _selectedMask,
       // P2.7: live-follow only — hold recently visible chunks for a few plan
       // updates (culling hysteresis). Static Orbit/post first-person keep
@@ -2255,6 +2291,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
   void _resetDynamicColorState() {
     _cancelLiveColorRefresh();
+    _postColorCameraViewer = null;
     _resetRenderSmoothingState();
     _colorValidLength = 0;
     _dynamicColorBuffer = null;
@@ -2766,8 +2803,16 @@ class PointCloudViewerController extends ChangeNotifier {
       _dynamicColorsGloballyInvalid = true;
       return;
     }
-    final camera = cameraWorldPositionViewer;
+    var camera = cameraWorldPositionViewer;
     final useCameraDistance = _settings.colorMode == ViewerColorMode.distance;
+    if (_postViewMode && useCameraDistance) {
+      // Post-result viewer: camera-distance colours are anchored to the first
+      // reference camera and never follow orbit/zoom/pan. Later refresh calls
+      // (including camera moves and interaction restore) therefore compute the
+      // same palette → colours stay stable; Focus still modulates on top.
+      _postColorCameraViewer ??= vm.Vector3.copy(camera);
+      camera = _postColorCameraViewer!;
+    }
     final poseForward = poseCameraActive
         ? firstPersonCameraPose?.forward
         : null;

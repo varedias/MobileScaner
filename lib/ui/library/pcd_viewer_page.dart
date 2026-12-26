@@ -41,7 +41,7 @@ enum _ViewerPanel { display, mapTools }
 ///    显示，显示设置中只保留 3 种：`距离着色`（默认）/ `高度着色` / `单色`
 ///    （0.25 的独立「相机距离」已并入距离着色，不再有该选项 / 芯片）；
 ///  * 右下角常驻浮动工具簇（窗口 / 全屏两种模式同一位置）：
-///    `适配`（白，resetView）、`工具`（蓝，打开「地图工具」浮窗）、`显示`
+///    `工具`（蓝，打开「地图工具」浮窗）、`显示`
 ///    （蓝，打开「显示设置」浮窗）、`全屏` / `退出全屏`（白）—— 分享保持
 ///    移除（文件分享保留在「文件」页）；无需先开菜单即可直接操作；
 ///  * v0.22 拆分为两个互斥的非模态 [OverlayPanel] 浮窗（右侧停靠，全屏下
@@ -72,7 +72,7 @@ enum _ViewerPanel { display, mapTools }
 ///    来源），但 `pivot` / `cameraWorldPosition` 都在原点（`firstPersonAtOrigin`）。
 ///    单指拖动会交还自由 Orbit 相机（原点 pivot / 全局边界 / 正交默认 /
 ///    3.0×），分析条出现 `回到第一人称`；点它 → `setFollowEnabled(true)` →
-///    原点第一人称（透视默认开）；`适配` 在第一人称回原点 + 3.0× 并保持
+///    原点第一人称（透视默认开）；
 ///    第一人称，在自由 Orbit 走旧行为。旧 12 列侧车 / 无侧车 / 无效位姿 →
 ///    不激活，保持原自由 Orbit 全局 3.0× 正交视角（旧地图仍有轨迹线，但
 ///    无第一人称 / 无「回到第一人称」）。重新加载时按新侧车重新判定，旧
@@ -149,6 +149,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         widget.controller ??
         PointCloudViewerController(parser: PcdFileParser());
     _ownsViewer = widget.controller == null;
+    // v0.31: post-result viewer policy — complete static display + frozen
+    // camera-distance colours; interaction keeps the gesture LOD budget.
+    // Live mapping uses its own controller and never enables post mode.
+    _viewer.setPostViewMode(true);
     final explicit = widget.fileName?.trim() ?? '';
     _title = explicit.isNotEmpty ? explicit : fileNameOf(widget.filePath);
     _messageSub = _viewer.messages.listen(_onViewerMessage);
@@ -954,7 +958,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 
   /// 右下角常驻浮动工具簇（窗口 / 全屏同一位置）：
-  /// `适配` · `工具` · `显示` · `全屏` / `退出全屏`（4 个；分享保持移除）。
+  /// `工具` · `显示` · `全屏` / `退出全屏`（3 个；适配已按用户要求移除，分享保持移除）。
   /// 直接可见、无需先开菜单；用 [Wrap] 在极窄 / 大字体下自动换行并保持
   /// 右对齐，避免横向溢出。`工具` 打开「地图工具」浮窗，`显示` 打开只含
   /// 显示控制的「显示设置」浮窗。
@@ -971,15 +975,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
           spacing: 8,
           runSpacing: 8,
           children: <Widget>[
-            CapturePillButton(
-              key: const ValueKey<String>('pcd-viewer-fit'),
-              label: '适配',
-              icon: Icons.fit_screen_rounded,
-              tone: CaptureButtonTone.surface,
-              height: 40,
-              radius: 14,
-              onPressed: c.resetView,
-            ),
             CapturePillButton(
               key: const ValueKey<String>('pcd-viewer-map-tools'),
               label: '工具',

@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）。** 全量测试最终 **405 pass**（v0.29 后 393；v0.30 选点/测量 +12 → 405），format 116 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）。** 全量测试最终 **406 pass**（v0.30 后 405；v0.31 post-view 分离 +1 → 406），format 116 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -125,6 +125,15 @@
 - **长度**：`lib/measure/measure_geometry.dart`（3D 直线距离 + 水平 + 带符号高差 + 坡度%；`upSource` 轨迹重力优先→源 +Z；NaN/零向量/重复点安全）；浮窗结果 `长度 N · X.XXX m` + 详情 + 草稿预览 + 记录列表；未持久化（会话内）。
 - **测试**：+12 → **405 pass**（geometry 5、候选 API 2、widget 5：完整 5.000/2.236 m、无候选、多候选换一个、800×360@1.3、漫游飞行）；既有测试 0 改动；PCD 查看器原 27 项回归全过；analyze clean；format 116 files 0 changed；证据 `p2-11-measure-crosshair/README.md` + logs。
 - **未做/限制**：仅长度；未持久化/导出；测量时 Focus 状态不自动恢复；未做平面/边缘/角点吸附、端点拖动；漫游仅触屏 D-pad+拖动（无桌面 WASD）；精调只降速；无真机验证/截图/golden；1M 候选性能未单独基准；快速点选未单独 widget 测试。
+
+## 13. v0.31 — 实时建模查看器 vs 事后结果查看器分离；事后完整静态 + 颜色冻结；去除适配（用户 23:47）
+
+- **分离**：测量/漫游只在事后 `PcdViewerPage`；live 内嵌查看器只保留 Focus/显示/状态等（新增 live 断言无 `pcd-viewer-measure`/`pcd-measure-*`；测量入口本来只在 PcdViewerPage）；live 渲染仍用 25k 稳定选点/动态颜色/fade（不设 postViewMode）。
+- **事后 `postViewMode`**（`PointCloudViewerController.setPostViewMode`，仅 PcdViewerPage 启用）：静态非交互时 budget=完整 display 长度，所有**视锥可见**点全提交（无 25k LOD；chunk frustum 剔除仍保留）；交互手势期间仍 25k 预算，松手恢复全量。测试：29,791 display / 26,381 visible；静态 submitted=26,381；交互 ≤25k；松手 26,381。
+- **颜色冻结**：post 距离色以首次/切模式参考相机 `_postColorCameraViewer` 冻结；Orbit/缩放/平移/手势恢复不再重算变色；Focus/颜色模式切换仍更新（同一冻结锚点）；高度/单色静态不变；live 动态颜色/节拍/fade 不变。测试：旋转后/交互中/交互后 `debugDynamicColorBuffer` 逐项相等。
+- **适配移除**：PCD 查看器工具簇 4→3（`pcd-viewer-fit` 移除：工具/显示/全屏）；live 窗口 rail 只保留显示（`live-rail-fit` 移除）；`resetView` API 保留（测试 `_resetView` 直接调 controller）；PCD 测试 27 项、live 34 项更新后全过。
+- **测试**：+1 post-view 测试 → **406 pass**；analyze clean；format 116 files 0 changed；证据 `p2-13-post-view-separation/README.md` + logs。
+- **限制**：静态全量在 111k/509k/1M 的真机性能未测；不关闭视锥剔除；颜色冻结锚定首次/切模式相机；resetView API 保留；未真机/无截图。
 
 ## 8. 归档
 

@@ -7,6 +7,7 @@ import 'package:pointtrail_flutter/measure/measure_geometry.dart';
 import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../support/fake_pcd_parser.dart';
@@ -254,7 +255,9 @@ void main() {
       expect(_k('pcd-measure-overlay'), findsNothing);
       expect(_k('pcd-viewer-measure'), findsOneWidget);
       expect(_k('viewer-focus-toggle'), findsOneWidget);
-      expect(_k('pcd-viewer-fit'), findsOneWidget);
+      expect(_k('pcd-viewer-fit'), findsNothing, reason: '适配 removed v0.31');
+      expect(_k('pcd-viewer-map-tools'), findsOneWidget);
+      expect(_k('pcd-viewer-display'), findsOneWidget);
       expect(controller.freeFlyActive, isFalse);
       expect(tester.takeException(), isNull);
       await _flushSnackBars(tester);
@@ -467,6 +470,97 @@ void main() {
     await _tapKey(tester, 'overlay-close');
     expect(_k('pcd-measure-window'), findsNothing);
     expect(_k('viewer-focus-toggle'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+  testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
+    tester,
+  ) async {
+    // 31×31×31 grid at 0.1 m spacing → 29,791 distinct 0.08 m voxels.
+    final points = <List<double>>[];
+    for (var i = 0; i < 29791; i++) {
+      points.add(<double>[
+        (i % 31) * 0.1,
+        ((i ~/ 31) % 31) * 0.1,
+        (i ~/ 961) * 0.1,
+      ]);
+    }
+    final h = await _pumpViewer(tester, points);
+    final c = h.controller;
+
+    // Post-result policy is enabled for PcdViewerPage.
+    expect(c.postViewMode, isTrue);
+    expect(c.displayPointCount, greaterThan(kViewerStaticRenderPointLimit));
+    expect(
+      c.visibleChunkPointCount,
+      greaterThan(kViewerStaticRenderPointLimit),
+      reason: 'test cloud must expose >25k visible candidates',
+    );
+    expect(
+      c.submittedPointCount,
+      c.visibleChunkPointCount,
+      reason:
+          'post viewer static frame submits ALL visible display points (no 25k LOD)',
+    );
+    expect(c.isStaticRenderLodActive, isFalse);
+    expect(c.isRenderLodActive, isFalse);
+    // 适配 is removed from the post PCD viewer; measure (post-only) stays.
+    expect(_k('pcd-viewer-fit'), findsNothing);
+    expect(find.text('适配'), findsNothing);
+    expect(_k('pcd-viewer-measure'), findsOneWidget);
+    expect(_k('pcd-viewer-map-tools'), findsOneWidget);
+    expect(_k('pcd-viewer-display'), findsOneWidget);
+    expect(_k('pcd-viewer-fullscreen'), findsOneWidget);
+
+    // Same frozen dynamic colour buffer while orbiting / zooming the result.
+    final before = List<int>.of(c.debugDynamicColorBuffer!);
+    final rotY0 = c.rotationY;
+    c.camera.update(rotationY: rotY0 + 12, rotationX: c.rotationX + 6);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(c.rotationY, isNot(closeTo(rotY0, 1e-6)));
+    expect(
+      List<int>.of(c.debugDynamicColorBuffer!),
+      before,
+      reason:
+          'post-view camera-distance colours are frozen (no recolour on orbit)',
+    );
+
+    // Interaction: fewer points (25k gesture budget) are allowed while moving…
+    c.resetView();
+    await tester.pump(const Duration(milliseconds: 250));
+    final visibleFull = c.visibleChunkPointCount;
+    expect(c.submittedPointCount, visibleFull);
+    c.onScaleStart(ScaleStartDetails(focalPoint: const Offset(120, 120)));
+    await tester.pump();
+    c.onScaleUpdate(
+      ScaleUpdateDetails(focalPoint: const Offset(120, 120), scale: 1.0),
+    );
+    await tester.pump();
+    expect(c.isInteracting, isTrue);
+    expect(c.isRenderLodActive, isTrue);
+    expect(
+      c.submittedPointCount,
+      lessThanOrEqualTo(kViewerInteractionPointLimit),
+    );
+    expect(c.submittedPointCount, lessThan(c.displayPointCount));
+    // Colour buffer still frozen during the gesture.
+    expect(List<int>.of(c.debugDynamicColorBuffer!), before);
+
+    // …and the complete set returns once the camera is at rest again.
+    c.onScaleEnd(ScaleEndDetails());
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(c.isInteracting, isFalse);
+    expect(
+      c.submittedPointCount,
+      c.visibleChunkPointCount,
+      reason: 'static full visible data restored after interaction',
+    );
+    expect(c.isStaticRenderLodActive, isFalse);
+    expect(
+      List<int>.of(c.debugDynamicColorBuffer!),
+      before,
+      reason: 'gesture restore must not recolour the post-view result',
+    );
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
