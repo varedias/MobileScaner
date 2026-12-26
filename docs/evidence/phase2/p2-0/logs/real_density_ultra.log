@@ -1,0 +1,22 @@
+12-26 19:05:26.626 22542 22542 I flutter : PTPERF_FRAME build=0.26 raster=5.03 total=9.15
+12-26 19:05:27.663 22542 22542 I flutter : PTPERF_FRAME build=2.60 raster=7.41 total=12.24
+12-26 19:05:27.663 22542 22542 I flutter : PTPERF_FRAME build=0.86 raster=3.70 total=6.58
+12-26 19:05:28.755 22542 22542 I flutter : PTPERF_EVENT name=rebuild_color_lists us=1003 display=111841
+12-26 19:05:28.755 22542 22542 I flutter : PTPERF_EVENT name=rebuild_density_view us=117223 display=111841
+12-26 19:05:28.801 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=69 chunks=326 visiblePoints=66256 submitted=66256
+12-26 19:05:28.810 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=9407 display=111841 fullWrites=111841 incWrites=0
+12-26 19:05:28.810 22542 22542 I flutter : PTPERF_EVENT name=density_switch us=172318 display=111841 chunks=583
+12-26 19:05:28.831 22542 22542 I flutter : PTPERF_EVENT name=paint us=17752 vertices=398802
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=19.66 raster=16.23 total=204.25
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.55 raster=12.88 total=17.95
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.58 raster=9.19 total=11.91
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.47 raster=7.20 total=8.87
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.44 raster=10.11 total=11.25
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.54 raster=8.88 total=10.90
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.51 raster=8.62 total=10.09
+12-26 19:05:28.953 22542 22542 I flutter : PTPERF_FRAME build=0.51 raster=8.92 total=10.52
+12-26 19:05:29.070 22542 22542 I flutter : PTPERF_FRAME build=0.44 raster=8.39 total=9.85
+12-26 19:05:29.070 22542 22542 I flutter : PTPERF_FRAME build=0.54 raster=8.91 total=10.82
+12-26 19:05:29.070 22542 22542 I flutter : PTPERF_FRAME build=0.51 raster=11.45 total=13.16
+12-26 19:05:29.070 22542 22542 I flutter : PTPERF_FRAME build=0.54 raster=9.87 total=11.12
+12-26 19:05:29.070 22542 22542 I flutter : PTPERF_FRAME build=0.51 raster=9.17 total=10.83

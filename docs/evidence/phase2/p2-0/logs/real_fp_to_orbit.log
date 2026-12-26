@@ -1,0 +1,57 @@
+12-26 19:07:05.940 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=105 chunks=326 visiblePoints=66256 submitted=22086
+12-26 19:07:05.940 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=3 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:05.946 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=89 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:05.951 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=53 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:05.963 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12399 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:05.963 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=45 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:05.975 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=11773 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:05.995 22542 22542 I flutter : PTPERF_EVENT name=paint us=18357 vertices=135480
+12-26 19:07:05.997 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=64 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.010 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=13346 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.012 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=70 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.024 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12489 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.041 22542 22542 I flutter : PTPERF_EVENT name=paint us=16488 vertices=135480
+12-26 19:07:06.043 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=72 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.055 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12245 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.057 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=68 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.069 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12096 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.070 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=62 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.085 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=14355 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.100 22542 22542 I flutter : PTPERF_EVENT name=paint us=14697 vertices=135480
+12-26 19:07:06.104 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=70 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.118 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=13720 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.119 22542 22542 I flutter : PTPERF_FRAME build=20.03 raster=6.66 total=57.84
+12-26 19:07:06.119 22542 22542 I flutter : PTPERF_FRAME build=16.81 raster=3.85 total=37.35
+12-26 19:07:06.119 22542 22542 I flutter : PTPERF_FRAME build=14.98 raster=5.79 total=48.75
+12-26 19:07:06.120 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=65 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.135 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=15271 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.150 22542 22542 I flutter : PTPERF_EVENT name=paint us=14766 vertices=135480
+12-26 19:07:06.152 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=60 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.164 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=11973 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.166 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=71 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.178 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=11956 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.193 22542 22542 I flutter : PTPERF_EVENT name=paint us=14161 vertices=135480
+12-26 19:07:06.194 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=73 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.207 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12203 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.208 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=62 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.220 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12101 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.237 22542 22542 I flutter : PTPERF_EVENT name=paint us=16327 vertices=135480
+12-26 19:07:06.239 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=69 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.251 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=12183 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.252 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=66 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.266 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=13740 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.282 22542 22542 I flutter : PTPERF_EVENT name=paint us=15752 vertices=135480
+12-26 19:07:06.283 22542 22542 I flutter : PTPERF_FRAME build=15.10 raster=3.93 total=47.29
+12-26 19:07:06.283 22542 22542 I flutter : PTPERF_FRAME build=14.48 raster=3.90 total=39.86
+12-26 19:07:06.283 22542 22542 I flutter : PTPERF_FRAME build=16.64 raster=3.89 total=34.36
+12-26 19:07:06.284 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=71 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.296 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=11529 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.298 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=74 chunks=583 visiblePoints=111841 submitted=22369
+12-26 19:07:06.309 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=11347 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.325 22542 22542 I flutter : PTPERF_EVENT name=paint us=15506 vertices=135480
+12-26 19:07:06.389 22542 22542 I flutter : PTPERF_FRAME build=16.07 raster=4.07 total=46.87
+12-26 19:07:06.389 22542 22542 I flutter : PTPERF_FRAME build=15.82 raster=3.65 total=39.31
+12-26 19:07:06.493 22542 22542 I flutter : PTPERF_EVENT name=update_render_plan us=128 chunks=583 visiblePoints=111841 submitted=111841
+12-26 19:07:06.493 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=5 display=111841 fullWrites=111841 incWrites=0
+12-26 19:07:06.564 22542 22542 I flutter : PTPERF_EVENT name=paint us=55027 vertices=672312
+12-26 19:07:06.679 22542 22542 I flutter : PTPERF_FRAME build=56.75 raster=13.30 total=71.69

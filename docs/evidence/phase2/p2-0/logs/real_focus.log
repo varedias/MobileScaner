@@ -1,0 +1,35 @@
+12-26 19:03:57.482 22542 22542 I flutter : PTPERF_FRAME build=0.39 raster=8.29 total=11.83
+12-26 19:03:58.512 22542 22542 I flutter : PTPERF_FRAME build=1.51 raster=8.99 total=11.32
+12-26 19:03:58.512 22542 22542 I flutter : PTPERF_FRAME build=0.61 raster=8.22 total=11.74
+12-26 19:03:59.509 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=25885 display=111841 fullWrites=111841 incWrites=0
+12-26 19:03:59.536 22542 22542 I flutter : PTPERF_EVENT name=paint us=22618 vertices=398802
+12-26 19:03:59.648 22542 22542 I flutter : PTPERF_FRAME build=26.78 raster=10.90 total=67.40
+12-26 19:03:59.648 22542 22542 I flutter : PTPERF_FRAME build=0.55 raster=9.98 total=11.58
+12-26 19:03:59.648 22542 22542 I flutter : PTPERF_FRAME build=0.89 raster=8.04 total=9.58
+12-26 19:03:59.649 22542 22542 I flutter : PTPERF_FRAME build=0.78 raster=7.75 total=9.21
+12-26 19:03:59.649 22542 22542 I flutter : PTPERF_FRAME build=0.96 raster=8.60 total=10.24
+12-26 19:03:59.649 22542 22542 I flutter : PTPERF_FRAME build=0.85 raster=8.45 total=10.60
+12-26 19:03:59.649 22542 22542 I flutter : PTPERF_FRAME build=0.65 raster=8.27 total=9.70
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.64 raster=9.07 total=11.63
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.76 raster=7.68 total=9.15
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.82 raster=7.71 total=9.54
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.78 raster=7.65 total=9.47
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.74 raster=7.95 total=9.70
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.70 raster=8.34 total=10.10
+12-26 19:03:59.759 22542 22542 I flutter : PTPERF_FRAME build=0.64 raster=7.69 total=9.05
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.59 raster=8.12 total=9.49
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.68 raster=7.73 total=9.03
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.73 raster=7.70 total=9.47
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.69 raster=8.07 total=9.82
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.70 raster=7.78 total=9.55
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.64 raster=7.67 total=9.04
+12-26 19:03:59.873 22542 22542 I flutter : PTPERF_FRAME build=0.64 raster=8.08 total=9.46
+12-26 19:03:59.977 22542 22542 I flutter : PTPERF_EVENT name=pick_nearest us=41393 hit=1 display=111841
+12-26 19:03:59.991 22542 22542 I flutter : PTPERF_EVENT name=colors_refresh us=8441 display=111841 fullWrites=111841 incWrites=0
+12-26 19:03:59.991 22542 22542 I flutter : PTPERF_EVENT name=focusAt us=55191 hit=1 focusCount=1244 display=111841
+12-26 19:04:00.011 22542 22542 I flutter : PTPERF_EVENT name=paint us=18084 vertices=398802
+12-26 19:04:00.126 22542 22542 I flutter : PTPERF_FRAME build=19.89 raster=13.49 total=79.11
+12-26 19:04:00.126 22542 22542 I flutter : PTPERF_FRAME build=0.11 raster=10.27 total=22.98
+12-26 19:04:02.306 22542 22542 I flutter : PTPERF_FRAME build=0.25 raster=11.62 total=13.88
+12-26 19:04:03.321 22542 22542 I flutter : PTPERF_FRAME build=1.36 raster=9.58 total=11.74
+12-26 19:04:03.321 22542 22542 I flutter : PTPERF_FRAME build=0.68 raster=8.56 total=11.56
