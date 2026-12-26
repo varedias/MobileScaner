@@ -839,6 +839,135 @@ void main() {
         expect(sidecar.readAsStringSync(), contains('1.2,1,1,2,3'));
       },
     );
+
+    test(
+      '快速出 PCD: runs at 8× with no preview/snapshot/viewer work, auto-saves PCD, keeps user speed for normal replay',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        final ok = await task.startFastPcd(pcapPath);
+        expect(ok, isTrue);
+        expect(task.isFastPcdMode, isTrue);
+        expect(task.isReplay, isTrue);
+        expect(task.mode, CaptureOutputMode.liveMapping);
+        expect(task.statusLabel, '快速出图中');
+        expect(bridge.startReplayCount, 1);
+        expect(bridge.lastReplayPath, pcapPath);
+        expect(
+          bridge.lastReplaySpeed,
+          MappingTaskController.fastReplaySpeed,
+          reason: 'fast mode uses the native ceiling 8×',
+        );
+        expect(MappingTaskController.fastReplaySpeed, 8.0);
+        expect(
+          task.replaySpeed,
+          0.75,
+          reason: 'user speed selection is untouched',
+        );
+        expect(task.replayStatus.speed, 8.0);
+        expect(task.phase, TaskPhase.capturing);
+
+        // Long enough for the normal preview (80 ms) / snapshot (20 ms) timers
+        // to have fired many times: fast mode must not start either of them.
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        expect(bridge.previewChunkCalls, 0);
+        expect(bridge.snapshotPaths, isEmpty);
+        expect(bridge.calls, isNot(contains('snapshotPcd')));
+        expect(
+          viewer.hasData,
+          isFalse,
+          reason: 'no live preview / viewer load',
+        );
+        expect(task.previewPointCount, 0);
+        expect(task.isFastPcdMode, isTrue);
+
+        // End of recording → auto stop → final PCD saved, viewer STILL not loaded.
+        bridge.replayStatus = const ReplayStatus(
+          running: false,
+          finished: true,
+          sent: 100,
+          total: 100,
+          pointSent: 90,
+          imuSent: 10,
+          speed: 8.0,
+        );
+        await _waitFor(
+          () => task.phase == TaskPhase.completed,
+          reason: 'fast replay auto-finish',
+        );
+        expect(task.error, isNull);
+        expect(task.outputPath, endsWith('L_20261224_140831_H.pcd'));
+        expect(task.pcdPath, task.outputPath);
+        expect(task.statusLabel, 'PCD 已生成');
+        expect(task.isFastPcdMode, isTrue);
+        expect(bridge.stopCount, 1);
+        expect(bridge.cancelReplayCount, greaterThanOrEqualTo(1));
+        expect(
+          viewer.hasData,
+          isFalse,
+          reason: 'viewer load skipped in fast mode',
+        );
+        expect(bridge.snapshotPaths, isEmpty);
+        expect(task.debugMessages, contains('开始快速出 PCD'));
+        expect(task.debugMessages.any((m) => m.startsWith('PCD 已生成：')), isTrue);
+
+        // clearResult → idle, fast flag cleared, user speed restored.
+        task.clearResult();
+        expect(task.phase, TaskPhase.idle);
+        expect(task.isFastPcdMode, isFalse);
+        expect(task.replayStatus.speed, 0.75);
+        expect(task.replaySpeed, 0.75);
+
+        // A subsequent normal 回放测试 still uses the chosen 0.75× and its
+        // regular live pipeline (preview/snapshot timers active again).
+        await task.startReplay(pcapPath);
+        expect(task.isFastPcdMode, isFalse);
+        expect(task.isReplay, isTrue);
+        expect(bridge.lastReplaySpeed, 0.75);
+        expect(task.statusLabel, '回放建图中');
+        await _waitFor(
+          () => bridge.snapshotPaths.isNotEmpty || bridge.previewChunkCalls > 0,
+          reason: 'normal replay still feeds the live viewer',
+        );
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+      },
+    );
+
+    test(
+      '快速出 PCD failure: retryReplay keeps fast mode (8×); failure message + fast flag survive until clear',
+      () async {
+        buildTask();
+        await task.bootstrap();
+        await task.startFastPcd(pcapPath);
+        bridge.replayStatus = const ReplayStatus(
+          error: 'PCAP 中没有 Mid-360 点云/IMU UDP 数据',
+        );
+        await _waitFor(
+          () => task.phase == TaskPhase.failed,
+          reason: 'fast replay error fails task',
+        );
+        expect(task.isFastPcdMode, isTrue);
+        expect(task.error, contains('PCAP 中没有'));
+        expect(task.statusLabel, isNot('PCD 已生成'));
+
+        await task.retryReplay();
+        await _waitFor(
+          () => task.phase == TaskPhase.capturing,
+          reason: 'retryReplay starts fast run again',
+        );
+        expect(bridge.startReplayCount, 2);
+        expect(bridge.lastReplaySpeed, 8.0);
+        expect(task.isFastPcdMode, isTrue);
+        expect(task.statusLabel, '快速出图中');
+
+        await task.stopTask();
+        expect(task.phase, TaskPhase.completed);
+        expect(task.isFastPcdMode, isTrue);
+        task.clearResult();
+        expect(task.isFastPcdMode, isFalse);
+      },
+    );
   });
 
   group('live pose-follow view (v0.23)', () {

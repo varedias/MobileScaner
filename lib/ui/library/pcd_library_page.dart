@@ -153,6 +153,7 @@ class _PcdLibraryPageState extends State<PcdLibraryPage> {
       case RecordedFileAction.share:
         await _share(file);
       case RecordedFileAction.replay:
+      case RecordedFileAction.fastPcd:
         break;
       case RecordedFileAction.rename:
         await _rename(file);

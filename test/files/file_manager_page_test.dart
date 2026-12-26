@@ -58,6 +58,7 @@ Future<void> _pumpPage(
   FakeMappingTask task, {
   FilePathPicker? pickFiles,
   ReplayFileCallback? onReplayFile,
+  FastPcdFileCallback? onFastPcdFile,
   ShareFilesCallback? shareFiles,
   Size size = const Size(800, 360),
   double textScale = 1.0,
@@ -81,6 +82,7 @@ Future<void> _pumpPage(
           task: task,
           pickFiles: pickFiles,
           onReplayFile: onReplayFile,
+          onFastPcdFile: onFastPcdFile,
           shareFiles: shareFiles,
         ),
       ),
@@ -1017,6 +1019,134 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('回放失败'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('快速出 PCD：未提供回调时隐藏；提供后仅 .zz/.pcap 的菜单与弹层出现并回调路径；点云没有；异常短提示', (
+    tester,
+  ) async {
+    final zz = _writeFile(library, 'quick.zz', 'zz');
+    final pcap = _writeFile(library, 'quick.pcap', 'pcap');
+    _writeFile(library, 'quick.pcd', _pcd(points: 4));
+
+    // A) 无回调 → 菜单/弹层都不出现「快速出 PCD」。
+    final taskA = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(taskA.dispose);
+    await _pumpPage(tester, taskA);
+    await _waitFor(
+      tester,
+      () => find.byType(RecordedFileCard).evaluate().length == 3,
+    );
+    await _openMenu(tester, 'quick.zz');
+    expect(
+      find.byKey(const ValueKey<String>('file-action-fastpcd-quick.zz')),
+      findsNothing,
+    );
+    expect(find.text('快速出 PCD'), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('file-action-delete-quick.zz')),
+      findsOneWidget,
+    );
+    await _dismissMenu(tester);
+    await tester.tap(find.byKey(const ValueKey<String>('file-card-quick.zz')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(
+      find.byKey(const ValueKey<String>('archive-sheet-fastpcd')),
+      findsNothing,
+    );
+    expect(find.text('快速出 PCD'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('archive-sheet-close')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // B) 提供回调 → 录包菜单/弹层出现「快速出 PCD」，点击后回调路径；点云没有。
+    final calls = <String>[];
+    final taskB = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(taskB.dispose);
+    await _pumpPage(
+      tester,
+      taskB,
+      onFastPcdFile: (path) async {
+        calls.add(path);
+      },
+    );
+    await _waitIdleList(tester, 3);
+
+    // 点云菜单/信息卡都没有快速出 PCD。
+    await _openMenu(tester, 'quick.pcd');
+    expect(
+      find.byKey(const ValueKey<String>('file-action-fastpcd-quick.pcd')),
+      findsNothing,
+    );
+    expect(find.text('快速出 PCD'), findsNothing);
+    await _dismissMenu(tester);
+
+    // .zz 三点菜单 → 快速出 PCD → 关闭菜单并回调。
+    await _openMenu(tester, 'quick.zz');
+    expect(
+      find.byKey(const ValueKey<String>('file-action-fastpcd-quick.zz')),
+      findsOneWidget,
+    );
+    expect(find.text('快速出 PCD'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('file-action-replay-quick.zz')),
+      findsNothing,
+      reason: '未提供回放测试回调时只新增快速出 PCD',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-action-fastpcd-quick.zz')),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, <String>[zz.path]);
+    expect(
+      find.byKey(const ValueKey<String>('file-action-fastpcd-quick.zz')),
+      findsNothing,
+      reason: '点击后菜单应关闭',
+    );
+    expect(tester.takeException(), isNull);
+
+    // .pcap 信息弹层 → 快速出 PCD → 关闭弹层并回调。
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-card-quick.pcap')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(
+      find.byKey(const ValueKey<String>('archive-sheet-fastpcd')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('archive-sheet-fastpcd')),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, <String>[zz.path, pcap.path]);
+    expect(
+      find.byKey(const ValueKey<String>('archive-info-card')),
+      findsNothing,
+      reason: '点击后弹层应关闭',
+    );
+    expect(tester.takeException(), isNull);
+
+    // C) 回调抛异常 → 短提示「快速出 PCD 启动失败」，页面不崩溃。
+    final taskC = FakeMappingTask(outputDirectory: library.path);
+    addTearDown(taskC.dispose);
+    await _pumpPage(
+      tester,
+      taskC,
+      onFastPcdFile: (path) async {
+        throw StateError('fast start failed');
+      },
+    );
+    await _waitIdleList(tester, 3);
+    await _openMenu(tester, 'quick.zz');
+    await tester.tap(
+      find.byKey(const ValueKey<String>('file-action-fastpcd-quick.zz')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('快速出 PCD 启动失败'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });

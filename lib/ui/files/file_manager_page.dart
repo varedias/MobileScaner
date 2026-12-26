@@ -26,6 +26,12 @@ typedef FilePathPicker = Future<List<String>?> Function();
 /// 由 AppShell 提供：切换到「建图」并开始回放；为 `null` 时隐藏「回放测试」。
 typedef ReplayFileCallback = Future<void> Function(String path);
 
+/// 「快速出 PCD」回调（v0.29）：参数为 `.zz` / `.pcap` 文件的本地路径。
+///
+/// 由 AppShell 提供：后台最高速跑算法、不显示建模过程，完成后直接打开 PCD；
+/// 为 `null` 时隐藏该操作。
+typedef FastPcdFileCallback = Future<void> Function(String path);
+
 /// 批量 / 单文件分享回调：参数为要分享的文件（单文件分享传 1 个）。
 ///
 /// 仅用于测试 / 嵌入注入；省略时使用 `share_plus` 的 `Share.shareXFiles`
@@ -44,6 +50,9 @@ typedef ShareFilesCallback = Future<void> Function(List<RecordedFile> files);
 ///    回放测试 / 重命名 / 删除）；
 ///  * **回放测试**：仅当传入 [onReplayFile] 时，`.zz` / `.pcap` 卡片的 3 点
 ///    菜单与信息弹层出现「回放测试」，点击后关闭菜单 / 弹层并 `await` 回调；
+///  * **快速出 PCD（v0.29）**：仅当传入 [onFastPcdFile] 时，录包卡片菜单与
+///    信息弹层额外出现「快速出 PCD」（⚡），调用后由宿主后台极速出图并直接
+///    打开结果；不显示建模过程；
 ///  * **多选 / 全选（v0.21）**：页头 `选择`（`files-select`）或长按任意卡片进入
 ///    多选；多选模式下卡片左侧变圆形勾选框、隐藏 3 点菜单，点卡片切换选中；
 ///    页头显示 `已选 N 个` + `完成`（`files-select-done`，退出并清空选择）；
@@ -60,6 +69,7 @@ class FileManagerPage extends StatefulWidget {
     required this.task,
     this.pickFiles,
     this.onReplayFile,
+    this.onFastPcdFile,
     this.shareFiles,
   });
 
@@ -71,6 +81,9 @@ class FileManagerPage extends StatefulWidget {
 
   /// 可选的「回放测试」回调；为 `null` 时隐藏该操作。
   final ReplayFileCallback? onReplayFile;
+
+  /// 可选的「快速出 PCD」回调；为 `null` 时隐藏该操作。
+  final FastPcdFileCallback? onFastPcdFile;
 
   /// 可选的分享回调覆盖（测试 / 嵌入）；省略时使用 `share_plus`。
   final ShareFilesCallback? shareFiles;
@@ -151,6 +164,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
       FileManagerService(widget.task.outputDirectory ?? _directory ?? '');
 
   bool get _canReplay => widget.onReplayFile != null;
+  bool get _canFastPcd => widget.onFastPcdFile != null;
 
   // ---------------------------------------------------------------------------
   // 数据
@@ -393,6 +407,8 @@ class _FileManagerPageState extends State<FileManagerPage> {
         await _share(file);
       case RecordedFileAction.replay:
         await _replay(file);
+      case RecordedFileAction.fastPcd:
+        await _fastPcd(file);
       case RecordedFileAction.rename:
         await _rename(file);
       case RecordedFileAction.delete:
@@ -524,6 +540,17 @@ class _FileManagerPageState extends State<FileManagerPage> {
     }
   }
 
+  /// 快速出 PCD：把录包路径交给宿主（后台极速出图、不显示建模过程）。
+  Future<void> _fastPcd(RecordedFile file) async {
+    final callback = widget.onFastPcdFile;
+    if (callback == null || !file.isArchive) return;
+    try {
+      await callback(file.path);
+    } catch (_) {
+      if (mounted) showCaptureSnack(context, '快速出 PCD 启动失败');
+    }
+  }
+
   Future<void> _rename(RecordedFile file) async {
     final newBase = await showRenameFileDialog(context, file: file);
     if (newBase == null || !mounted) return;
@@ -562,7 +589,11 @@ class _FileManagerPageState extends State<FileManagerPage> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => _ArchiveInfoSheet(file: file, showReplay: _canReplay),
+      builder: (_) => _ArchiveInfoSheet(
+        file: file,
+        showReplay: _canReplay,
+        showFastPcd: _canFastPcd,
+      ),
     );
     if (action == null || !mounted) return;
     await _onAction(file, action);
@@ -777,6 +808,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
             file: file,
             pointCount: entry.pointCount,
             showReplay: _canReplay,
+            showFastPcd: _canFastPcd,
             selectionMode: _selecting,
             selected: _selectedPaths.contains(file.path),
             onLongPress: () => _onCardLongPress(entry),
@@ -864,10 +896,15 @@ class _FilterChip extends StatelessWidget {
 /// 录包详情底部弹层（Capture 浅色、紧凑）。选择操作后以
 /// [RecordedFileAction] 关闭弹层，由页面执行。
 class _ArchiveInfoSheet extends StatelessWidget {
-  const _ArchiveInfoSheet({required this.file, required this.showReplay});
+  const _ArchiveInfoSheet({
+    required this.file,
+    required this.showReplay,
+    required this.showFastPcd,
+  });
 
   final RecordedFile file;
   final bool showReplay;
+  final bool showFastPcd;
 
   @override
   Widget build(BuildContext context) {
@@ -974,6 +1011,15 @@ class _ArchiveInfoSheet extends StatelessWidget {
                     height: 40,
                     onPressed: () =>
                         Navigator.of(context).pop(RecordedFileAction.replay),
+                  ),
+                if (showFastPcd && file.isArchive)
+                  CapturePillButton(
+                    key: const ValueKey<String>('archive-sheet-fastpcd'),
+                    label: '快速出 PCD',
+                    icon: Icons.bolt_rounded,
+                    height: 40,
+                    onPressed: () =>
+                        Navigator.of(context).pop(RecordedFileAction.fastPcd),
                   ),
                 CapturePillButton(
                   key: const ValueKey<String>('archive-sheet-rename'),

@@ -182,6 +182,9 @@ class MappingTaskController extends ChangeNotifier {
   String? _replayPath;
   String? _replayFileName;
   bool _isReplay = false;
+  bool _pendingFastPcd = false;
+  bool _fastPcd = false;
+  bool _lastReplayFast = false;
   ReplayStatus _replayStatus = ReplayStatus.idle;
 
   bool get bootstrapped => _bootstrapped;
@@ -244,10 +247,12 @@ class MappingTaskController extends ChangeNotifier {
   /// Short label for the status pill: "实时建图中" / "回放建图中" / "录包中".
   String get statusLabel {
     if (_phase == TaskPhase.capturing || _phase == TaskPhase.stopping) {
+      if (_fastPcd) return '快速出图中';
       if (_isReplay) return '回放建图中';
       return _mode == CaptureOutputMode.liveMapping ? '实时建图中' : '录包中';
     }
     if (_phase == TaskPhase.completed) {
+      if (_fastPcd) return 'PCD 已生成';
       return _mode == CaptureOutputMode.liveMapping ? '建图完成' : '录包已保存';
     }
     return _phase.label;
@@ -268,6 +273,17 @@ class MappingTaskController extends ChangeNotifier {
 
   /// Latest replay progress / finish state polled from the bridge.
   ReplayStatus get replayStatus => _replayStatus;
+
+  /// Fastest replay speed accepted by the native loopback (`startReplay` caps
+  /// at 8×). 「快速出 PCD」 uses this ceiling and skips every preview/render
+  /// path so the algorithm gets the whole time budget.
+  static const double fastReplaySpeed = 8.0;
+
+  /// True while the current/last task is a 「快速出 PCD」 recording run: the
+  /// replay feeds SLAM at [fastReplaySpeed] with **no live preview, no
+  /// snapshot polling, no viewer updates and no modeling UI**. The task still
+  /// saves a normal `.pcd` (+ trajectory sidecar) and can be retried.
+  bool get isFastPcdMode => _fastPcd;
 
   DateTime? get startedAt => _startedAt;
   DateTime? get endedAt => _endedAt;
@@ -428,10 +444,14 @@ class MappingTaskController extends ChangeNotifier {
     final replayPath = _pendingReplayPath;
     _pendingReplayPath = null;
     final replay = replayPath != null;
+    final fast = replay && _pendingFastPcd;
+    _pendingFastPcd = false;
+    _fastPcd = fast;
+    _lastReplayFast = fast;
     _isReplay = replay;
     _replayPath = replayPath;
     _replayFileName = replay ? _fileName(replayPath) : null;
-    _replayStatus = ReplayStatus(speed: _replaySpeed);
+    _replayStatus = ReplayStatus(speed: fast ? fastReplaySpeed : _replaySpeed);
     if (replay) {
       _mode = CaptureOutputMode.liveMapping;
     } else {
@@ -499,7 +519,10 @@ class MappingTaskController extends ChangeNotifier {
         if (replayPath != null) {
           // The radar receiver is listening and SLAM is active: feed the
           // imported recording back through the device's radar loopback.
-          await _bridge.startReplay(path: replayPath, speed: _replaySpeed);
+          await _bridge.startReplay(
+            path: replayPath,
+            speed: fast ? fastReplaySpeed : _replaySpeed,
+          );
         }
       } else {
         _archivePath = _join(dir, archiveFileName(startedAt));
@@ -515,7 +538,9 @@ class MappingTaskController extends ChangeNotifier {
       _startTimers();
       notifyListeners();
       _emit(
-        replay
+        fast
+            ? '开始快速出 PCD'
+            : replay
             ? '开始回放测试'
             : (_mode == CaptureOutputMode.liveMapping ? '开始实时建图' : '开始保存录包'),
       );
@@ -540,6 +565,7 @@ class MappingTaskController extends ChangeNotifier {
       _replayPath = null;
       _replayFileName = null;
       _replayStatus = ReplayStatus.idle;
+      _fastPcd = false;
       _phase = TaskPhase.failed;
       _error = '启动失败：${_describe(error)}';
       _endedAt = _now();
@@ -582,7 +608,12 @@ class MappingTaskController extends ChangeNotifier {
   /// The recording is replayed into the radar loopback at [replaySpeed]; the
   /// task then runs exactly like a live one (real-time viewer, stop & save PCD,
   /// auto-stop at end of recording). Returns false when it cannot start.
-  Future<bool> startReplay(String pcapPath) async {
+  ///
+  /// With [fast] true this becomes 「快速出 PCD」: the same SLAM pipeline and
+  /// PCD save run at [fastReplaySpeed] (8×) with **no live preview / snapshot /
+  /// viewer updates**, no modeling UI, fast status polling, and the caller
+  /// (AppShell) opens the result directly. Auto-stop at end of recording.
+  Future<bool> startReplay(String pcapPath, {bool fast = false}) async {
     if (!_bootstrapped || isActive || _bootstrapping) return false;
     final path = pcapPath.trim();
     final lower = path.toLowerCase();
@@ -601,15 +632,23 @@ class MappingTaskController extends ChangeNotifier {
     }
     _lastReplayPath = path;
     _pendingReplayPath = path;
+    _pendingFastPcd = fast;
     await startTask();
     return true;
   }
 
+  /// 「快速出 PCD」: imported `.zz` / `.pcap` → SLAM at the fastest supported
+  /// replay speed, no modeling process shown; AppShell shows a minimal
+  /// progress screen and opens the saved PCD directly when this completes.
+  Future<bool> startFastPcd(String pcapPath) =>
+      startReplay(pcapPath, fast: true);
+
   /// Retries the last replay (used by the failure result's retry button).
+  /// Preserves whether the failed run was a 「快速出 PCD」 task.
   Future<void> retryReplay() async {
     final path = _lastReplayPath;
     if (path == null || isActive) return;
-    await startReplay(path);
+    await startReplay(path, fast: _lastReplayFast);
   }
 
   /// Copies the picked `.zz` / `.pcap` file(s) into the file library and starts
@@ -682,9 +721,13 @@ class MappingTaskController extends ChangeNotifier {
         if (result.saved) {
           final saved = result.pcdPath.isNotEmpty ? result.pcdPath : _pcdPath!;
           _outputPath = saved;
-          try {
-            await _viewer.loadSnapshot(saved);
-          } catch (_) {}
+          // 快速出 PCD: skip the shared live viewer load entirely; the result
+          // PCD is opened directly in PcdViewerPage by AppShell.
+          if (!_fastPcd) {
+            try {
+              await _viewer.loadSnapshot(saved);
+            } catch (_) {}
+          }
         } else {
           error ??= _isReplay
               ? '回放结束，但未生成 PCD（可能没有有效点云）'
@@ -742,7 +785,7 @@ class MappingTaskController extends ChangeNotifier {
     notifyListeners();
     if (error == null) {
       _emit(
-        '${_mode == CaptureOutputMode.liveMapping ? '建图完成' : '录包已保存'}：'
+        '${_fastPcd ? 'PCD 已生成' : (_mode == CaptureOutputMode.liveMapping ? '建图完成' : '录包已保存')}：'
         '${_fileName(_outputPath ?? '')}',
       );
     } else {
@@ -764,6 +807,7 @@ class MappingTaskController extends ChangeNotifier {
     _pcdPath = null;
     _archivePath = null;
     _isReplay = false;
+    _fastPcd = false;
     _replayPath = null;
     _replayFileName = null;
     _replayStatus = ReplayStatus(speed: _replaySpeed);
@@ -785,6 +829,16 @@ class MappingTaskController extends ChangeNotifier {
   bool _disposed = false;
 
   void _startTimers() {
+    if (_mode == CaptureOutputMode.liveMapping && _fastPcd) {
+      // 快速出 PCD: only a lightweight 100 ms status poll — no UI tick timer,
+      // no preview timer, no snapshot timer — so SLAM keeps the CPU. The
+      // dedicated progress screen rebuilds from the poll notifications.
+      _pollTimer = Timer.periodic(
+        const Duration(milliseconds: 100),
+        (_) => _pollOnce(),
+      );
+      return;
+    }
     _tickTimer = Timer.periodic(tickInterval, (_) {
       if (!_disposed && isActive) notifyListeners();
     });
@@ -1037,8 +1091,10 @@ class MappingTaskController extends ChangeNotifier {
       final status = await _bridge.status();
       if (!_disposed && _phase == TaskPhase.capturing) {
         _telemetry = status.telemetry;
-        await _readTrajectory(_taskSeq);
-        if (_disposed || _phase != TaskPhase.capturing) return;
+        if (!_fastPcd) {
+          await _readTrajectory(_taskSeq);
+          if (_disposed || _phase != TaskPhase.capturing) return;
+        }
         if (_isReplay) {
           _replayStatus = status.replay;
           notifyListeners();

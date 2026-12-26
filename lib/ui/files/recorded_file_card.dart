@@ -10,6 +10,10 @@ enum RecordedFileAction {
 
   /// 回放测试：仅录包（`.zz` / `.pcap`）且宿主提供回调时出现。
   replay,
+
+  /// 快速出 PCD（v0.29）：仅录包且宿主提供回调时出现。后台以最高速跑算法、
+  /// 不显示建模过程，完成后直接打开 PCD。
+  fastPcd,
   rename,
   delete,
 }
@@ -28,6 +32,7 @@ class RecordedFileCard extends StatelessWidget {
     required this.onAction,
     this.pointCount,
     this.showReplay = false,
+    this.showFastPcd = false,
     this.selectionMode = false,
     this.selected = false,
     this.onLongPress,
@@ -41,6 +46,9 @@ class RecordedFileCard extends StatelessWidget {
 
   /// 是否在「更多」菜单里显示「回放测试」（仅录包 + 宿主提供回调时为 true）。
   final bool showReplay;
+
+  /// 是否在「更多」菜单里显示「快速出 PCD」（仅录包 + 宿主提供回调时为 true）。
+  final bool showFastPcd;
 
   /// 多选模式：左侧显示圆形勾选框、隐藏 3 点菜单；点按由宿主切换选中。
   final bool selectionMode;
@@ -215,6 +223,16 @@ class RecordedFileCard extends StatelessWidget {
                                 action: RecordedFileAction.replay,
                                 icon: Icons.play_circle_outline_rounded,
                                 label: '回放测试',
+                                color: CaptureColors.primary,
+                              ),
+                            if (showFastPcd && file.isArchive)
+                              _actionItem(
+                                key: ValueKey<String>(
+                                  'file-action-fastpcd-${file.name}',
+                                ),
+                                action: RecordedFileAction.fastPcd,
+                                icon: Icons.bolt_rounded,
+                                label: '快速出 PCD',
                                 color: CaptureColors.primary,
                               ),
                             _actionItem(

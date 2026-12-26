@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角。** 全量测试最终 **387 pass**（v0.27 移除旧废弃 UI 用例后；此前 P2.7 为 400），format 111 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）。** 全量测试最终 **393 pass**（v0.27 移除旧废弃 UI 用例后 387；v0.29 快速出 PCD +6 → 393），format 111 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -105,6 +105,16 @@
 - **测试**：`test/live_mapping_page_test.dart` 旧 v0.19 控制面板、v0.21 全屏回放、v0.23 全屏跟随、v0.24 视野模式、v0.26 live Focus、旧全屏控制面板布局组已替换为 v0.27 新用例（全屏显示直开/独立停止/布局、窗口回放速度、窗口跟随、range 移除、live Focus 移除 + 回到第一人称）；responsive/AppShell/等改为新 UI；最终 **387 tests all pass**（`p2-8-ui/logs/full-test-387.log`，旧废弃 UI 用例移除；此前 400）、analyze clean、format 111 files 0 changed。证据：`p2-8-ui/README.md`、`MD/PCD优化说明.md`。
 - **v0.28 用户更正**：① **实时建模 Focus 保留/恢复**——撤销 v0.27 的 `showFocus:false`/移除逻辑，`ViewerAnalysisBar` 恢复对 PCD 与 live 均显示 聚焦/清除/退出/状态；跟随态左下显示聚焦，手动 Orbit 后聚焦 + 回到第一人称；live Focus 恢复用例（全屏/窗口）替换原 v0.27 移除用例。② **全屏停止并保存回到右下角**——独立 `live-stop` 从左上移到右下悬浮（right:10/bottom:10；info rail 展开时移到 rail 左侧；聚焦 bar 右侧预留避让，rect 不相交）；左上仅 显示 + 退出全屏；窗口 HUD 停止仍在左侧面板底部。测试更新后仍 **387 tests all pass**；证据：`p2-9-ui-correction/README.md` + logs。
 - **未做/说明**：未跑手机/模拟器（无截图）；全屏不再有跟随/状态/适配/回放速度入口（窗口模式保留）；视野模式固定内部 5m；**live Focus 保留**（PCD 同样保留）；需用户真机确认蓝线消失、显示直达、聚焦恢复、停止在右下可用。
+
+## 11. v0.29 — 「快速出 PCD」：录包一键极速出图、无建模过程、直接出结果（用户 22:14）
+
+- **用户确认方案 A**：对已录 `.zz` / `.pcap` 文件一键极速出图，后台最高速跑算法，不进入建模界面，完成后直接打开 PCD/结果。
+- **入口**：文件 → 录包卡片三点菜单 + 底部信息弹层新增「⚡ 快速出 PCD」（`file-action-fastpcd-<name>` / `archive-sheet-fastpcd`）；点云无；未注入回调时隐藏。
+- **后台**：`MappingTaskController.startFastPcd` = `startReplay(path, fast:true)`；同一 native `startMapping → startReplay(speed: 8×) → stopMapping(pcdPath)` → 保存 PCD + 轨迹 sidecar；8× 为 native 上限（`fastReplaySpeed=8.0`，`MappingBridge.startReplay` 限制 `speed<=8`；不改 native）。fast 模式：仅 100ms status 轮询；**无** UI tick/preview/snapshot/轨迹轮询、**跳过** `_viewer.loadSnapshot`；用户 `replaySpeed` 不变；普通回放不受影响；`retryReplay` 保持 fast。
+- **无建模界面**：AppShell `task.isFastPcdMode && phase != idle` → 整壳替换 `_FastPcdScreen` 浅色卡片进度屏（title/文件名/进度条/已处理包数/8× 极速 · 耗时/说明/取消）；**不构建** tabs、LiveMappingPage、PointCloudViewer、HUD/info rail/显示/停止/聚焦等 chrome；`PopScope(canPop:false)` 拦系统返回；错误态「快速出 PCD 失败」+ 重试/返回文件；取消 = stopTask（保存已注册部分、不自动打开）→ 回文件页。
+- **直接结果**：回放结束自动 finish → 保存 → AppShell 直接 `Navigator.push(PcdViewerPage(filePath, fileName))`；返回后 `task.clearResult()` → 文件 tab（新 PCD 在点云列表）、idle、fast 清除。
+- **测试**：+6 → **393 pass**；`p2-10-fast-pcd/README.md` + logs（controller fast 2、file action 1、AppShell flow 3、full 393、format）；analyze clean、format 111 files 0 changed。
+- **限制/审计**：未真机/真实 PCAP 验证 8× 丢包/地图质量（可降速/自适应）；取消保留部分 PCD；进度是回放发送包数；实时采集无此模式（仅录包）；未跑原生构建/真机；无截图。
 
 ## 8. 归档
 

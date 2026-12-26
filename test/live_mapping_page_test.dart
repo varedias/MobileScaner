@@ -13,6 +13,7 @@ import 'package:pointtrail_flutter/license/license_state.dart';
 import 'package:pointtrail_flutter/task/mapping_task_controller.dart';
 import 'package:pointtrail_flutter/task/task_phase.dart';
 import 'package:pointtrail_flutter/theme.dart';
+import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/ui/live/live_mapping_page.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
@@ -477,6 +478,86 @@ Future<String> _beginReplay(
   expect(h.task.phase, TaskPhase.capturing);
   expect(h.task.isReplay, isTrue);
   return src.path;
+}
+
+/// Minimal valid ASCII PCD for the direct-result viewer after 快速出 PCD.
+String _fastResultPcd({int points = 4}) {
+  final b = StringBuffer()
+    ..writeln('# .PCD v0.7 - Point Cloud Data file format')
+    ..writeln('VERSION 0.7')
+    ..writeln('FIELDS x y z')
+    ..writeln('SIZE 4 4 4')
+    ..writeln('TYPE F F F')
+    ..writeln('COUNT 1 1 1')
+    ..writeln('WIDTH $points')
+    ..writeln('HEIGHT 1')
+    ..writeln('VIEWPOINT 0 0 0 1 0 0 0')
+    ..writeln('POINTS $points')
+    ..writeln('DATA ascii');
+  for (var i = 0; i < points; i++) {
+    b.writeln(
+      '${(i * 0.5).toStringAsFixed(2)} 0.00 ${(i % 3).toStringAsFixed(2)}',
+    );
+  }
+  return b.toString();
+}
+
+/// Drives the real file-page entry: 文件 → 录包卡片 → 信息弹层 → 快速出 PCD.
+/// Leaves the app on the lightweight fast progress screen with the task in
+/// capturing phase (no live page / no modeling chrome).
+Future<File> _startFastPcdFromFiles(
+  WidgetTester tester,
+  _H h, {
+  String name = 'fast_scan.zz',
+}) async {
+  final dir = Directory('${h.externalDir.path}/ZZ')
+    ..createSync(recursive: true);
+  final src = File('${dir.path}/$name')
+    ..writeAsBytesSync(List<int>.filled(96, 7));
+  await tester.tap(_k('nav-files'));
+  await tester.pump();
+  for (var i = 0; i < 50 && _k('file-card-$name').evaluate().isEmpty; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    await _settleIo(tester);
+  }
+  expect(
+    _k('file-card-$name'),
+    findsOneWidget,
+    reason: 'recording listed in 文件',
+  );
+  await tester.tap(_k('file-card-$name'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+  expect(_k('archive-sheet-fastpcd'), findsOneWidget);
+  await tester.tap(_k('archive-sheet-fastpcd'));
+  await tester.pump();
+  await _drive(
+    tester,
+    () => h.task.phase == TaskPhase.capturing,
+    maxRounds: 50,
+    reason: 'fast replay did not start capturing',
+  );
+  await tester.pump(const Duration(milliseconds: 20));
+  expect(h.task.isFastPcdMode, isTrue);
+  expect(_k('fast-pcd-screen'), findsOneWidget);
+  return src;
+}
+
+/// Pumps real async file I/O + frames until [done] (PcdViewerPage loading).
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() done, {
+  int rounds = 60,
+  String? reason,
+}) async {
+  for (var i = 0; i < rounds && !done(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 25));
+  }
+  expect(done(), isTrue, reason: reason);
+  await tester.pump();
 }
 
 /// v0.22: the fullscreen right modeling-info rail is COLLAPSED by default — a
@@ -2523,6 +2604,217 @@ void main() {
       },
       shell: true,
     );
+  });
+
+  group('v0.29 快速出 PCD — 文件页一键极速出图、不出现建模过程、直接打开结果', () {
+    _liveTest(
+      '文件 → 录包 → 快速出 PCD: 8×、无建模界面/无 live viewer、进度屏 → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
+      (tester, h) async {
+        await _startFastPcdFromFiles(tester, h);
+        expect(h.task.isReplay, isTrue);
+        expect(h.task.isFastPcdMode, isTrue);
+        expect(h.bridge.lastStartReplaySpeed, 8.0);
+        expect(h.bridge.startReplayCount, 1);
+        expect(h.task.phase, TaskPhase.capturing);
+
+        // No modeling process is shown or even built: no tabs, no live page,
+        // no point-cloud viewer, no HUD, no display/stop/focus chrome.
+        expect(_k('fast-pcd-screen'), findsOneWidget);
+        expect(_k('fast-pcd-card'), findsOneWidget);
+        expect(_k('fast-pcd-progress'), findsOneWidget);
+        expect(_k('fast-pcd-cancel'), findsOneWidget);
+        expect(_text(tester, 'fast-pcd-title'), '正在快速生成 PCD');
+        expect(_text(tester, 'fast-pcd-file'), 'fast_scan.zz');
+        expect(find.textContaining('8× 极速'), findsOneWidget);
+        expect(find.textContaining('不显示实时点云与建模界面'), findsOneWidget);
+        expect(_k('app-top-tabs'), findsNothing);
+        expect(_k('nav-files'), findsNothing);
+        expect(_k('nav-live'), findsNothing);
+        expect(find.byType(PointCloudViewer), findsNothing);
+        expect(find.byType(LiveMappingPage), findsNothing);
+        expect(_k('live-hud-panel'), findsNothing);
+        expect(_k('live-display-button'), findsNothing);
+        expect(_k('live-stop'), findsNothing);
+        expect(_k('live-control-button'), findsNothing);
+        expect(_k('viewer-analysis-bar'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(find.text('建图完成'), findsNothing);
+
+        // Run past the normal preview/snapshot cadence: fast mode never starts
+        // them and never loads the shared live viewer.
+        await tester.pump(const Duration(milliseconds: 180));
+        await _settleIo(tester);
+        expect(h.bridge.snapshotPaths, isEmpty);
+        expect(h.viewer.hasData, isFalse);
+        expect(_k('fast-pcd-screen'), findsOneWidget);
+
+        // End of recording → auto stop/save PCD. Put a valid PCD at the path
+        // the bridge reports so AppShell can open it directly.
+        final pcdPath = h.task.pcdPath!;
+        File(pcdPath).writeAsStringSync(_fastResultPcd());
+        h.bridge.replay = const ReplayStatus(
+          running: false,
+          finished: true,
+          sent: 10,
+          total: 10,
+          pointSent: 8,
+          imuSent: 2,
+          speed: 8.0,
+        );
+        await _drive(
+          tester,
+          () => h.task.phase.isTerminal,
+          reason: 'fast replay auto-finish',
+        );
+        expect(h.task.error, isNull);
+        expect(h.task.phase, TaskPhase.completed);
+        expect(h.task.outputPath, pcdPath);
+        expect(h.task.statusLabel, 'PCD 已生成');
+        expect(h.viewer.hasData, isFalse, reason: 'live viewer load skipped');
+
+        // Direct result: PcdViewerPage is pushed automatically (no modeling
+        // stage in between); the PCD loads and renders in the shared viewer.
+        await _pumpUntil(
+          tester,
+          () => find.byType(PcdViewerPage).evaluate().isNotEmpty,
+          reason: 'PCD viewer did not open directly after fast replay',
+        );
+        expect(_k('pcd-viewer-page'), findsOneWidget);
+        expect(find.byType(PointCloudViewer), findsOneWidget);
+        // Let the push transition finish: the progress screen is offstage and
+        // replaced by the PCD result; no modeling chrome is present.
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+        expect(
+          _k('fast-pcd-screen'),
+          findsNothing,
+          reason: 'progress screen is replaced by the PCD result route',
+        );
+        expect(_k('live-display-button'), findsNothing);
+        expect(_k('live-hud-panel'), findsNothing);
+        expect(h.task.isFastPcdMode, isTrue);
+        // Let the real PCD file load in the viewer.
+        await _pumpUntil(
+          tester,
+          () =>
+              h.task.phase == TaskPhase.completed &&
+              _k('pcd-viewer-back').evaluate().isNotEmpty,
+          reason: 'PcdViewerPage top bar / back button not ready',
+        );
+        expect(tester.takeException(), isNull);
+
+        // Back from the result → 文件 tab, task reset to idle, fast flag gone.
+        await tester.tap(_k('pcd-viewer-back'));
+        await tester.pump();
+        await _pumpUntil(
+          tester,
+          () =>
+              find.byType(PcdViewerPage).evaluate().isEmpty &&
+              _k('app-top-tabs').evaluate().isNotEmpty &&
+              _k('file-card-fast_scan.zz').evaluate().isNotEmpty,
+          rounds: 80,
+          reason: 'returning from PCD viewer did not restore the shell/files',
+        );
+        expect(find.byType(PcdViewerPage), findsNothing);
+        expect(_k('app-top-tabs'), findsOneWidget);
+        expect(_k('nav-files'), findsOneWidget);
+        expect(
+          _k('file-card-fast_scan.zz'),
+          findsOneWidget,
+          reason: 'lands back on the 文件 tab',
+        );
+        expect(h.task.phase, TaskPhase.idle);
+        expect(h.task.isFastPcdMode, isFalse);
+        expect(_k('fast-pcd-screen'), findsNothing);
+        expect(find.byType(PointCloudViewer), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+      shell: true,
+    );
+
+    _liveTest('快速出 PCD 取消: 进度屏取消 → 停止并回文件页（不自动打开 PCD、无建模界面）', (
+      tester,
+      h,
+    ) async {
+      await _startFastPcdFromFiles(tester, h, name: 'cancel_scan.zz');
+      final pcdPath = h.task.pcdPath!;
+      File(pcdPath).writeAsStringSync(_fastResultPcd());
+      expect(_k('fast-pcd-screen'), findsOneWidget);
+      await _tapKey(
+        tester,
+        'fast-pcd-cancel',
+        after: const Duration(milliseconds: 40),
+      );
+      expect(h.task.phase, anyOf(TaskPhase.stopping, TaskPhase.completed));
+      await _pumpUntil(
+        tester,
+        () =>
+            _k('app-top-tabs').evaluate().isNotEmpty &&
+            h.task.phase == TaskPhase.idle,
+        rounds: 80,
+        reason: 'cancel did not return to the file shell',
+      );
+      expect(find.byType(PcdViewerPage), findsNothing);
+      expect(_k('app-top-tabs'), findsOneWidget);
+      expect(_k('nav-files'), findsOneWidget);
+      expect(_k('fast-pcd-screen'), findsNothing);
+      expect(h.task.isFastPcdMode, isFalse);
+      expect(h.task.phase, TaskPhase.idle);
+      expect(h.bridge.stopCount, 1);
+      expect(tester.takeException(), isNull);
+    }, shell: true);
+
+    _liveTest('快速出 PCD 失败: 进度屏显示错误 + 重试/返回文件（不打开建模页或结果）；返回后文件页可用', (
+      tester,
+      h,
+    ) async {
+      await _startFastPcdFromFiles(tester, h, name: 'fail_scan.zz');
+      h.bridge.stopSaved = false;
+      h.bridge.replay = const ReplayStatus(
+        running: false,
+        finished: true,
+        sent: 10,
+        total: 10,
+        pointSent: 8,
+        imuSent: 2,
+        speed: 8.0,
+      );
+      await _drive(
+        tester,
+        () => h.task.phase.isTerminal,
+        reason: 'fast replay failure terminal',
+      );
+      expect(h.task.phase, TaskPhase.failed);
+      await _pumpUntil(
+        tester,
+        () => _k('fast-pcd-error').evaluate().isNotEmpty,
+        reason: 'fast error screen not shown',
+      );
+      expect(_text(tester, 'fast-pcd-title'), '快速出 PCD 失败');
+      expect(find.textContaining('未生成 PCD'), findsOneWidget);
+      expect(_k('fast-pcd-retry'), findsOneWidget);
+      expect(_k('fast-pcd-back'), findsOneWidget);
+      expect(_k('fast-pcd-cancel'), findsNothing);
+      expect(_k('fast-pcd-progress'), findsNothing);
+      expect(_k('app-top-tabs'), findsNothing);
+      expect(find.byType(PointCloudViewer), findsNothing);
+      expect(find.byType(PcdViewerPage), findsNothing);
+
+      await tester.tap(_k('fast-pcd-back'));
+      await tester.pump();
+      await _pumpUntil(
+        tester,
+        () =>
+            _k('app-top-tabs').evaluate().isNotEmpty &&
+            h.task.phase == TaskPhase.idle,
+        reason: 'back from error did not restore files',
+      );
+      expect(_k('nav-files'), findsOneWidget);
+      expect(_k('fast-pcd-screen'), findsNothing);
+      expect(h.task.isFastPcdMode, isFalse);
+      expect(find.byType(PointCloudViewer), findsNothing);
+      expect(tester.takeException(), isNull);
+    }, shell: true);
   });
 
   group('failures & bootstrap', () {
