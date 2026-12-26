@@ -181,6 +181,13 @@ class PointCloudViewerController extends ChangeNotifier {
   bool _dynamicColorsGloballyInvalid = true;
   bool _poseSettleCandidate = false;
   int _anchorGeneration = 0;
+  // P2-3 live-motion colour cadence state.
+  final Stopwatch _liveColorClock = Stopwatch()..start();
+  Duration? _lastLiveColorRefreshAt;
+  Timer? _liveColorRefreshTimer;
+  bool _liveColorRefreshPending = false;
+  int _debugLiveColorDeferrals = 0;
+  int _debugActiveListRebuildCount = 0;
   int _debugFullColorRefreshCount = 0;
   int _debugIncrementalColorAppendCount = 0;
   int _debugLastFullColorWriteCount = 0;
@@ -204,6 +211,12 @@ class PointCloudViewerController extends ChangeNotifier {
   int get debugLastIncrementalColorWriteCount =>
       _debugLastIncrementalColorWriteCount;
   int get debugChunkBuildCount => _chunkManager.debugBuildCount;
+
+  /// P2-3 diagnostics: how many live pose-motion colour refreshes were
+  /// coalesced (deferred until the next cadence tick / settle pass).
+  int get debugLiveColorDeferrals => _debugLiveColorDeferrals;
+  bool get debugLiveColorRefreshPending => _liveColorRefreshPending;
+  int get debugActiveListRebuildCount => _debugActiveListRebuildCount;
   double? get debugDistanceAnchorNear =>
       _cameraDistanceColors.hasAnchors ? _cameraDistanceColors.near : null;
   double? get debugDistanceAnchorFar =>
@@ -915,19 +928,53 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     final width = _settings.pointWidth;
     final cell = _settings.density.voxelMeters;
-    final data = ByteData.sublistView(bytes);
+    // P2-3 hot-loop: read the little-endian float32 payload straight from a
+    // Float32List view when 4-byte aligned (bridge preview chunks / our own
+    // buffers are), avoiding 3 ByteData.getFloat32 calls per raw point; build
+    // the viewer-space vector inline instead of via _toViewerAxes. Values and
+    // output are identical (same raw float32 bits; same voxel key/order).
+    final Float32List? floats = (bytes.offsetInBytes & 3) == 0
+        ? Float32List.view(bytes.buffer, bytes.offsetInBytes, n * 4)
+        : null;
+    final data = floats == null ? ByteData.sublistView(bytes) : null;
     final added = <Point3D>[];
+    final probe = ViewerPerfProbe.enabled;
+    Stopwatch? sw;
+    if (probe) sw = Stopwatch()..start();
     for (var i = 0; i < n; i++) {
-      final o = i * 16;
-      final x = data.getFloat32(o, Endian.little);
-      final y = data.getFloat32(o + 4, Endian.little);
-      final z = data.getFloat32(o + 8, Endian.little);
-      if (!x.isFinite || !y.isFinite || !z.isFinite) continue;
-      final source = vm.Vector3(x, y, z);
-      _sourcePoints.add(Point3D(source, width: width, color: null));
-      if (_activeVoxelKeys.add(_voxelKey(x, y, z, cell))) {
-        added.add(Point3D(_toViewerAxes(source), color: null, width: width));
+      final double x;
+      final double y;
+      final double z;
+      if (floats != null) {
+        final f = i << 2;
+        x = floats[f];
+        y = floats[f + 1];
+        z = floats[f + 2];
+      } else {
+        final o = i * 16;
+        x = data!.getFloat32(o, Endian.little);
+        y = data.getFloat32(o + 4, Endian.little);
+        z = data.getFloat32(o + 8, Endian.little);
       }
+      if (!x.isFinite || !y.isFinite || !z.isFinite) continue;
+      _sourcePoints.add(
+        Point3D(vm.Vector3(x, y, z), width: width, color: null),
+      );
+      if (_activeVoxelKeys.add(_voxelKey(x, y, z, cell))) {
+        added.add(Point3D(vm.Vector3(x, z, -y), color: null, width: width));
+      }
+    }
+    if (probe) {
+      ViewerPerfProbe.event(
+        'append_raw_parse',
+        sw!.elapsedMicroseconds,
+        fields: <String, Object>{
+          'raw': n,
+          'added': added.length,
+          'source': _sourcePoints.length,
+        },
+      );
+      sw.reset();
     }
     _previewSourceCount = math.max(totalPoints, _sourcePoints.length);
     if (added.isNotEmpty) {
@@ -940,6 +987,17 @@ class PointCloudViewerController extends ChangeNotifier {
         startIndex: start,
         count: added.length,
       );
+      if (probe) {
+        ViewerPerfProbe.event(
+          'append_chunks',
+          sw!.elapsedMicroseconds,
+          fields: <String, Object>{
+            'added': added.length,
+            'chunks': _chunkManager.chunks.length,
+          },
+        );
+        sw.reset();
+      }
       _lastVisiblePointCount = null;
 
       // Selection mask (if any) is aligned to display indices; new points are
@@ -971,7 +1029,29 @@ class PointCloudViewerController extends ChangeNotifier {
         _accumulateDisplayStatsWithAdded(start);
         _extendSceneBoundsWithAdded(added);
         _appendDistanceColors(start);
+        if (probe) {
+          ViewerPerfProbe.event(
+            'append_colors',
+            sw!.elapsedMicroseconds,
+            fields: <String, Object>{
+              'added': added.length,
+              'fullWrites': _debugLastFullColorWriteCount,
+              'incWrites': _debugLastIncrementalColorWriteCount,
+            },
+          );
+          sw.reset();
+        }
         _updateRenderPlan();
+        if (probe) {
+          ViewerPerfProbe.event(
+            'append_plan_notify',
+            sw!.elapsedMicroseconds,
+            fields: <String, Object>{
+              'submitted': _renderScheduler.plan.submittedPointCount,
+              'chunks': _renderScheduler.plan.visibleChunkCount,
+            },
+          );
+        }
       } else {
         // Static height/flat lists depend on the whole-cloud ranges, so they
         // are rebuilt; the chunk/plan path still only culls/submits chunks.
@@ -1133,7 +1213,18 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _poseSettleCandidate = true;
     try {
-      _refreshActive();
+      // P2-3: a pose sample changes only camera/pivot/bounds — data, selection
+      // and Focus membership are unchanged. On the chunk path skip the O(N)
+      // `_activePoints` full copy and the full-display Focus recount; plan +
+      // colour cadence are the only work. Fallback (no chunks) keeps the old
+      // full `_refreshActive` path because its DynamicPointCloud3D uses the
+      // cached active list.
+      if (_chunkedPlanActive) {
+        _updateRenderPlan();
+        _refreshDynamicColors();
+      } else {
+        _refreshActive();
+      }
     } finally {
       _poseSettleCandidate = false;
     }
@@ -1904,6 +1995,7 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _refreshActive() {
+    _debugActiveListRebuildCount++;
     _activePoints = _currentRenderPoints();
     if (_focus.enabled) _focus.recount(_displayPositions());
     _updateRenderPlan();
@@ -1918,6 +2010,9 @@ class PointCloudViewerController extends ChangeNotifier {
 
   void _enterInteractionMode() {
     _interactionRestoreTimer?.cancel();
+    // A pending live colour timer must not fire into an active gesture; the
+    // interaction deferral + restore pass owns colour/anchor updates now.
+    _cancelLiveColorRefresh();
     if (_isInteracting) return;
     _isInteracting = true;
     _refreshActive();
@@ -1955,7 +2050,15 @@ class PointCloudViewerController extends ChangeNotifier {
 
   /// Resets anchor/colour state for new data, density, colour mode or clear.
   /// The next distance refresh snaps anchors from the full display sample.
+  void _cancelLiveColorRefresh() {
+    _liveColorRefreshTimer?.cancel();
+    _liveColorRefreshTimer = null;
+    _liveColorRefreshPending = false;
+    _lastLiveColorRefreshAt = null;
+  }
+
   void _resetDynamicColorState() {
+    _cancelLiveColorRefresh();
     _dynamicColorBuffer = null;
     _cameraDistanceColors.reset();
     _anchorCameraViewer = null;
@@ -2012,6 +2115,9 @@ class PointCloudViewerController extends ChangeNotifier {
     final fc = focus.centerViewer;
     final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
     final basePoints = _basePoints;
+    final nearAnchor = _cameraDistanceColors.near;
+    final span = _cameraDistanceColors.far - nearAnchor;
+    final flatSpan = span.abs() < 1e-6;
     for (var i = 0; i < n; i++) {
       final p = _displayPoints[i].position;
       int color;
@@ -2019,9 +2125,9 @@ class PointCloudViewerController extends ChangeNotifier {
         final dx = p.x - camera.x;
         final dy = p.y - camera.y;
         final dz = p.z - camera.z;
-        color = _cameraDistanceColors.colorFor(
-          math.sqrt(dx * dx + dy * dy + dz * dz),
-        );
+        final d = math.sqrt(dx * dx + dy * dy + dz * dz);
+        final t = flatSpan ? 0.0 : (d - nearAnchor) / span;
+        color = CameraDistanceColors.at(t);
       } else {
         color = basePoints[i].color?.toARGB32() ?? 0xFFFFFFFF;
       }
@@ -2039,6 +2145,28 @@ class PointCloudViewerController extends ChangeNotifier {
     _debugFullColorRefreshCount++;
     _debugLastFullColorWriteCount = n;
     _debugLastIncrementalColorWriteCount = 0;
+    // P2-3: any full pass (snap, C-change, settle, Focus/mode) ends a pending
+    // live colour deferral and restarts the cadence clock.
+    _liveColorRefreshPending = false;
+    _liveColorRefreshTimer?.cancel();
+    _liveColorRefreshTimer = null;
+    _lastLiveColorRefreshAt = _liveColorClock.elapsed;
+  }
+
+  /// Schedules exactly one coalesced live-motion colour pass. The timer is
+  /// cancelled by `_resetDynamicColorState` / any full pass / dispose; if a
+  /// gesture is active when it fires, the interaction deferral policy keeps
+  /// colours frozen until the gesture restore refresh.
+  void _scheduleLiveColorRefresh(Duration delay) {
+    if (_liveColorRefreshTimer != null) return;
+    final d = delay.isNegative ? Duration.zero : delay;
+    _liveColorRefreshTimer = Timer(d, () {
+      _liveColorRefreshTimer = null;
+      if (_disposed) return;
+      _liveColorRefreshPending = false;
+      _refreshDynamicColors();
+      _safeNotify(scene: true);
+    });
   }
 
   /// Incremental live-append colouring (default distance mode): only the new
@@ -2048,12 +2176,18 @@ class PointCloudViewerController extends ChangeNotifier {
     final n = _displayPoints.length;
     if (n <= startIndex) return;
     final camera = cameraWorldPositionViewer;
+    // P2-1/P2-3: while a camera gesture or live-motion colour deferral is
+    // active, new points are coloured incrementally with the CURRENT frozen
+    // anchors (old entries stay). The colour layer remains explicitly invalid
+    // and one controlled full pass runs at gesture restore / cadence timer.
+    final colourDeferred = _liveColorRefreshPending || _isInteracting;
     // If appending expanded the orbit scene bounds enough to move the orbit
     // eye C (free view), the frozen anchors no longer describe the current
     // camera. Treat it like any other C change: EMA anchors, explicit global
     // invalidation, ONE full-display pass (never a partial refresh).
     final anchorC = _anchorCameraViewer;
-    if (!_anchorResetPending &&
+    if (!colourDeferred &&
+        !_anchorResetPending &&
         anchorC != null &&
         (camera - anchorC).length >= 1e-9) {
       _sampleAndUpdateAnchors(n, camera, snap: false);
@@ -2071,8 +2205,11 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     // Anchors/colour layer not valid yet → do ONE controlled full refresh
     // (which also initialises/snap anchors and recolours the old points).
+    // Exception: an active interaction/live deferral already has a scheduled
+    // controlled full pass; write only the new indices now (old ones stay
+    // frozen + invalid flag stays set until that pass).
     if (_anchorResetPending ||
-        _dynamicColorsGloballyInvalid ||
+        (!colourDeferred && _dynamicColorsGloballyInvalid) ||
         !_cameraDistanceColors.hasAnchors ||
         _anchorCameraViewer == null) {
       _forceFullColorRefresh = true;
@@ -2084,14 +2221,19 @@ class PointCloudViewerController extends ChangeNotifier {
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
     final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
+    // Inline CameraDistanceColorMapper.colorFor (exact same span/t/at ops;
+    // removes a call per appended point on the 10 Hz live path).
+    final nearAnchor = _cameraDistanceColors.near;
+    final span = _cameraDistanceColors.far - nearAnchor;
+    final flatSpan = span.abs() < 1e-6;
     for (var i = startIndex; i < n; i++) {
       final p = _displayPoints[i].position;
       final dx = p.x - camera.x;
       final dy = p.y - camera.y;
       final dz = p.z - camera.z;
-      var color = _cameraDistanceColors.colorFor(
-        math.sqrt(dx * dx + dy * dy + dz * dz),
-      );
+      final d = math.sqrt(dx * dx + dy * dy + dz * dz);
+      final t = flatSpan ? 0.0 : (d - nearAnchor) / span;
+      var color = CameraDistanceColors.at(t);
       if (focusActive && fc != null) {
         final fx = p.x - fc.x;
         final fy = p.y - fc.y;
@@ -2260,6 +2402,36 @@ class PointCloudViewerController extends ChangeNotifier {
 
     final cameraSame = (camera - _anchorCameraViewer!).length < 1e-9;
     if (!cameraSame) {
+      // P2-3 — live-motion colour cadence. During real-time device-follow the
+      // pose tick moves C every time; recomputing anchors + the full display
+      // colour layer (plus active-list copy) on every tick stalls the dynamic
+      // display. While C moves, allow the first pass immediately, then coalesce
+      // further C changes to at most one full pass per interval. The previous
+      // valid colour buffer is kept, the layer is explicitly globally invalid,
+      // and a trailing timer (or same-C settle) performs ONE controlled pass.
+      // Non-live camera moves / Focus / mode / data resets are never throttled.
+      if (_poseSettleCandidate &&
+          _livePreview &&
+          poseCameraActive &&
+          _followActive &&
+          _anchorCameraViewer != null &&
+          _cameraDistanceColors.hasAnchors) {
+        final last = _lastLiveColorRefreshAt;
+        if (last != null) {
+          final elapsed = _liveColorClock.elapsed;
+          final interval = const Duration(
+            milliseconds: kViewerLiveColorRefreshIntervalMs,
+          );
+          if (elapsed - last < interval) {
+            _liveColorRefreshPending = true;
+            _forceFullColorRefresh = true;
+            _dynamicColorsGloballyInvalid = true;
+            _debugLiveColorDeferrals++;
+            _scheduleLiveColorRefresh(interval - (elapsed - last));
+            return;
+          }
+        }
+      }
       // Camera moved to a new world position: anchors follow the new distance
       // distribution (EMA), the whole colour layer is explicitly invalidated
       // and ONE controlled full refresh recolours every display point.
@@ -2294,6 +2466,33 @@ class PointCloudViewerController extends ChangeNotifier {
         }
         _anchorGeneration++;
         _dynamicColorsGloballyInvalid = true;
+        // P2-3: for live device-follow, a stationary-but-still-streaming pose
+        // keeps settling EMA anchors toward the SAME target; doing a full
+        // colour pass on every such tick would re-stall the dynamic display.
+        // Keep updating the anchor values (cheap full-display sample), mark
+        // colours globally invalid, and coalesce the full pass to one cadence
+        // tick (or a settle pass when the interval has already elapsed). Once
+        // anchors converge, no further pass is scheduled. Non-live pose
+        // convergence (e.g. post-origin first person / tests) keeps the
+        // immediate EMA+full behaviour.
+        if (_livePreview && poseCameraActive && _followActive) {
+          _dynamicColorsGloballyInvalid = true;
+          _liveColorRefreshPending = true;
+          _forceFullColorRefresh = true;
+          _debugLiveColorDeferrals++;
+          final interval = const Duration(
+            milliseconds: kViewerLiveColorRefreshIntervalMs,
+          );
+          final last = _lastLiveColorRefreshAt;
+          final elapsed = _liveColorClock.elapsed;
+          if (last != null && elapsed - last < interval) {
+            _scheduleLiveColorRefresh(interval - (elapsed - last));
+            return;
+          }
+          _liveColorRefreshPending = false;
+          _fullDynamicColorPass(n, camera, useCameraDistance: true);
+          return;
+        }
         _fullDynamicColorPass(n, camera, useCameraDistance: true);
         return;
       }
@@ -2936,6 +3135,8 @@ class PointCloudViewerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _liveColorRefreshTimer?.cancel();
+    _liveColorRefreshTimer = null;
     _disposed = true;
     _loadSeq++;
     _interactionRestoreTimer?.cancel();

@@ -309,9 +309,14 @@ class ChunkManager {
       final iy = _gridCoord(p.y, _cellSize);
       final iz = _gridCoord(p.z, _cellSize);
       final key = _gridKey(ix, iy, iz);
-      touched
-          .putIfAbsent(key, () => _ChunkBuild(ix: ix, iy: iy, iz: iz))
-          .add(i, p.x, p.y, p.z);
+      // P2-3: explicit lookup instead of putIfAbsent closure — live ticks append
+      // thousands of points; avoids allocating a closure per raw point.
+      var build = touched[key];
+      if (build == null) {
+        build = _ChunkBuild(ix: ix, iy: iy, iz: iz);
+        touched[key] = build;
+      }
+      build.add(i, p.x, p.y, p.z);
     }
     for (final entry in touched.entries) {
       final key = entry.key;

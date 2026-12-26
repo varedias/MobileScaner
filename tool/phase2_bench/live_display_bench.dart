@@ -170,6 +170,10 @@ Future<void> _bench({required bool synthetic}) async {
     submitted.add(c.submittedPointCount);
     strides.add(c.submittedStride);
   }
+  // P2-3: allow the coalesced live colour timer to fire and record the
+  // final settle frame (one full-display pass + one paint) separately.
+  await Future<void>.delayed(const Duration(milliseconds: 280));
+  final settlePaint = _paintOnce(painter);
   double avg(List<double> a) => a.reduce((x, y) => x + y) / a.length;
   double mx(List<double> a) => a.reduce((x, y) => x > y ? x : y);
   print(
@@ -179,7 +183,7 @@ Future<void> _bench({required bool synthetic}) async {
     'submitted=${submitted.join("/")} stride=${strides.join("/")} display=${c.displayPointCount} '
     'fullColorDelta=${c.debugFullColorRefreshCount - full0} anchorGenDelta=${c.debugAnchorGeneration - gen0} '
     'incAppendDelta=${c.debugIncrementalColorAppendCount - inc0} '
-    'lastIncWrite=${c.debugLastIncrementalColorWriteCount} rssMB=${(ProcessInfo.currentRss / 1048576).toStringAsFixed(0)}',
+    'settlePaint=${_f(settlePaint)} lastIncWrite=${c.debugLastIncrementalColorWriteCount} rssMB=${(ProcessInfo.currentRss / 1048576).toStringAsFixed(0)}',
   );
   c.dispose();
 }

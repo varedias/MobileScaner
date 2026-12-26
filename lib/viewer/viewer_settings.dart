@@ -48,6 +48,20 @@ const int kViewerStaticRenderPointLimit = int.fromEnvironment(
   defaultValue: 25000,
 );
 
+/// Phase 2 / P2-3 — live-motion colour cadence. During real-time mapping the
+/// follow camera C moves every pose tick; previously every tick recomputed the
+/// FULL display colour layer (11 ms real 279k / ~44 ms synth 1M per tick) plus
+/// an `_activePoints` copy. While C keeps moving, anchor/colour updates are
+/// coalesced to at most once per interval (or immediately on the first move);
+/// the colour layer is flagged globally invalid in between and a trailing
+/// timer/settle performs ONE controlled full-display pass. Data/display/pick/
+/// selection/Focus/anchor consistency rules remain Phase 1/2-1. Tunable at
+/// build time via --dart-define=PT_LIVE_COLOR_INTERVAL_MS (default 160 ms).
+const int kViewerLiveColorRefreshIntervalMs = int.fromEnvironment(
+  'PT_LIVE_COLOR_INTERVAL_MS',
+  defaultValue: 200,
+);
+
 /// Double-tap pivot picking samples at most this many display points within a
 /// 30 px screen radius (Capture `_pickPointBudget` / `_pickRadius`).
 const int kViewerPickPointBudget = 120000;

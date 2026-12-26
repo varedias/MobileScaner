@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
@@ -140,6 +141,11 @@ class MappingTaskController extends ChangeNotifier {
   int _previewErrors = 0;
   int _trajectoryPointCount = 0;
   bool _trajectoryReading = false;
+  // P2-3: skip re-reading/re-parsing the trajectory CSV when its size+mtime
+  // have not changed since the last successful read (live preview ticks are
+  // 10 Hz; the file is often refreshed more slowly).
+  int _trajectoryFileLength = -1;
+  int _trajectoryFileModifiedUs = -1;
 
   final PointCloudViewerController _viewer;
   final bool _ownsViewer;
@@ -810,6 +816,8 @@ class MappingTaskController extends ChangeNotifier {
     _lastPreviewAt = null;
     _previewErrors = 0;
     _trajectoryReading = false;
+    _trajectoryFileLength = -1;
+    _trajectoryFileModifiedUs = -1;
   }
 
   /// Smooth live feed: polls incremental native preview chunks (~10 Hz) and
@@ -827,6 +835,16 @@ class MappingTaskController extends ChangeNotifier {
     final seq = _taskSeq;
     _previewInFlight = true;
     try {
+      // P2-3 — collect all preview chunks drained in THIS tick and append them
+      // to the viewer in ONE call. Previously up to 4 rounds (8,192 raw points
+      // each) each ran append/chunk-update/colour/plan/notify separately, so a
+      // backlog tick could do 4× the bookkeeping and 4 repaint notifications
+      // for the same displayed frame. Raw bytes are concatenated (only copies
+      // the newly received bytes once) and the viewer appends once; emitted
+      // display points/chunks/colours are identical.
+      final builder = BytesBuilder(copy: false);
+      var pendingCount = 0;
+      var pendingTotal = 0;
       for (var round = 0; round < 4; round++) {
         final chunk = await _bridge.readPreviewChunk(
           session: _previewSession,
@@ -849,25 +867,33 @@ class MappingTaskController extends ChangeNotifier {
           _previewRevision = chunk.revision;
           _previewOffset = 0;
           _previewPoints = 0;
+          builder.clear();
+          pendingCount = 0;
+          pendingTotal = 0;
           if (chunk.total > 0 || chunk.count > 0) {
             _viewer.beginLivePreview();
           }
         }
         if (chunk.count > 0 && chunk.bytes.length >= chunk.count * 16) {
-          _viewer.appendLivePreviewPoints(
-            Uint8List.sublistView(chunk.bytes, 0, chunk.count * 16),
-            totalPoints: chunk.total,
-          );
+          builder.add(Uint8List.sublistView(chunk.bytes, 0, chunk.count * 16));
+          pendingCount += chunk.count;
+          pendingTotal = chunk.total;
           _previewOffset = chunk.begin + chunk.count;
           _previewPoints = _previewOffset;
           _previewErrors = 0;
-          _lastPreviewAt = _now();
-          _lastSnapshotAt = _lastPreviewAt;
-          _lastSnapshotPoints = _viewer.displayPointCount;
-          notifyListeners();
         }
         if (chunk.count == 0) break;
         if (chunk.begin + chunk.count >= chunk.total) break;
+      }
+      if (pendingCount > 0) {
+        _viewer.appendLivePreviewPoints(
+          builder.takeBytes(),
+          totalPoints: pendingTotal,
+        );
+        _lastPreviewAt = _now();
+        _lastSnapshotAt = _lastPreviewAt;
+        _lastSnapshotPoints = _viewer.displayPointCount;
+        notifyListeners();
       }
       await _readTrajectory(seq);
     } catch (_) {
@@ -887,18 +913,43 @@ class MappingTaskController extends ChangeNotifier {
     if (path == null || path.isEmpty) return;
     _trajectoryReading = true;
     try {
+      // P2-3: if the CSV has not grown/changed since the last successful read,
+      // skip both I/O and parsing. A pending live colour cadence timer/settle
+      // still converges colours; no new pose exists to apply. `force` (stop /
+      // finalize) always reads.
+      int stampLength = _trajectoryFileLength;
+      int stampModified = _trajectoryFileModifiedUs;
+      try {
+        final stat = await File(path).stat();
+        stampLength = stat.size;
+        stampModified = stat.modified.microsecondsSinceEpoch;
+      } catch (_) {
+        stampLength = -1;
+        stampModified = -1;
+      }
+      if (!force &&
+          stampLength >= 0 &&
+          stampLength == _trajectoryFileLength &&
+          stampModified == _trajectoryFileModifiedUs) {
+        return;
+      }
       // 0.25: full pose rows (position + optional qx..qw + optional gravity).
       // Old CSVs still parse — rows without attitude/gravity simply fall back
       // to the legacy position-only follow.
       final poses = await TrajectoryCsv.readPosesFile(path);
       if (_disposed || seq != _taskSeq) return;
+      _trajectoryFileLength = stampLength;
+      _trajectoryFileModifiedUs = stampModified;
       final points = <vm.Vector3>[for (final pose in poses) pose.position];
       if (poses.isNotEmpty) {
         final last = poses.last;
-        // Raw position first: drives the legacy position-follow when no full
-        // device pose exists (and is ignored by the pose camera when active).
-        _viewer.updateLivePose(last.position);
         if (last.hasDevicePose) {
+          // P2-3: 15-col full pose — go straight to the pose camera. Calling
+          // updateLivePose first while first-person is not yet active used to
+          // run a legacy orbit follow refresh, then updateDevicePose activated
+          // the pose camera and refreshed again (double work on the first
+          // pose). Legacy 12-col rows without attitude/gravity still use
+          // updateLivePose only.
           _viewer.updateDevicePose(
             ViewerDevicePose(
               position: last.position,
@@ -907,6 +958,8 @@ class MappingTaskController extends ChangeNotifier {
               timestamp: last.time,
             ),
           );
+        } else {
+          _viewer.updateLivePose(last.position);
         }
       }
       if (poses.length != _trajectoryPointCount) {
