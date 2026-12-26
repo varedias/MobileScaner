@@ -59,7 +59,7 @@ void main() {
       expect(c.isRenderLodActive, isTrue);
       expect(c.renderPointBudget, kViewerStaticRenderPointLimit);
       expect(c.submittedStride, 2);
-      expect(c.submittedPointCount, 16000);
+      expect(c.submittedPointCount, 25000);
       expect(c.submittedPointCount, lessThan(c.visibleChunkPointCount));
       // No data / display / colour reduction.
       expect(c.debugDisplayPoints.length, _n);
@@ -104,8 +104,9 @@ void main() {
       expect(expectedFocus, greaterThan(0));
       expect(
         c.submittedPointCount,
-        16000,
-        reason: 'Focus must not change the render plan/LOD',
+        25000,
+        reason:
+            'P2.7 stable quotas fill the 25k budget; Focus must not change LOD',
       );
       expect(c.isStaticRenderLodActive, isTrue);
       final buf = c.debugDynamicColorBuffer!;
@@ -180,8 +181,8 @@ void main() {
       expect(c.hasSelection, isFalse);
       expect(
         c.submittedPointCount,
-        16000,
-        reason: 'back to static LOD full candidate budget',
+        25000,
+        reason: 'back to static LOD: stable quotas fill the 25k budget',
       );
       expect(c.isStaticRenderLodActive, isTrue);
       expect(c.visibleChunkPointCount, _n);
@@ -222,14 +223,14 @@ void main() {
       expect(c.isRenderLodActive, isTrue);
       expect(c.renderPointBudget, kViewerInteractionPointLimit);
       expect(c.submittedStride, 2);
-      expect(c.submittedPointCount, 16000);
+      expect(c.submittedPointCount, 25000);
       expect(c.displayPointCount, _n);
       expect(c.visibleChunkPointCount, _n);
       c.onScaleEnd(ScaleEndDetails());
       await Future<void>.delayed(const Duration(milliseconds: 240));
       expect(c.isInteracting, isFalse);
       expect(c.isStaticRenderLodActive, isTrue);
-      expect(c.submittedPointCount, 16000);
+      expect(c.submittedPointCount, 25000);
     },
   );
 }

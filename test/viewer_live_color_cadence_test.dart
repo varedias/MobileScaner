@@ -85,8 +85,11 @@ int _expectedDistanceColor(PointCloudViewerController c, vm.Vector3 p) {
   return CameraDistanceColors.at(t);
 }
 
+// Wait just past the cadence tick (timer fires at the interval). A shorter
+// margin means subsequent hold-pose updates happen soon after the full pass,
+// keeping the "same-C settle is deferred" assertion robust under host load.
 Future<void> _waitCadence() => Future<void>.delayed(
-  const Duration(milliseconds: kViewerLiveColorRefreshIntervalMs + 100),
+  const Duration(milliseconds: kViewerLiveColorRefreshIntervalMs + 40),
 );
 
 Future<PointCloudViewerController> _liveController() async {

@@ -93,6 +93,31 @@ Uint8List _nearBatchBytes(int tick) {
   return _previewBytesForViewer(pts);
 }
 
+/// Current visible candidate set (no selection mask in this bench): every
+/// display index in every chunk the plan considers visible (raw + held).
+/// Used to separate legitimate view-culling churn from LOD re-selection churn:
+/// `oldCandidateRetention` only looks at old submitted points that are STILL
+/// in the current candidate set.
+Set<int> _candidateSet(PointCloudViewerController c) {
+  final plan = c.debugRenderPlan;
+  final chunks = c.debugChunks;
+  final out = <int>{};
+  // P2.7: raw AABB/frustum-visible chunks only (exclude live visibility-hold
+  // chunks that are already outside the frustum). Older plans (P0) leave
+  // rawVisibleChunkCount == 0 → use all plan-visible chunks.
+  final rawCount = plan.rawVisibleChunkCount > 0
+      ? plan.rawVisibleChunkCount
+      : plan.visibleChunkCount;
+  for (var ci = 0; ci < rawCount; ci++) {
+    final chunk = chunks[plan.visibleChunkIndices[ci]];
+    final indices = chunk.displayIndices;
+    for (var j = 0; j < indices.length; j++) {
+      out.add(indices[j]);
+    }
+  }
+  return out;
+}
+
 Future<void> _bench({required bool synthetic, required bool poseOnly}) async {
   final dataset = synthetic ? 'synthetic1m' : 'real279k';
   final scenario = poseOnly ? 'pose_only' : 'combined';
@@ -132,7 +157,11 @@ Future<void> _bench({required bool synthetic, required bool poseOnly}) async {
   var prevVisibleChunks = c.visibleChunkCount;
   var prevChunks = c.totalChunkCount;
   final oldRetentions = <double>[];
+  final oldCandidateRetentions = <double>[];
   final jaccards = <double>[];
+  var totalStillCandidates = 0;
+  var totalCandidateDropped = 0;
+  var totalOutOfView = 0;
   var totalOldDropped = 0;
   var totalNewShown = 0;
   var totalNewDisplay = 0;
@@ -191,6 +220,25 @@ Future<void> _bench({required bool synthetic, required bool poseOnly}) async {
     final oldRetention = prevSubmitted.isEmpty
         ? 1.0
         : retainedOld / prevSubmitted.length;
+    // Candidate-scoped stability: old submitted points still visible as
+    // candidates should almost all stay submitted. Churn here is LOD
+    // re-selection, not legitimate view culling.
+    final candidatesNow = _candidateSet(c);
+    var stillCandidates = 0;
+    var candidateDropped = 0;
+    for (final i in prevSubmitted) {
+      if (candidatesNow.contains(i)) {
+        stillCandidates++;
+        if (!currSet.contains(i)) candidateDropped++;
+      }
+    }
+    final oldCandidateRetention = stillCandidates == 0
+        ? 1.0
+        : (stillCandidates - candidateDropped) / stillCandidates;
+    oldCandidateRetentions.add(oldCandidateRetention);
+    totalStillCandidates += stillCandidates;
+    totalCandidateDropped += candidateDropped;
+    totalOutOfView += prevSubmitted.length - stillCandidates;
     final union = prevSet.length + currSet.length - retainedAll;
     final jaccard = union == 0 ? 1.0 : retainedAll / union;
     oldRetentions.add(oldRetention);
@@ -205,7 +253,10 @@ Future<void> _bench({required bool synthetic, required bool poseOnly}) async {
       'P2_STAB_TICK dataset=$dataset scenario=$scenario tick=$tick '
       'display=$currDisplay newDisplay=$newDisplay submitted=${currSubmitted.length} '
       'stride=$currStride oldCount=${prevSubmitted.length} retainedOld=$retainedOld '
-      'oldDropped=$oldDropped oldRetention=${_f(oldRetention)} newShown=$newShown '
+      'oldDropped=$oldDropped oldRetention=${_f(oldRetention)} '
+      'stillCandidates=$stillCandidates candidateDropped=$candidateDropped '
+      'oldCandidateRetention=${_f(oldCandidateRetention)} '
+      'outOfViewOrUncandidate=${prevSubmitted.length - stillCandidates} newShown=$newShown '
       'newRetention=${_f(newDisplay == 0 ? 0 : newShown / newDisplay)} jaccard=${_f(jaccard)} '
       'visibleChunks=$currVisibleChunks chunkDelta=${currChunks - prevChunks} '
       'chunks=$currChunks',
@@ -219,8 +270,12 @@ Future<void> _bench({required bool synthetic, required bool poseOnly}) async {
   double avg(List<double> a) => a.reduce((x, y) => x + y) / a.length;
   print(
     'P2_STAB_SUMMARY dataset=$dataset scenario=$scenario ticks=$ticks '
-    'avgOldRetention=${_f(avg(oldRetentions))} avgJaccard=${_f(avg(jaccards))} '
-    'totalOldDropped=$totalOldDropped totalNewShown=$totalNewShown '
+    'avgOldRetention=${_f(avg(oldRetentions))} '
+    'avgOldCandidateRetention=${_f(avg(oldCandidateRetentions))} '
+    'avgJaccard=${_f(avg(jaccards))} '
+    'totalOldDropped=$totalOldDropped totalStillCandidates=$totalStillCandidates '
+    'totalCandidateDropped=$totalCandidateDropped totalOutOfView=$totalOutOfView '
+    'totalNewShown=$totalNewShown '
     'totalNewDisplay=$totalNewDisplay strideChanges=$strideChanges '
     'chunkCountChanges=$chunkCountChanges visibleChunkChanges=$visibleChunkChanges '
     'rssMB=${(ProcessInfo.currentRss / 1048576).toStringAsFixed(0)}',

@@ -25,6 +25,25 @@ Phone P2-0/P2-1 probe baseline is under `docs/evidence/phase2/p2-0/`
 (`scripts/` has `phone_reg.py`, `phone_driver.py`, `phone_parse.py`; P2-0 also
 has the opt-in `PT_PERF_PROBE` probe in `lib/viewer/viewer_perf_probe.dart`).
 
+### Phase 2.7 additions (live stability + smoothing)
+
+- `live_stability_bench.dart` — temporal stability / churn bench (P0 baseline & P1
+  verification): 8 ticks, 8k new raw points/tick in the visible frontier, moving
+  follow pose; compares actual `debugSubmittedDisplayIndices()` sets across ticks
+  (`oldRetention`, candidate-scoped `oldCandidateRetention`, `Jaccard`,
+  `oldDropped`, `newShown`, stride/chunk changes); `combined` vs `pose_only`.
+  Run: `--plain-name STAB_REAL_COMBINED / STAB_REAL_POSEONLY / STAB_1M_COMBINED /
+  STAB_1M_POSEONLY`.
+- `alpha_fade_probe_test.dart` — feasibility probe for P2: rasterises a
+  `drawVertices(BlendMode.dst)` quad with vertex alpha 255/128/32/0 and prints the
+  center pixel (proves per-vertex alpha works; not part of product tests).
+- Stability results: P0 real candidate retention 0.644 → P1 0.956; synth 0.314
+  → 0.941; pose-only 1.000. Tuning: `PT_LIVE_FRONTIER_PERMILLE` (default 100 =
+  10%); `PT_LIVE_COLOR_INTERVAL_MS` (default 200); `PT_STATIC_POINT_LIMIT` /
+  `PT_INTERACTION_POINT_LIMIT`. P2 smoothing test: `test/viewer_live_visual_smoothing_test.dart`;
+  P1 tests: `test/viewer_stable_submission_live_test.dart`, scheduler group P2.7.
+  See `docs/evidence/phase2/p2-7-p0|p1|p2/README.md`.
+
 ## Run
 
 ```powershell

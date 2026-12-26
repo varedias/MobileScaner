@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-5 已实现/测试/提交；P2-6 为最终验证、证据与收尾。** 不再进入下一阶段（待用户审计）。
+状态：**P2-0 … P2-6 已完成；P2.7（用户后续反馈“点云一直跳动的出现”）按 P0 诊断 → P1 稳定选点 → P2 视觉平滑推进，P0/P1/P2 已实现/测试，P3（相机 pose 插值/更高重绘率）待用户体感确认。** 全量测试最终 **400 pass**；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -80,6 +80,21 @@
 - Paint（LOD 25k 下）仍 real ~7.7 / synth ~22.7ms 的 headless 录制时间；overlay/`ui.Vertices.raw` 复制/光栅化未进一步优化；没有做 indexed quads（16-bit index 不可行，多 draw 违反单次 draw 约束）。
 - 未做：`setPointWidth` O(1)（仍整表重建 Point3D/色表；UI 修改点大小可能卡顿）、静态 height/flat 色表去对象、体素化/Chunk 构建后台 isolate（初始 load/synth ~405ms 体素化 headless/手机 958ms load 基线）、trajectory CSV 增量 tail 读取（只做 stat 跳过）、live legacy 12 列路径节流、后台 isolate 颜色/选区、设备真机 FPS/FrameTiming 复测、5M+。
 - Headless 基准 host 噪声大（单次 8 ticks、JIT）；优先看相对趋势 + 计数器 + 测试，不把单个 avg 当 FPS。
+
+## 9. Phase 2.7 — 用户后续反馈“点云一直跳动的出现”（P0 → P1 → P2；P3 待定）
+
+> 用户 20:20 反馈：P2-6 后“确实不会那么卡了”，但点云**一直跳动的出现**；要求先上网调研、不改代码提方案。调研与方案（autoparking 稳定空间降采样、pointcloud-lod 滞回、flutter_scene LodComponent `hysteresis`+`blendRange` dither、Unity LOD cross-fade、VRVis 连续 LOD、Schütz 渐进渲染、Potree/Cesium 节点 SSE、PlotJuggler 位姿插值、Temporal GMMs 等）获用户批准按 P0→P1→P2→(P3) 实施。
+
+| 步骤 | commit | 内容 | 结果/证据 |
+|---|---|---|---|
+| P0 | `faebcdc` | 只读诊断 helper + headless `live_stability_bench.dart`；不改行为 | 基线：real combined 仍为候选的旧提交留存 **0.644**、pose_only 0.837；synth combined **0.314**、pose_only 0.337；旧点大量换集；newShown 仅 50%/10%。→ 主因是移动相机下每帧全局 ordinal stride 重排 + 硬剔除；append 叠加。`p2-7-p0/` |
+| P1 | 本轮提交（见 git log） | **稳定世界单元选点**：chunk 内 hash `samplingOrder`（前缀稳定均匀；displayIndices 保持到达顺序）；explicit `submittedDisplayIndices`；sticky 配额 + base 1 + frontier 10% 份额 + 有效 stride；裁剪顺序 held → 非 frontier 最大配额 → frontier；live culling hold 3 frames | real combined 候选留存 **0.956**、pose_only **1.000**；synth combined **0.941**、pose_only **1.000**；Jaccard real .403→.786 / synth .252→.861；旧点掉 real 71,222→18,159 / synth 129,319→15,114；newShown 50→61% / 10→42%；全量 **397 pass**。`p2-7-p1/` |
+| P2 | 同一本轮提交（见 git log） | **live 视觉平滑**：alpha 实验确认 `drawVertices(BlendMode.dst)` 逐点 alpha 可用；新点首次显示 220ms fade-in；移除点 180ms fade-out overlay（同单次 draw、≤4096、显式 `transitionPointCount`、不占 25k 预算/不计 visible）；距离颜色 prev→current 180ms 插值（base buffer 仍是新色）；防抖 settle repaint（连续 tick 不加帧率）；**live-only** | `viewer_live_visual_smoothing_test` 3 项；全量 **400 pass**；analyze clean；format 112 files 0 changed；headless live final：real tick avg 32.82 / paint 16.14（P1 26.68 / 11.03），synth tick avg 51.84 / paint 24.75（P1 47.97 / 19.81）——约 +5ms synth paint 换平滑；无持续额外帧率；稳定性指标不变。`p2-7-p2/` |
+| P3 | 未做（待定） | 相机 pose 样本间插值（位置 linear / 朝向 slerp）+ 移动时条件性更高重绘/防抖；需测额外绘制/功耗与真机体感 | 待用户体感：若主要是整云/相机 10Hz 步进而非点出现，再做；本轮不抢跑 |
+
+- P2.7 代码位于：`lib/viewer/chunk_manager.dart`（stablePriority、samplingOrder、generation/appendEpoch）、`point_cloud_render_scheduler.dart`（显式提交列表、sticky 配额、frontier、hold）、`chunked_cloud_figure.dart`（stable 前缀迭代、colorModulator、outgoing overlay）、`point_cloud_viewer.dart`（接线、reveal/fade/颜色过渡/settle、debug getters）、`viewer_settings.dart`（调参常量）。基准：`tool/phase2_bench/live_stability_bench.dart`、`alpha_fade_probe_test.dart`；证据：`p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`。
+- 保持不变量：数据/source/display/base/全 display 颜色缓冲/选区/Focus/锚点完整；picking/选区/Focus 基于全 display；active submitted ≤25k；overlay 显式且不计预算；静态 PCD 浏览无 fade/timer/overlay（Phase 1/2 精确输出保持）；legacy 手建 plan 的 ordinal stride 路径保留（fallback/旧测试）。
+- 限制：**无真机/模拟器复测**；headless 单次 JIT 噪声大；P2 增加 ~5ms synth paint 成本；P3 未做；frontier 10% 是“旧云稳定 vs 新点即时”显式取舍（调 `PT_LIVE_FRONTIER_PERMILLE`）；未做 5M+。
 
 ## 8. 归档
 

@@ -62,6 +62,65 @@ const int kViewerLiveColorRefreshIntervalMs = int.fromEnvironment(
   defaultValue: 200,
 );
 
+/// Phase 2.7 / P1 — live stability tuning.
+///
+/// Recently visible chunks are kept in the live render plan for a few plan
+/// updates after leaving the frustum (hysteresis/dwell) so a chunk crossing
+/// the view boundary does not vanish all at once. Only live device-follow
+/// frames pass this hold; static Orbit / post first-person culling stays exact
+/// (Phase 1 semantics/tests). At 10 Hz pose updates 3 frames ≈ 300 ms.
+const int kViewerLiveChunkVisibilityHoldFrames = 3;
+
+/// Weight multiplier for chunks touched by the LATEST live append when
+/// distributing spare headroom of the stable render budget. 1.0 = no boost;
+/// 1.5 = default. Tunable for audit/bench.
+const double kViewerLiveFrontierWeight = 1.5;
+
+/// Share of the live render budget reserved for the latest frontier append
+/// (chunks touched by the most recent live append). Permille; default 100
+/// (10%). New/frontier points get this share; old non-frontier chunks keep
+/// their existing quota (sticky); previous frontier chunks are trimmed first.
+/// Bench tuning (stability bench, 8 live ticks): 10% gave real 0.956 / synth
+/// 0.941 still-visible candidate retention with 61% / 42% of new display
+/// points shown immediately; 15%: 0.938 / 0.901 with 75% / 62%; 20%: 0.933 /
+/// 0.878 with 83% / 75%. 10% chosen to prioritise old-cloud stability; unseen
+/// new points are still retained in data/display and appear progressively as
+/// headroom grows. Tunable: --dart-define=PT_LIVE_FRONTIER_PERMILLE.
+const int kViewerLiveFrontierBudgetPermille = int.fromEnvironment(
+  'PT_LIVE_FRONTIER_PERMILLE',
+  defaultValue: 100,
+);
+
+/// Phase 2.7 / P2 — live visual smoothing (time-based, advanced on the existing
+/// paint ticks + one trailing settle repaint; no 30/60fps render loop added).
+///
+/// * Newly revealed live display points fade in over 220 ms. "Revealed" = first
+///   time the index is in the submitted plan (so points hidden by the budget
+///   fade when they actually appear, not when they were captured).
+/// * Points removed from the submitted plan fade out over 180 ms as a bounded
+///   transition overlay drawn in the same single drawVertices call. They are
+///   NOT counted in submittedPointCount / pointBudget; see transitionPointCount.
+/// * Live distance colours interpolate from the previous full-pass colour
+///   buffer to the new one over 180 ms (the 200 ms anchor cadence stays).
+/// Repaints only at data ticks and one trailing settle timer; alpha/dither
+/// feasibility was verified in tool/phase2_bench/alpha_fade_probe_test.dart
+/// (per-vertex ARGB alpha composites correctly with BlendMode.dst).
+const int kViewerNewPointFadeInMs = 220;
+const int kViewerPointFadeOutMs = 180;
+const int kViewerLiveColorTransitionMs = 180;
+
+/// Debounce for the ONE trailing settle repaint: while live data ticks keep
+/// arriving (paints every ~100 ms) the fades advance on those normal paints and
+/// the settle timer is pushed back, so no extra paint rate is added. Only after
+/// no paint for 240 ms does one settle repaint finish/interpolate to the final
+/// state and cancel itself. ≥ fade-in/fade-out/colour durations.
+const int kViewerVisualSettleDelayMs = 240;
+
+/// Upper bound for the transient fade-out overlay (display points, same single
+/// draw; not part of the render budget). Bounds worst-case memory/vertex work
+/// after a large plan/selection change. Normal live tail trims are ~1-3k.
+const int kViewerMaxFadeOutPoints = 4096;
+
 /// Double-tap pivot picking samples at most this many display points within a
 /// 30 px screen radius (Capture `_pickPointBudget` / `_pickRadius`).
 const int kViewerPickPointBudget = 120000;

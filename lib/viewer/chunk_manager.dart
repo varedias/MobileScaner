@@ -119,14 +119,34 @@ class ViewerChunk {
     required this.iz,
     required this.bounds,
     required this.displayIndices,
-  });
+    Uint32List? samplingOrder,
+    this.lastAppendEpoch = 0,
+  }) : samplingOrder = samplingOrder ?? displayIndices;
 
   /// Stable id for the lifetime of this chunk (existing chunks keep their id
   /// across live appends; new chunks get new increasing ids).
   final int id;
   final int ix, iy, iz;
   ViewerAabb bounds;
+
+  /// Display indices in arrival/registration order (unchanged Phase 1
+  /// semantics: all-visible fast path submits in this order, legacy fallback
+  /// and chunk tests rely on it).
   Uint32List displayIndices;
+
+  /// P2.7 stable sampling order (see ChunkManager `stablePriority`): a
+  /// deterministic hash order for the initial build, with later live appends
+  /// merged by the same hash (old relative order never changes). Selecting a
+  /// prefix of this order is a spatially uniform, arrival-independent subset;
+  /// a chunk's prefix is unaffected by points appended to OTHER chunks, and
+  /// only points whose priority falls inside the prefix boundary can displace
+  /// a previous point within this chunk. Quota-based LOD submits prefixes of
+  /// this order; all-visible fast path keeps [displayIndices] order.
+  Uint32List samplingOrder;
+
+  /// P2.7: epoch of the latest live append touching this chunk (0 = initial
+  /// build / not touched since). Used for the frontier quota boost.
+  int lastAppendEpoch = 0;
 
   int get pointCount => displayIndices.length;
 
@@ -191,6 +211,55 @@ class ChunkManager {
   int _nextId = 0;
   int _displayCount = 0;
   int _buildCount = 0;
+  int _generation = 0;
+  int _appendEpoch = 0;
+
+  /// Increments on every full rebuild or clear (chunk ids/order reset).
+  int get generation => _generation;
+
+  /// Increments on every non-empty `appendDisplayRange` (one live tick).
+  int get appendEpoch => _appendEpoch;
+
+  /// P2.7 stable sampling order: fixed deterministic hash of the display index
+  /// (odd 32-bit multiplicative hash = permutation on 32 bits → uniform,
+  /// unique, no ties). Independent of chunk/arrival order and recomputed only
+  /// within the touched chunk; a point's rank can change only when new points
+  /// are inserted into its own chunk.
+  static int stablePriority(int displayIndex) =>
+      (displayIndex * 0x9E3779B1) & 0xFFFFFFFF;
+
+  static int _comparePriority(int a, int b) {
+    final pa = stablePriority(a);
+    final pb = stablePriority(b);
+    if (pa != pb) return pa.compareTo(pb);
+    return a.compareTo(b);
+  }
+
+  /// Merge two stable-priority-sorted index sequences (linear, no re-sort of
+  /// the old sequence). Returns a new Uint32List; old sequence is untouched.
+  static Uint32List _mergeStable(Uint32List oldIndices, List<int> added) {
+    final b = List<int>.of(added)..sort(_comparePriority);
+    final out = Uint32List(oldIndices.length + b.length);
+    var i = 0, j = 0, k = 0;
+    while (i < oldIndices.length && j < b.length) {
+      final a = oldIndices[i];
+      final c = b[j];
+      if (_comparePriority(a, c) <= 0) {
+        out[k++] = a;
+        i++;
+      } else {
+        out[k++] = c;
+        j++;
+      }
+    }
+    while (i < oldIndices.length) {
+      out[k++] = oldIndices[i++];
+    }
+    while (j < b.length) {
+      out[k++] = b[j++];
+    }
+    return out;
+  }
 
   List<ViewerChunk> get chunks => _chunks;
 
@@ -236,6 +305,8 @@ class ChunkManager {
   /// Full rebuild from the complete display list (viewer-space `Point3D`).
   void buildFromDisplayPoints(List<Point3D> displayPoints) {
     _buildCount++;
+    _generation++;
+    _appendEpoch = 0;
     _chunks.clear();
     _boxes.clear();
     _indexByKey.clear();
@@ -268,13 +339,19 @@ class ChunkManager {
     final sortedKeys = buckets.keys.toList()..sort();
     for (final key in sortedKeys) {
       final b = buckets[key]!;
+      // P2.7: displayIndices keeps arrival order (Phase 1 all-visible order
+      // invariant), while a separate hash-sorted samplingOrder drives LOD
+      // prefixes (any prefix = uniform subset of this world cell).
+      final arrival = Uint32List.fromList(b.indices);
+      final ordered = List<int>.of(b.indices)..sort(_comparePriority);
       final chunk = ViewerChunk(
         id: _nextId++,
         ix: b.ix,
         iy: b.iy,
         iz: b.iz,
         bounds: b.toAabb(),
-        displayIndices: Uint32List.fromList(b.indices),
+        displayIndices: arrival,
+        samplingOrder: Uint32List.fromList(ordered),
       );
       _indexByKey[key] = _chunks.length;
       _chunks.add(chunk);
@@ -302,6 +379,7 @@ class ChunkManager {
       _cellSize = _config.cellSizeMeters ?? _config.liveCellMeters;
     }
     // Collect new indices per cell key (usually a handful of keys per tick).
+    _appendEpoch++;
     final touched = <int, _ChunkBuild>{};
     for (var i = startIndex; i < end; i++) {
       final p = displayPoints[i].position;
@@ -324,23 +402,41 @@ class ChunkManager {
       final existingIndex = _indexByKey[key] ?? -1;
       if (existingIndex >= 0) {
         final old = _chunks[existingIndex];
-        // Only this touched chunk gets a new index array + AABB.
-        final merged = Uint32List(
+        // P2.7: displayIndices appends new indices at the end (arrival order,
+        // old prefix stable); samplingOrder merges this chunk's old stable
+        // order with the NEW points only. Old points keep relative order;
+        // other chunks untouched; no global re-stride. Only a touched chunk
+        // gets new index arrays + AABB.
+        final mergedArrival = Uint32List(
           old.displayIndices.length + add.indices.length,
         );
-        merged.setRange(0, old.displayIndices.length, old.displayIndices);
-        merged.setRange(old.displayIndices.length, merged.length, add.indices);
-        old.displayIndices = merged;
+        mergedArrival.setRange(
+          0,
+          old.displayIndices.length,
+          old.displayIndices,
+        );
+        mergedArrival.setRange(
+          old.displayIndices.length,
+          mergedArrival.length,
+          add.indices,
+        );
+        old.displayIndices = mergedArrival;
+        old.samplingOrder = _mergeStable(old.samplingOrder, add.indices);
+        old.lastAppendEpoch = _appendEpoch;
         old.bounds = _unionBounds(old.bounds, add);
         _boxes[existingIndex] = old.bounds;
       } else {
+        final arrival = Uint32List.fromList(add.indices);
+        final ordered = List<int>.of(add.indices)..sort(_comparePriority);
         final chunk = ViewerChunk(
           id: _nextId++,
           ix: add.ix,
           iy: add.iy,
           iz: add.iz,
           bounds: add.toAabb(),
-          displayIndices: Uint32List.fromList(add.indices),
+          displayIndices: arrival,
+          samplingOrder: Uint32List.fromList(ordered),
+          lastAppendEpoch: _appendEpoch,
         );
         _indexByKey[key] = _chunks.length;
         _chunks.add(chunk);
@@ -359,6 +455,8 @@ class ChunkManager {
   );
 
   void clear() {
+    _generation++;
+    _appendEpoch = 0;
     _chunks.clear();
     _boxes.clear();
     _indexByKey.clear();

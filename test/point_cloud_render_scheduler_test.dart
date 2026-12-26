@@ -123,8 +123,12 @@ void main() {
           12,
           reason: 'LOD never changes chunk count',
         );
-        expect(plan.submittedStride, 2, reason: 'ceil(12/10)');
-        expect(plan.submittedPointCount, 6);
+        // P2.7 stable quotas fill the budget: 3 chunks base 1 each + remaining
+        // 7 by weight → quotas [4,3,3] → 10 submitted (not legacy stride 2→6).
+        expect(plan.submittedStride, 2, reason: 'effective ceil(12/10)');
+        expect(plan.submittedPointCount, 10);
+        expect(plan.stableSampling, isTrue);
+        expect(plan.submittedIndexCount, 10);
       },
     );
 
@@ -254,7 +258,9 @@ void main() {
       () {
         final f = _fixture(); // 12 points
         final s = PointCloudRenderScheduler();
-        // Static budget 5 on 12 candidates → stride ceil(12/5)=3 → 4 submitted.
+        // P2.7 static budget 5 on 12 candidates, 3 chunks: base 1 each, then
+        // remaining 2 by weight → quotas [2,2,1] → 5 submitted (fills budget,
+        // instead of legacy stride ceil(12/5)=3 → 4).
         var plan = s.update(
           chunkManager: f.chunks,
           frustum: null,
@@ -264,8 +270,9 @@ void main() {
         expect(plan.pointBudget, 5);
         expect(plan.visibleChunkPointCount, 12);
         expect(plan.submittedStride, 3);
-        expect(plan.submittedPointCount, 4);
+        expect(plan.submittedPointCount, 5);
         expect(plan.submittedPointCount, lessThan(plan.visibleChunkPointCount));
+        expect(plan.stableSampling, isTrue);
         // Candidates == budget → stride 1, submitted == visible.
         plan = s.update(
           chunkManager: f.chunks,
@@ -284,7 +291,8 @@ void main() {
         expect(plan.submittedStride, 1);
         expect(plan.submittedPointCount, 12);
         // Interacting: interaction budget (10) wins over static budget (2):
-        // 12/10 → stride 2 → 6 submitted; visibleChunkPointCount unchanged.
+        // stable quotas fill 10 (effective stride ceil(12/10)=2);
+        // visibleChunkPointCount unchanged.
         plan = s.update(
           chunkManager: f.chunks,
           frustum: null,
@@ -296,7 +304,7 @@ void main() {
         expect(plan.pointBudget, 10);
         expect(plan.visibleChunkPointCount, 12);
         expect(plan.submittedStride, 2);
-        expect(plan.submittedPointCount, 6);
+        expect(plan.submittedPointCount, 10);
         // Static budget also applies to selected candidates only, while visible
         // chunk count stays the full chunk-level metric.
         final mask = Uint8List(12);
@@ -338,6 +346,316 @@ void main() {
         expect(identical(third, second), isTrue);
         expect(third.visibleChunkPointCount, 5);
         expect(third.submittedPointCount, 5);
+      },
+    );
+  });
+
+  group('P2.7 stable world-cell submission', () {
+    Set<int> submittedSet(ViewerRenderPlan plan) => {
+      for (var i = 0; i < plan.submittedIndexCount; i++)
+        plan.submittedDisplayIndices[i],
+    };
+
+    int countIn(Set<int> set, List<int> chunkIndices) =>
+        chunkIndices.where(set.contains).length;
+
+    test(
+      'quotas fill the budget continuously; submitted indices are prefixes of each chunk hash order; append to one chunk leaves OTHER chunks selected set unchanged',
+      () {
+        final f = _fixture();
+        final s = PointCloudRenderScheduler();
+        var plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(halfWidth: 40),
+          staticPointLimit: 5,
+        );
+        // 3 visible chunks, 12 candidates, budget 5. Sticky quota allocator:
+        // base 1 each, +2 headroom distributed by extra-count weight
+        // (remainders A .889 / C .667) → quotas C=2, A=2, B=1.
+        expect(plan.stableSampling, isTrue);
+        expect(plan.pointBudget, 5);
+        expect(plan.submittedPointCount, 5);
+        expect(plan.submittedIndexCount, 5);
+        expect(plan.submittedStride, 3, reason: 'effective ceil(12/5)');
+        expect(plan.submittedPointCount, lessThan(plan.visibleChunkPointCount));
+        final chunks = f.chunks.chunks;
+        // C = chunk 0 (indices 8..11), A = chunk 1 (0..4), B = chunk 2 (5..7).
+        expect(
+          countIn(submittedSet(plan), chunks[0].displayIndices.toList()),
+          2,
+        );
+        expect(
+          countIn(submittedSet(plan), chunks[1].displayIndices.toList()),
+          2,
+        );
+        expect(
+          countIn(submittedSet(plan), chunks[2].displayIndices.toList()),
+          1,
+        );
+        // Every chunk's submitted indices are exactly the prefix of its stable
+        // hash samplingOrder (per-chunk, not a global ordinal phase).
+        for (final c in chunks) {
+          final selected = [
+            for (var i = 0; i < plan.submittedIndexCount; i++)
+              if (c.displayIndices.contains(plan.submittedDisplayIndices[i]))
+                plan.submittedDisplayIndices[i],
+          ];
+          expect(selected, c.samplingOrder.sublist(0, selected.length));
+        }
+        final beforeB = {
+          for (final i in chunks[2].samplingOrder)
+            if (submittedSet(plan).contains(i)) i,
+        };
+        final beforeC = {
+          for (final i in chunks[0].samplingOrder)
+            if (submittedSet(plan).contains(i)) i,
+        };
+        expect(beforeB, isNotEmpty);
+        expect(beforeC, isNotEmpty);
+
+        // Append 3 new points to chunk A only (x=30? no: x=4.5..5.5 stays in
+        // chunk A's 10 m cell). Chunks C and B are untouched by the append.
+        final points = <Point3D>[
+          ...f.points,
+          _p(4.5, 0, 0),
+          _p(5.0, 0, 0),
+          _p(5.5, 0, 0),
+        ];
+        f.chunks.appendDisplayRange(points, startIndex: 12, count: 3);
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(halfWidth: 40),
+          staticPointLimit: 5,
+        );
+        expect(plan.submittedPointCount, 5);
+        expect(f.chunks.chunks[1].lastAppendEpoch, f.chunks.appendEpoch);
+        final after = submittedSet(plan);
+        for (final i in beforeB) {
+          expect(
+            after.contains(i),
+            isTrue,
+            reason:
+                'append to chunk A must not disturb chunk B selected prefix',
+          );
+        }
+        for (final i in beforeC) {
+          expect(
+            after.contains(i),
+            isTrue,
+            reason:
+                'append to chunk A must not disturb chunk C selected prefix',
+          );
+        }
+        // Old relative order in untouched chunks is preserved too.
+        expect(
+          [
+            for (final i in plan.submittedDisplayIndices.sublist(
+              0,
+              plan.submittedIndexCount,
+            ))
+              if (chunks[2].displayIndices.contains(i)) i,
+          ],
+          [
+            for (final i in chunks[2].samplingOrder)
+              if (beforeB.contains(i)) i,
+          ],
+        );
+        // A's prefix is re-derived from its new stable order (new points may
+        // enter by hash priority; old A tails may leave) — never global rephase.
+        final aSelected = [
+          for (var i = 0; i < plan.submittedIndexCount; i++)
+            if (chunks[1].displayIndices.contains(
+              plan.submittedDisplayIndices[i],
+            ))
+              plan.submittedDisplayIndices[i],
+        ];
+        expect(aSelected, chunks[1].samplingOrder.sublist(0, aSelected.length));
+      },
+    );
+
+    test(
+      'frontier append into a NEW visible chunk gets its reserved share; non-frontier chunks keep quota except a bounded tail trim; total stays at budget',
+      () {
+        final f = _fixture();
+        final s = PointCloudRenderScheduler();
+        var plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(halfWidth: 40),
+          staticPointLimit: 5,
+        );
+        expect(plan.submittedPointCount, 5);
+        final chunks = f.chunks.chunks;
+        final beforeB = {
+          for (final i in chunks[2].samplingOrder)
+            if (submittedSet(plan).contains(i)) i,
+        };
+        final beforeA = {
+          for (final i in chunks[1].samplingOrder)
+            if (submittedSet(plan).contains(i)) i,
+        };
+
+        // New frontier at x=30..31 → a NEW chunk D. (ViewerChunkConfig clamps
+        // the explicit 10 m cell to maxCellMeters=8 m; 30..31 stays in one
+        // 8 m cell ix=3; choose all three inside it.)
+        final points = <Point3D>[
+          ...f.points,
+          _p(30.0, 0, 0),
+          _p(30.5, 0, 0),
+          _p(31.0, 0, 0),
+        ];
+        f.chunks.appendDisplayRange(points, startIndex: 12, count: 3);
+        expect(chunks.length, 4);
+        final d = chunks[3];
+        expect(d.lastAppendEpoch, f.chunks.appendEpoch);
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(halfWidth: 40),
+          staticPointLimit: 5,
+        );
+        // Budget 5: old sticky quotas C=2,A=2,B=1. New frontier D (3 pts)
+        // gets base 1 + reserved share (10% of 5 → 1) = 1; total 6 → trim 1
+        // from the largest non-frontier quota (C 2→1). A and B untouched.
+        final after = submittedSet(plan);
+        expect(plan.submittedPointCount, 5);
+        expect(plan.visibleChunkCount, 4);
+        expect(
+          after.contains(d.samplingOrder[0]),
+          isTrue,
+          reason: 'frontier chunk D must get its reserved quota immediately',
+        );
+        expect(countIn(after, d.displayIndices.toList()), 1);
+        for (final i in beforeA) {
+          expect(after.contains(i), isTrue);
+        }
+        for (final i in beforeB) {
+          expect(after.contains(i), isTrue);
+        }
+        // C lost exactly its tail (largest non-frontier quota trimmed first).
+        expect(countIn(after, chunks[0].displayIndices.toList()), 1);
+        expect(plan.submittedPointCount, lessThanOrEqualTo(plan.pointBudget));
+        expect(plan.submittedStride, greaterThan(1));
+      },
+    );
+
+    test(
+      'live-follow culling hysteresis: chunks leaving the frustum are held for visibilityHoldFrames then dropped; hold=0 is exact Phase 1 culling',
+      () {
+        final f = _fixture();
+        final s = PointCloudRenderScheduler();
+        // Frame 1: all chunks raw-visible (null frustum).
+        var plan = s.update(
+          chunkManager: f.chunks,
+          frustum: null,
+          visibilityHoldFrames: 2,
+        );
+        expect(plan.visibleChunkCount, 3);
+        expect(plan.rawVisibleChunkCount, 3);
+        expect(plan.submittedPointCount, 12);
+        // Frame 2: only chunk A is raw-visible; C and B are held (last seen 1).
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(),
+          visibilityHoldFrames: 2,
+        );
+        expect(plan.rawVisibleChunkCount, 1);
+        expect(plan.visibleChunkCount, 3, reason: 'C and B held for 2 frames');
+        // Frame 3: still within hold (frame - lastSeen = 2 <= 2).
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(),
+          visibilityHoldFrames: 2,
+        );
+        expect(plan.rawVisibleChunkCount, 1);
+        expect(plan.visibleChunkCount, 3);
+        // Frame 4: expired (frame - lastSeen = 3 > 2) → only raw-visible A.
+        plan = s.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(),
+          visibilityHoldFrames: 2,
+        );
+        expect(plan.rawVisibleChunkCount, 1);
+        expect(plan.visibleChunkCount, 1);
+        expect(plan.visibleChunkPointCount, 5);
+        expect(plan.submittedPointCount, 5);
+
+        // Static/non-live frames pass hold=0: exact culling immediately.
+        final s2 = PointCloudRenderScheduler();
+        s2.update(
+          chunkManager: f.chunks,
+          frustum: null,
+          visibilityHoldFrames: 0,
+        );
+        final strict = s2.update(
+          chunkManager: f.chunks,
+          frustum: _frustum(),
+          visibilityHoldFrames: 0,
+        );
+        expect(strict.rawVisibleChunkCount, 1);
+        expect(strict.visibleChunkCount, 1);
+        expect(strict.visibleChunkPointCount, 5);
+      },
+    );
+
+    test(
+      'budget fill is continuous (no integer-stride density cliff): 3001 candidates → exactly 1000 submitted; adding 500 more keeps 1000 (not a sudden half-density set)',
+      () {
+        final points = <Point3D>[
+          for (var i = 0; i < 3001; i++) _p(i * 0.001, 0, 0),
+        ];
+        final cm = ChunkManager(
+          config: const ViewerChunkConfig(cellSizeMeters: 10),
+        );
+        cm.buildFromDisplayPoints(points);
+        final s = PointCloudRenderScheduler();
+        var plan = s.update(
+          chunkManager: cm,
+          frustum: null,
+          staticPointLimit: 1000,
+        );
+        expect(plan.submittedPointCount, 1000);
+        expect(plan.submittedStride, 4, reason: 'effective ceil(3001/1000)');
+        expect(plan.pointBudget, 1000);
+        final before = {
+          for (var i = 0; i < plan.submittedIndexCount; i++)
+            plan.submittedDisplayIndices[i],
+        };
+        // 500 more points in the SAME chunk and frontier: budget stays 1000
+        // (old code would jump from stride 4→1k-ish to a different density /
+        // global rephase). The set is retained (hash-prefix boundary only).
+        final more = <Point3D>[...points];
+        for (var i = 0; i < 500; i++) {
+          final x = i * 0.001; // same positions → same voxel/chunk, new indices
+          more.add(_p(x, 0, 0));
+        }
+        // Note: duplicate positions are allowed by ChunkManager (it buckets
+        // indices, not points); candidates grow 3001 → 3501.
+        cm.appendDisplayRange(more, startIndex: 3001, count: 500);
+        plan = s.update(
+          chunkManager: cm,
+          frustum: null,
+          staticPointLimit: 1000,
+        );
+        expect(plan.submittedPointCount, 1000);
+        expect(plan.pointBudget, 1000);
+        final after = {
+          for (var i = 0; i < plan.submittedIndexCount; i++)
+            plan.submittedDisplayIndices[i],
+        };
+        var retained = 0;
+        for (final i in before) {
+          if (after.contains(i)) retained++;
+        }
+        // Hash-priority insertion of 500 new points into the SAME chunk
+        // displaces ~500 * (1000/3501) ≈ 143 old prefix points; the other
+        // ~857 old selected points stay, and the budget stays continuously at
+        // 1000 (no integer-stride cliff / half-density set). New points get
+        // their proportional/frontier hash share (~143 shown immediately).
+        expect(
+          retained,
+          greaterThanOrEqualTo(800),
+          reason: 'old prefix largely retained; bounded hash displacement only',
+        );
+        expect(after.length - retained, inInclusiveRange(100, 200));
       },
     );
   });

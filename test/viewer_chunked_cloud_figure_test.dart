@@ -213,7 +213,7 @@ void main() {
     );
 
     test(
-      'gesture stride: same candidate ordinals as scheduler; only every stride-th point submitted',
+      'P2.7 stable gesture budget: figure paints the scheduler\'s stable prefix list (not a global ordinal stride)',
       () {
         final points = <Point3D>[
           _p(0, 0, 0),
@@ -233,8 +233,16 @@ void main() {
           interacting: true,
           interactionPointLimit: 2,
         );
+        // P2.7: 5 candidates, budget 2, one chunk → base 1 + 1 extra = prefix
+        // of the chunk's stable hash samplingOrder (2 of 5). The figure paints
+        // exactly those indices; no ordinal modulo, and order comes from the
+        // scheduler's explicit list.
+        expect(plan.stableSampling, isTrue);
         expect(plan.submittedStride, 3);
         expect(plan.submittedPointCount, 2);
+        expect(plan.submittedIndexCount, 2);
+        final submitted = plan.submittedDisplayIndices.sublist(0, 2);
+        expect(submitted, cm.chunks.single.samplingOrder.sublist(0, 2));
         final buf = Int32List(5)..fillRange(0, 5, 0xFF123456);
         final fig = ChunkedPointCloud3D(
           points: points,
@@ -244,35 +252,31 @@ void main() {
         );
         expect(fig.verticesCount(), 2 * 6);
         final out = _paint(fig, _Viewport());
-        // Identity matrix, width 2 → dx 1: submitted ordinals 0 (x=0) & 3 (x=3).
-        expect(out.vertices.sublist(0, 12), <double>[
-          -1,
-          -1,
-          -1,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
-          -1,
-          -1,
-          -1,
-        ]);
-        expect(out.vertices.sublist(12, 24), <double>[
-          2,
-          -1,
-          2,
-          1,
-          4,
-          1,
-          4,
-          1,
-          4,
-          -1,
-          2,
-          -1,
-        ]);
+        // Identity matrix, width 2 → dx 1: each emitted point is a 2×2 quad at
+        // its own x; verify both emitted indices in order.
+        for (var sPos = 0; sPos < 2; sPos++) {
+          final x = submitted[sPos].toDouble();
+          final base = sPos * 12;
+          expect(
+            out.vertices.sublist(base, base + 12),
+            <double>[
+              x - 1,
+              -1,
+              x - 1,
+              1,
+              x + 1,
+              1,
+              x + 1,
+              1,
+              x + 1,
+              -1,
+              x - 1,
+              -1,
+            ],
+            reason:
+                'quad #$sPos for submitted display index ${submitted[sPos]}',
+          );
+        }
         expect(fig.lastVisiblePointCount, 2);
       },
     );

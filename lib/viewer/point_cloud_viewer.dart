@@ -183,6 +183,25 @@ class PointCloudViewerController extends ChangeNotifier {
   int _anchorGeneration = 0;
   // P2-3 live-motion colour cadence state.
   final Stopwatch _liveColorClock = Stopwatch()..start();
+
+  // P2.7/P2 visual smoothing (time-based, advanced on existing paint ticks +
+  // one trailing settle repaint; no periodic animation loop).
+  final Stopwatch _visualClock = Stopwatch()..start();
+
+  /// Per display index: 0 = live-appended, not yet revealed; 1 = already
+  /// visible (static/load/rebuild); >1 = first-reveal timestamp (ms).
+  Float32List _displayRevealMs = Float32List(0);
+  Uint8List _submittedMark = Uint8List(0);
+  Uint32List _prevSubmittedIndices = Uint32List(0);
+  int _prevSubmittedCount = 0;
+  final List<int> _fadeOutIndices = <int>[];
+  final List<int> _fadeOutStartMs = <int>[];
+  final List<double> _fadeOutAlphas = <double>[];
+  Uint32List? _prevColorBuffer;
+  int _prevColorLength = 0;
+  int _colorValidLength = 0;
+  int _colorTransitionStartMs = 0;
+  Timer? _visualSettleTimer;
   Duration? _lastLiveColorRefreshAt;
   Timer? _liveColorRefreshTimer;
   bool _liveColorRefreshPending = false;
@@ -216,6 +235,22 @@ class PointCloudViewerController extends ChangeNotifier {
   /// coalesced (deferred until the next cadence tick / settle pass).
   int get debugLiveColorDeferrals => _debugLiveColorDeferrals;
   bool get debugLiveColorRefreshPending => _liveColorRefreshPending;
+
+  /// P2.7/P2: number of removed points currently in the transient fade-out
+  /// overlay (same single draw; NOT part of submittedPointCount / budget and
+  /// NOT counted in visiblePointCount). Bounded by kViewerMaxFadeOutPoints.
+  int get transitionPointCount =>
+      _livePreview && _usesDynamicColors && _chunkedPlanActive
+      ? _fadeOutIndices.length
+      : 0;
+  bool get debugVisualSettleTimerScheduled => _visualSettleTimer != null;
+  int get debugPrevSubmittedCount => _prevSubmittedCount;
+  int get debugFadeOutCount => _fadeOutIndices.length;
+  bool get debugLiveSmoothingActive =>
+      _livePreview && _usesDynamicColors && _chunkedPlanActive;
+  int get debugColorTransitionAgeMs => _colorTransitionStartMs <= 0
+      ? -1
+      : _visualNowMs() - _colorTransitionStartMs;
   int get debugActiveListRebuildCount => _debugActiveListRebuildCount;
   double? get debugDistanceAnchorNear =>
       _cameraDistanceColors.hasAnchors ? _cameraDistanceColors.near : null;
@@ -648,6 +683,14 @@ class PointCloudViewerController extends ChangeNotifier {
     final plan = _renderScheduler.plan;
     final out = <int>[];
     if (plan.usesChunkPath && _chunkManager.chunks.isNotEmpty) {
+      if (plan.stableSampling) {
+        // P2.7: authoritative stable submitted set (already mask-filtered).
+        final n = plan.submittedIndexCount;
+        final list = plan.submittedDisplayIndices;
+        final copy = Uint32List(n);
+        if (n > 0) copy.setRange(0, n, list);
+        return copy;
+      }
       final chunks = _chunkManager.chunks;
       final vis = plan.visibleChunkIndices;
       final mask = _selectedMask;
@@ -851,6 +894,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _devicePoseCamera = null;
     _focus.reset();
     _resetDynamicColorState();
+    _displayRevealMs = Float32List(0);
     _displayPoints = <Point3D>[];
     _heightPoints = <Point3D>[];
     _flatPoints = <Point3D>[];
@@ -896,6 +940,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _liveSourceCount = 0;
     _activeVoxelKeys.clear();
     _displayPoints = <Point3D>[];
+    _displayRevealMs = Float32List(0);
     _activePoints = <Point3D>[];
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _renderScheduler.clear();
@@ -1066,6 +1111,12 @@ class PointCloudViewerController extends ChangeNotifier {
       // P1-7: grow the SAME display list in place (no whole-list copy); chunks
       // update locally (untouched chunks keep identity/indices/bounds).
       _displayPoints.addAll(added);
+      _ensureRevealAligned(); // new live display indices start unrevealed (0)
+      if (start == 0) {
+        // First batch of a live session: show the initial cloud immediately;
+        // only points arriving AFTER the first batch fade in on first reveal.
+        _displayRevealMs.fillRange(0, _displayPoints.length, 1.0);
+      }
       _chunkManager.appendDisplayRange(
         _displayPoints,
         startIndex: start,
@@ -1900,6 +1951,11 @@ class PointCloudViewerController extends ChangeNotifier {
       }
     }
     _displayPoints = display;
+    // P2: fully rebuilt display (load / density change / fallback) starts with
+    // every point already revealed (no fade-in) and no transition overlay.
+    _displayRevealMs = Float32List(display.length)
+      ..fillRange(0, display.length, 1.0);
+    _resetRenderSmoothingState();
     _rebuildColorLists();
   }
 
@@ -2089,6 +2145,13 @@ class PointCloudViewerController extends ChangeNotifier {
       interactionPointLimit: kViewerInteractionPointLimit,
       staticPointLimit: kViewerStaticRenderPointLimit,
       selectedMask: _selectedMask,
+      // P2.7: live-follow only — hold recently visible chunks for a few plan
+      // updates (culling hysteresis). Static Orbit/post first-person keep
+      // exact Phase 1 AABB culling (hold 0) so existing metrics/tests hold.
+      visibilityHoldFrames: (_livePreview && _followActive)
+          ? kViewerLiveChunkVisibilityHoldFrames
+          : 0,
+      frontierWeight: kViewerLiveFrontierWeight,
     );
   }
 
@@ -2157,6 +2220,8 @@ class PointCloudViewerController extends ChangeNotifier {
 
   void _resetDynamicColorState() {
     _cancelLiveColorRefresh();
+    _resetRenderSmoothingState();
+    _colorValidLength = 0;
     _dynamicColorBuffer = null;
     _cameraDistanceColors.reset();
     _anchorCameraViewer = null;
@@ -2165,6 +2230,213 @@ class PointCloudViewerController extends ChangeNotifier {
     _forceFullColorRefresh = true;
     _dynamicColorsGloballyInvalid = true;
     _anchorGeneration++;
+  }
+
+  int _visualNowMs() => _visualClock.elapsedMilliseconds + 2;
+
+  /// Clears transient visual state (fade-out overlay, previous submitted set,
+  /// colour transition, trailing settle timer). Reveal timestamps are reset
+  /// where the display list is rebuilt (all points already revealed).
+  void _resetRenderSmoothingState() {
+    _prevSubmittedCount = 0;
+    _fadeOutIndices.clear();
+    _fadeOutStartMs.clear();
+    _fadeOutAlphas.clear();
+    _prevColorLength = 0;
+    _colorTransitionStartMs = 0;
+    _visualSettleTimer?.cancel();
+    _visualSettleTimer = null;
+  }
+
+  void _ensureRevealAligned() {
+    final n = _displayPoints.length;
+    if (_displayRevealMs.length < n) {
+      final next = Float32List(n);
+      next.setRange(0, _displayRevealMs.length, _displayRevealMs);
+      _displayRevealMs = next;
+    }
+  }
+
+  /// Integer-weight (0..256) ARGB interpolation — cheaper than per-channel
+  /// double/round math on the 25k per-paint submitted modulation path.
+  int _lerpArgbWeighted(int a, int b, int w) {
+    final iw = 256 - w;
+    final aa = (a >>> 24) & 0xFF;
+    final ar = (a >>> 16) & 0xFF;
+    final ag = (a >>> 8) & 0xFF;
+    final ab = a & 0xFF;
+    final ba = (b >>> 24) & 0xFF;
+    final br = (b >>> 16) & 0xFF;
+    final bg = (b >>> 8) & 0xFF;
+    final bb = b & 0xFF;
+    return (((aa * iw + ba * w) >> 8) << 24) |
+        (((ar * iw + br * w) >> 8) << 16) |
+        (((ag * iw + bg * w) >> 8) << 8) |
+        ((ab * iw + bb * w) >> 8);
+  }
+
+  /// P2: per-submitted-point colour transform (applied in the cloud figure
+  /// while writing vertex colours; base dynamic colour buffer itself is NOT
+  /// modified). Color transition: prev full-pass buffer → current over
+  /// kViewerLiveColorTransitionMs. Fade-in: alpha ramp from first-reveal time
+  /// over kViewerNewPointFadeInMs.
+  int _modulateSubmittedColor(int index, int base, int nowMs) {
+    var color = base;
+    if (_prevColorLength > 0 &&
+        index < _prevColorLength &&
+        _prevColorBuffer != null) {
+      final elapsed = nowMs - _colorTransitionStartMs;
+      // t = 0 must show the PREVIOUS colour (continuity with the last painted
+      // frame), then blend toward the new full-pass buffer over the window.
+      if (elapsed >= 0 && elapsed < kViewerLiveColorTransitionMs) {
+        final w = ((elapsed * 256) ~/ kViewerLiveColorTransitionMs).clamp(
+          0,
+          256,
+        );
+        color = _lerpArgbWeighted(_prevColorBuffer![index], base, w);
+      }
+    }
+    final reveal = _displayRevealMs;
+    if (index < reveal.length) {
+      final r = reveal[index];
+      if (r > 1.0) {
+        final age = nowMs - r.toInt();
+        if (age >= 0 && age < kViewerNewPointFadeInMs) {
+          final a = (age / kViewerNewPointFadeInMs).clamp(0.0, 1.0);
+          if (a < 1.0) {
+            final a0 = (color >>> 24) & 0xFF;
+            final aa = (a0 * a).round() & 0xFF;
+            color = (color & 0x00FFFFFF) | (aa << 24);
+          }
+        }
+      }
+    }
+    return color;
+  }
+
+  /// Debounced trailing settle repaint: (re)armed for [nowMs] +
+  /// kViewerVisualSettleDelayMs on every paint that still has fades/colour
+  /// transition. While live ticks keep painting (~10 Hz) this timer keeps being
+  /// pushed back → NO extra paint rate is added; fades advance on the normal
+  /// tick paints. After the stream pauses, one settle repaint finishes the
+  /// transition and then cancels itself.
+  void _scheduleVisualSettle(int nowMs) {
+    _visualSettleTimer?.cancel();
+    _visualSettleTimer = Timer(
+      const Duration(milliseconds: kViewerVisualSettleDelayMs),
+      () {
+        _visualSettleTimer = null;
+        if (_disposed) return;
+        // One settle repaint; buildFigures resyncs and either cancels or
+        // re-arms only if something is still animating.
+        _sceneNotifier.notifyListeners();
+      },
+    );
+  }
+
+  /// Reconciles the previous submitted set with the current plan: marks newly
+  /// revealed points (fade-in start), starts fade-out overlays for removed
+  /// indices (bounded; same single draw), computes overlay alphas, and arms the
+  /// trailing settle repaint. Called from buildFigures (paint time) so the
+  /// animation clock follows actual displayed frames.
+  void _syncVisualTransitions(ViewerRenderPlan plan, int nowMs) {
+    if (!plan.stableSampling) {
+      _prevSubmittedCount = 0;
+      _fadeOutIndices.clear();
+      _fadeOutStartMs.clear();
+      _fadeOutAlphas.clear();
+      return;
+    }
+    _ensureRevealAligned();
+    final reveal = _displayRevealMs;
+    final list = plan.submittedDisplayIndices;
+    final n = plan.submittedIndexCount;
+    // Reusable display-index membership marks (no 25k Set allocation/hash per
+    // paint on the live path).
+    if (_submittedMark.length < _displayPoints.length) {
+      _submittedMark = Uint8List(
+        _displayPoints.length < 64
+            ? 64
+            : _displayPoints.length + (_displayPoints.length >> 3),
+      );
+    }
+    final mark = _submittedMark;
+    var maxEnd = _colorTransitionStartMs > 0
+        ? _colorTransitionStartMs + kViewerLiveColorTransitionMs
+        : 0;
+    for (var s = 0; s < n; s++) {
+      final idx = list[s];
+      mark[idx] = 1;
+      if (idx < reveal.length) {
+        var r = reveal[idx];
+        if (r == 0.0) {
+          r = nowMs.toDouble();
+          reveal[idx] = r;
+        }
+        if (r > 1.0) {
+          final end = r.toInt() + kViewerNewPointFadeInMs;
+          if (end > nowMs && end > maxEnd) maxEnd = end;
+        }
+      }
+    }
+    // Keep only still-fading removed points that are not submitted again.
+    var w = 0;
+    for (var k = 0; k < _fadeOutIndices.length; k++) {
+      final idx = _fadeOutIndices[k];
+      final start = _fadeOutStartMs[k];
+      if (idx >= _displayPoints.length ||
+          mark[idx] != 0 ||
+          nowMs - start >= kViewerPointFadeOutMs) {
+        continue;
+      }
+      _fadeOutIndices[w] = idx;
+      _fadeOutStartMs[w] = start;
+      w++;
+      final end = start + kViewerPointFadeOutMs;
+      if (end > nowMs && end > maxEnd) maxEnd = end;
+    }
+    _fadeOutIndices.length = w;
+    _fadeOutStartMs.length = w;
+    // Removed since the last paint → start fade-out (bounded).
+    if (_prevSubmittedCount > 0) {
+      for (var p = 0; p < _prevSubmittedCount; p++) {
+        if (_fadeOutIndices.length >= kViewerMaxFadeOutPoints) break;
+        final idx = _prevSubmittedIndices[p];
+        if (idx >= _displayPoints.length || mark[idx] != 0) continue;
+        _fadeOutIndices.add(idx);
+        _fadeOutStartMs.add(nowMs);
+        final end = nowMs + kViewerPointFadeOutMs;
+        if (end > maxEnd) maxEnd = end;
+      }
+    }
+    // Unmark current indices (mark array is only valid within this sync).
+    for (var s = 0; s < n; s++) {
+      mark[list[s]] = 0;
+    }
+    _fadeOutAlphas.clear();
+    for (var k = 0; k < _fadeOutIndices.length; k++) {
+      final start = _fadeOutStartMs[k];
+      final alpha = 1.0 - (nowMs - start) / kViewerPointFadeOutMs;
+      _fadeOutAlphas.add(alpha.clamp(0.0, 1.0));
+    }
+    // Remember current submitted list (copied; reused buffer).
+    if (_prevSubmittedIndices.length < n) {
+      _prevSubmittedIndices = Uint32List(n < 64 ? 64 : n + (n >> 3));
+    }
+    if (n > 0) _prevSubmittedIndices.setRange(0, n, list);
+    _prevSubmittedCount = n;
+    // Animations active? (fade-ins ending after now, any fade-out overlay, or
+    // a colour transition still in its window). Debounce the settle repaint.
+    final colorAnimating =
+        _prevColorLength > 0 &&
+        _colorTransitionStartMs > 0 &&
+        nowMs - _colorTransitionStartMs < kViewerLiveColorTransitionMs;
+    if (maxEnd > nowMs || _fadeOutIndices.isNotEmpty || colorAnimating) {
+      _scheduleVisualSettle(nowMs);
+    } else {
+      _visualSettleTimer?.cancel();
+      _visualSettleTimer = null;
+    }
   }
 
   /// Grows the colour buffer geometrically and returns it. Valid entries are
@@ -2208,6 +2480,21 @@ class PointCloudViewerController extends ChangeNotifier {
     required bool useCameraDistance,
   }) {
     final buf = _ensureDynamicColorCapacity(n);
+    // P2: snapshot the previous valid colour buffer before overwriting so
+    // painting can interpolate prev → current over kViewerLiveColorTransitionMs.
+    // Only distance-colour full passes animate; static height/flat snap.
+    final prevValid = math.min(_colorValidLength, n);
+    if (_livePreview && useCameraDistance && prevValid > 0) {
+      if (_prevColorBuffer == null || _prevColorBuffer!.length < prevValid) {
+        _prevColorBuffer = Uint32List(prevValid);
+      }
+      _prevColorBuffer!.setRange(0, prevValid, buf);
+      _prevColorLength = prevValid;
+      _colorTransitionStartMs = _visualNowMs();
+    } else {
+      _prevColorLength = 0;
+      _colorTransitionStartMs = 0;
+    }
     final focus = _focus.state;
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
@@ -2238,6 +2525,7 @@ class PointCloudViewerController extends ChangeNotifier {
       }
       buf[i] = color;
     }
+    _colorValidLength = n;
     _forceFullColorRefresh = false;
     _dynamicColorsGloballyInvalid = false;
     _debugFullColorRefreshCount++;
@@ -2341,6 +2629,7 @@ class PointCloudViewerController extends ChangeNotifier {
       }
       buf[i] = color;
     }
+    _colorValidLength = n;
     _debugIncrementalColorAppendCount++;
     _debugLastIncrementalColorWriteCount = n - startIndex;
     _debugLastFullColorWriteCount = 0;
@@ -2804,22 +3093,44 @@ class PointCloudViewerController extends ChangeNotifier {
       // Phase 1: only the plan's visible chunks are iterated; `points` stays
       // the full aligned base list (not copied) and colours come from the full
       // display-indexed buffer (or each base point's static colour).
-      cloud = _usesDynamicColors
-          ? ChunkedPointCloud3D(
-              points: _basePoints,
-              chunks: _chunkManager.chunks,
-              plan: plan,
-              colorProvider: () => _dynamicColorBuffer,
-              selectedMask: _selectedMask,
-              onVisiblePointCount: _recordVisiblePointCount,
-            )
-          : ChunkedGroupCloud3D(
-              points: _basePoints,
-              chunks: _chunkManager.chunks,
-              plan: plan,
-              selectedMask: _selectedMask,
-              onVisiblePointCount: _recordVisiblePointCount,
-            );
+      if (_usesDynamicColors) {
+        // P2 visual smoothing (fade-in reveal / fade-out overlay / colour
+        // interpolation) is LIVE-ONLY: static PCD browsing and post-viewer
+        // keep immediate switching (no timers, Phase 1/2 exact vertices).
+        final liveSmoothing = _livePreview;
+        var outgoing = null as List<int>?;
+        var outAlphas = null as List<double>?;
+        int Function(int, int)? modulator;
+        if (liveSmoothing) {
+          final now = _visualNowMs();
+          _syncVisualTransitions(plan, now);
+          if (_fadeOutIndices.isNotEmpty) {
+            outgoing = List<int>.of(_fadeOutIndices);
+            outAlphas = List<double>.of(_fadeOutAlphas);
+          }
+          modulator = (index, base) =>
+              _modulateSubmittedColor(index, base, now);
+        }
+        cloud = ChunkedPointCloud3D(
+          points: _basePoints,
+          chunks: _chunkManager.chunks,
+          plan: plan,
+          colorProvider: () => _dynamicColorBuffer,
+          selectedMask: _selectedMask,
+          onVisiblePointCount: _recordVisiblePointCount,
+          colorModulator: modulator,
+          outgoingIndices: outgoing,
+          outgoingAlphas: outAlphas,
+        );
+      } else {
+        cloud = ChunkedGroupCloud3D(
+          points: _basePoints,
+          chunks: _chunkManager.chunks,
+          plan: plan,
+          selectedMask: _selectedMask,
+          onVisiblePointCount: _recordVisiblePointCount,
+        );
+      }
     } else {
       _lastVisiblePointCount = null;
       cloud = _usesDynamicColors
@@ -3319,6 +3630,8 @@ class PointCloudViewerController extends ChangeNotifier {
   void dispose() {
     _liveColorRefreshTimer?.cancel();
     _liveColorRefreshTimer = null;
+    _visualSettleTimer?.cancel();
+    _visualSettleTimer = null;
     _disposed = true;
     _loadSeq++;
     _interactionRestoreTimer?.cancel();
