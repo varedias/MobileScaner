@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 本次显示界面整理（v0.27）
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角）
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -166,14 +166,14 @@
 - 视觉平滑只在 `_livePreview`；静态/legacy/fallback 不启用；P2 测试 `test/viewer_live_visual_smoothing_test.dart` 3 项；P1 测试 `test/viewer_stable_submission_live_test.dart` 2 项 + scheduler P2.7 4 项。
 - 成本：headless paint real +~3–5ms、synth +~5ms；无持续额外帧率；见 §2.2。
 
-### 3.8 v0.27 — 显示界面整理（本次）
+### 3.8 v0.27–v0.28 — 显示界面整理（v0.27 首次调整 + v0.28 按用户更正）
 
 - **移除实时建模第一人称画面中央的蓝线**：根因是“跟随位姿参考环”——`buildFigures` 里以相机/pose 为圆心、在重力水平面画 40 段 `0x6600E5FF` 圆环；第一人称相机正好在该平面内，圆环投影成横贯画面中央的蓝/青色细线（见 0.26 截图）。v0.27 删除 follow ring 绘制（`point_cloud_viewer.dart`）；跟随位姿/局部 5m 窗口/轨迹/坐标轴保留；PCD Orbit 视图中的坐标轴不动。
-- **实时建模移除「聚焦」**：`ViewerAnalysisBar` 新增 `showFocus`（默认 true，PCD 查看器保留 Focus）；live 页面传 `showFocus:false` → 不再有 聚焦/清除/退出/状态提示；跟随态无工具栏，手动拖动离开第一人称后只显示「回到第一人称」；点击恢复跟随。Focus 的 controller API 保留（PCD 查看器/程序化使用）。
+- **实时建模「聚焦」保留（v0.28 用户更正）**：v0.27 曾误删 live Focus（`showFocus:false`），用户明确「聚焦不应该去除掉」，v0.28 已**恢复**：`ViewerAnalysisBar` 恢复为对 PCD 与 live 都显示 `聚焦` /（开启后）清除·退出/状态提示；跟随态左下 bar 显示 `聚焦`，手动拖动离开第一人称后显示 `聚焦` + `回到第一人称`，点击恢复跟随后 `回到第一人称` 消失、`聚焦` 保留；Focus 全 display 语义/原有 controller 测试继续；无覆盖/热力 UI。
 - **移除「视野模式」1m/5m/10m 选项**：删除 `FollowRangeRow`、range chips 与跟随行 trailing 的 `标准 5m`；`FollowControls` 只保留「跟随位姿」开关（trailing `跟随中` / `全局`）；内部默认仍为 standard 5m（`kViewerFollowRangeMeters`），`ViewerFollowRange` / `setFollowRange` API 保留但 UI 不再暴露；窗口 HUD 与 terminal dock 仍可用跟随开关。
-- **全屏「显示」直接替代「控制」**（用户确认方案 A）：删除全屏控制面板（`LiveActiveControlPanel` / `LiveTerminalControlPanel` / `ControlActions` / `live_control_panel.dart`）与 `_LiveOverlay.control`；左上角由「控制」改为 **「显示」**（key `live-display-button`），点击直接打开「显示设置」overlay；原控制面板里的 **停止** 保留为独立琥珀色悬浮按钮（`live-stop`，active/starting/stopping 时显示；terminal 无）；「退出全屏」仍独立；原全屏跟随位姿/状态/适配/回放速度入口移除（窗口模式仍保留 HUD 跟随/状态/回放速度与 viewer 适配/显示 rail）。
-- 测试：更新/重写 live 页面测试（旧的 v0.19 控制面板、v0.21 全屏回放速度、v0.23 全屏跟随、v0.24 视野模式、v0.26 live 聚焦、全屏控制面板布局组已替换为 v0.27 测试）；新增/保留 v0.27 全屏显示直开、独立停止、布局、跟随窗口、Focus 移除 + 回到第一人称、range 移除断言；PCD Focus 测试保留；controller 环测试改为断言 ring 为空。全量 **387 tests all pass**（旧的已废弃 UI 用例删除，新 UI 用例覆盖）；analyze clean。
-  - 说明：实时建模 UI 大幅简化使 live 页面测试数量减少（从 400 总测试降至 387）；PCD 查看器的 Focus/显示设置测试仍保留。
+- **全屏「显示」直接替代「控制」**（用户确认方案 A）：删除全屏控制面板（`LiveActiveControlPanel` / `LiveTerminalControlPanel` / `ControlActions` / `live_control_panel.dart`）与 `_LiveOverlay.control`；左上角由「控制」改为 **「显示」**（key `live-display-button`），点击直接打开「显示设置」overlay；原控制面板里的 **停止** 保留为独立琥珀色悬浮按钮（`live-stop`，active/starting/stopping 时显示；terminal 无）；**v0.28 按用户更正：停止并保存放回右下角**（`right:10 / bottom:10` 悬浮；info rail 展开时移到 rail 左侧、`live-analysis` bar 右侧预留避让，不重叠）；「退出全屏」仍独立在左上角（与显示并排）；原全屏跟随位姿/状态/适配/回放速度入口移除（窗口模式仍保留 HUD 跟随/状态/回放速度与 viewer 适配/显示 rail）；窗口模式 HUD 的停止仍在左侧 HUD 底部（未改）。
+- 测试：更新/重写 live 页面测试（旧的 v0.19 控制面板、v0.21 全屏回放速度、v0.23 全屏跟随、v0.24 视野模式、v0.26 live 聚焦、全屏控制面板布局组已替换为 v0.27/v0.28 测试）；v0.27 全屏显示直开、独立停止、布局、窗口跟随、range 移除断言；**v0.28 恢复 live Focus 测试**（全屏：聚焦 toggle/状态/清除/退出 + 回到第一人称；窗口：聚焦 toggle；no coverage）并把停止位置断言改为右下角/不与聚焦 bar 重叠；PCD Focus 测试保留；controller 环测试改为断言 ring 为空。全量 **387 tests all pass**（旧废弃 UI 用例删除；live Focus 恢复用例替换原删除用例，总数仍 387）；analyze clean。
+  - 说明：实时建模 UI 简化 / 旧废弃用例移除使总测试从 400 降至 387；PCD 查看器与 live 的 Focus 测试均保留/恢复。
 
 ---
 
@@ -229,7 +229,7 @@
 | 颜色管线 | `lib/viewer/viewer_color_pipeline.dart`、`viewer_settings.dart`（常量/调参） |
 | 投影/剔除/调度依赖 | `viewer_projection.dart`、`first_person_camera.dart`、`visibility_manager.dart`、`viewer_pose.dart`、`scene_painter.dart` |
 | 任务管线 | `lib/task/mapping_task_controller.dart`（preview 批处理、trajectory stat 跳过、pose 路径） |
-| Live UI | `lib/ui/live/live_mapping_page.dart`（v0.27 显示/独立停止/无控制面板）、`live_widgets.dart`（无视野模式）、`live_control_panel.dart` 已删除 |
+| Live UI | `lib/ui/live/live_mapping_page.dart`（v0.27 显示/无控制面板；v0.28 停止回右下角）、`live_widgets.dart`（无视野模式）、`live_control_panel.dart` 已删除；`viewer_analysis_bar.dart` 恢复 live 聚焦 |
 | 分析条 | `lib/ui/viewer_analysis_bar.dart`（`showFocus`；live=false，PCD=true） |
 | 基准 | `tool/phase2_bench/{live_display_bench,live_stability_bench,pick_selection_bench,alpha_fade_probe_test}.dart` |
 | 测试 | `test/{point_cloud_render_scheduler,viewer_live_color_cadence,viewer_live_incremental_anchor,viewer_live_source_storage,viewer_stable_submission_live,viewer_live_visual_smoothing,viewer_render_lod,viewer_pick_selection_parity,viewer_chunked_cloud_figure,viewer_chunk_manager,viewer_chunk_metrics,point_cloud_viewer_controller,live_mapping_page,...}_test.dart` |
@@ -243,7 +243,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
-- **UI v0.27**：全屏不再有跟随位姿/状态/适配/回放速度入口（窗口模式保留）；live 不再有 Focus（PCD 保留）；视野模式固定默认 5m。若后续需要可在窗口模式/独立入口恢复。
+- **UI v0.27/v0.28**：全屏不再有跟随位姿/状态/适配/回放速度入口（窗口模式保留）；**live 保留/恢复 Focus**（v0.28 更正；PCD 同样保留）；视野模式固定默认 5m（无 UI 选项）；停止并保存：全屏右下角悬浮（窗口模式仍在左侧 HUD 底部）；蓝线跟随环已删除；未跑真机/截图，需用户体感确认。
 - **基准噪声**：headless 单次 8 ticks、Dart JIT、Windows host；同一指标多次运行有 ±几 ms 波动（real paint 13.5–16.1ms 等）；不把单次 avg 当设备 FPS。手机数据为 P2-0/P2-1 旧基线，不代表当前版本真机表现。
 
 ---

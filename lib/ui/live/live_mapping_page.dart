@@ -522,19 +522,8 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                       // directly. Stop is a standalone amber pill while a task
                       // is active; 退出全屏 stays standalone.
                       _FullscreenDisplayButton(onTap: _openDisplay),
-                      if (_task.isActive) ...<Widget>[
-                        const SizedBox(width: 6),
-                        LiveActionButton(
-                          key: const ValueKey<String>('live-stop'),
-                          label: liveStopLabel(_task),
-                          icon: liveStopIcon(_task),
-                          warning: true,
-                          height: 34,
-                          expand: false,
-                          onPressed: liveCanStop(_task) ? _stop : null,
-                        ),
-                      ],
                       const SizedBox(width: 6),
+                      // Standalone 退出全屏 pill — never inside other chrome.
                       _ExitFullscreenButton(onTap: _exitFullscreen),
                     ],
                   ),
@@ -551,7 +540,15 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                 if (_task.mode == CaptureOutputMode.liveMapping)
                   Positioned(
                     left: 10,
-                    right: 10,
+                    // Keep the bottom-left Focus/return bar clear of the
+                    // bottom-right stop button (and of the expanded info rail
+                    // when the stop pill moves left of it).
+                    right: _task.isActive
+                        ? 250 +
+                              (_infoExpanded
+                                  ? _infoWidthFor(size.width) + 8
+                                  : 0)
+                        : 10,
                     bottom: 8,
                     child: Align(
                       alignment: Alignment.bottomLeft,
@@ -561,10 +558,25 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                           controller: _task.viewer,
                           onReturnToFirstPerson: () =>
                               _task.setFollowPose(true),
-                          // Live mapping: 聚焦 removed (PCD viewer keeps it).
-                          showFocus: false,
                         ),
                       ),
+                    ),
+                  ),
+                // v0.28: standalone 停止并保存 at the BOTTOM-RIGHT (user
+                // correction: keep stop bottom-right; 显示/退出全屏 top-left).
+                // Moves left of the expanded info rail to avoid covering it.
+                if (_task.isActive)
+                  Positioned(
+                    right: _infoExpanded ? _infoWidthFor(size.width) + 18 : 10,
+                    bottom: 10,
+                    child: LiveActionButton(
+                      key: const ValueKey<String>('live-stop'),
+                      label: liveStopLabel(_task),
+                      icon: liveStopIcon(_task),
+                      warning: true,
+                      height: 44,
+                      expand: false,
+                      onPressed: liveCanStop(_task) ? _stop : null,
                     ),
                   ),
               ],
@@ -667,8 +679,6 @@ class _LiveMappingPageState extends State<LiveMappingPage> {
                   child: ViewerAnalysisBar(
                     controller: viewer,
                     onReturnToFirstPerson: () => _task.setFollowPose(true),
-                    // Live mapping: 聚焦 removed (PCD viewer keeps it).
-                    showFocus: false,
                   ),
                 ),
               ),

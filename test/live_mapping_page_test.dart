@@ -1746,19 +1746,21 @@ void main() {
         expect(find.text('显示'), findsOneWidget);
         expect(_k('live-control-button'), findsNothing);
         expect(_k('live-overlay-control'), findsNothing);
-        // Fullscreen no longer carries the old control panel's follow/range or
-        // any Focus toolbar; those stay windowed or were removed.
+        // Fullscreen no longer carries the old control panel's follow/range;
+        // Focus is RESTORED in live (v0.28 user correction) and stays visible
+        // in the bottom-left analysis bar while following.
         expect(_k('live-follow-toggle'), findsNothing);
         expect(_k('live-follow-range-row'), findsNothing);
         expect(find.text('视野模式'), findsNothing);
         expect(find.text('室内 1m'), findsNothing);
         expect(find.text('标准 5m'), findsNothing);
         expect(find.text('室外 10m'), findsNothing);
-        expect(_k('viewer-focus-toggle'), findsNothing);
-        expect(find.text('聚焦'), findsNothing);
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(find.text('聚焦'), findsOneWidget);
         expect(_k('viewer-focus-status'), findsNothing);
         expect(_k('viewer-return-first-person'), findsNothing);
-        // Standalone top-left row: 显示 · 停止 · 退出全屏 (rail collapsed 数据 pill).
+        // Top-left: 显示 · 退出全屏. Stop is standalone at the BOTTOM-RIGHT.
         expect(_k('live-stop'), findsOneWidget);
         expect(_k('live-exit-fullscreen'), findsOneWidget);
         expect(_k('live-right-info'), findsNothing);
@@ -1768,11 +1770,21 @@ void main() {
         final exitRect = tester.getRect(_k('live-exit-fullscreen'));
         expect(displayRect.left, closeTo(10, 1.5));
         expect(displayRect.top, closeTo(8, 1.5));
-        expect(stopRect.left, greaterThan(displayRect.right));
-        expect(exitRect.left, greaterThan(stopRect.right));
+        expect(exitRect.left, greaterThan(displayRect.right));
         expect(
           exitRect.right,
           lessThan(tester.getRect(_k('live-info-collapsed')).left),
+        );
+        expect(stopRect.right, closeTo(800 - 10, 1.5));
+        expect(stopRect.bottom, closeTo(360 - 10, 1.5));
+        expect(stopRect.top, greaterThan(360 * 0.6));
+        expect(displayRect.overlaps(stopRect), isFalse);
+        expect(exitRect.overlaps(stopRect), isFalse);
+        final focusBarRect = tester.getRect(_k('viewer-analysis-bar'));
+        expect(
+          focusBarRect.overlaps(stopRect),
+          isFalse,
+          reason: 'bottom-left 聚焦 bar must not overlap bottom-right stop',
         );
 
         // Direct display settings.
@@ -1819,7 +1831,11 @@ void main() {
         expect(_k('live-control-button'), findsNothing);
         expect(_k('live-overlay-control'), findsNothing);
         expect(_k('live-follow-toggle'), findsNothing);
-        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(
+          _k('viewer-focus-toggle'),
+          findsOneWidget,
+          reason: 'Focus restored in live; terminal fullscreen keeps the bar',
+        );
         // Terminal also has 显示 directly (no control panel needed).
         await _tapKey(
           tester,
@@ -1846,7 +1862,7 @@ void main() {
       final size = spec.$1;
       final label = '${size.width.toInt()}x${size.height.toInt()}@${spec.$2}x';
       _liveTest(
-        'fullscreen v0.27 chrome: 显示 + standalone stop + 退出全屏 fit above the fold with no control/follow/focus and no overflow · $label',
+        'fullscreen v0.28 chrome: 显示 + 退出全屏 top-left; standalone stop bottom-right; 聚焦 restored; no control/follow/range; no overflow · $label',
         (tester, h) async {
           await _startTask(tester, h);
           expect(_k('live-display-button'), findsOneWidget);
@@ -1859,20 +1875,28 @@ void main() {
           expect(_k('live-follow-range-row'), findsNothing);
           expect(find.text('视野模式'), findsNothing);
           expect(find.text('标准 5m'), findsNothing);
-          expect(_k('viewer-focus-toggle'), findsNothing);
-          expect(find.text('聚焦'), findsNothing);
+          expect(_k('viewer-focus-toggle'), findsOneWidget);
+          expect(find.text('聚焦'), findsOneWidget);
           final displayRect = tester.getRect(_k('live-display-button'));
           final stopRect = tester.getRect(_k('live-stop'));
           final exitRect = tester.getRect(_k('live-exit-fullscreen'));
+          final infoRect = tester.getRect(_k('live-info-collapsed'));
           expect(displayRect.left, greaterThanOrEqualTo(8));
           expect(displayRect.top, greaterThanOrEqualTo(8));
-          expect(stopRect.left, greaterThan(displayRect.right));
-          expect(exitRect.left, greaterThan(stopRect.right));
-          expect(
-            exitRect.right,
-            lessThan(tester.getRect(_k('live-info-collapsed')).left),
-          );
+          expect(exitRect.left, greaterThan(displayRect.right));
+          expect(exitRect.right, lessThan(infoRect.left));
           expect(exitRect.bottom, lessThanOrEqualTo(size.height * 0.35));
+          // Stop: bottom-right, standalone, clear of info pill & Focus bar.
+          expect(stopRect.right, closeTo(size.width - 10, 1.5));
+          expect(stopRect.bottom, closeTo(size.height - 10, 1.5));
+          expect(stopRect.top, greaterThan(infoRect.bottom));
+          final focusBarRect = tester.getRect(_k('viewer-analysis-bar'));
+          expect(
+            focusBarRect.overlaps(stopRect),
+            isFalse,
+            reason:
+                'Focus bar (bottom-left) must not overlap stop (bottom-right)',
+          );
           // Direct display still opens & closes without overflow.
           await _tapKey(
             tester,
@@ -2030,7 +2054,11 @@ void main() {
           expect(_k('live-follow-toggle'), findsNothing);
           expect(_k('live-follow-range-row'), findsNothing);
           expect(find.text('视野模式'), findsNothing);
-          expect(_k('viewer-focus-toggle'), findsNothing);
+          expect(
+            _k('viewer-focus-toggle'),
+            findsOneWidget,
+            reason: 'Focus restored in live',
+          );
           // Standalone stop still ends the replay and opens the result card.
           h.bridge.stopTelemetry = _telem(
             running: false,
@@ -2101,9 +2129,10 @@ void main() {
         expect(find.text('室内 1m'), findsNothing);
         expect(find.text('标准 5m'), findsNothing);
         expect(find.text('室外 10m'), findsNothing);
-        expect(_k('viewer-focus-toggle'), findsNothing);
-        expect(find.text('聚焦'), findsNothing);
-        expect(_k('viewer-analysis-bar'), findsNothing);
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(find.text('聚焦'), findsOneWidget);
+        expect(_k('viewer-return-first-person'), findsNothing);
 
         // OFF → global overview: pivot back to origin, global scene bounds.
         await tester.tap(_k('live-follow-toggle'));
@@ -2158,150 +2187,167 @@ void main() {
         expect(_k('live-follow-range-row'), findsNothing);
         expect(find.text('视野模式'), findsNothing);
         expect(find.text('标准 5m'), findsNothing);
-        expect(_k('viewer-focus-toggle'), findsNothing);
+        expect(
+          _k('viewer-focus-toggle'),
+          findsOneWidget,
+          reason: 'Focus restored in live terminal too',
+        );
       },
     );
   });
 
-  group(
-    'v0.27 — live Focus/聚焦 removed; 回到第一人称 retained (PCD viewer keeps Focus)',
-    () {
-      _liveTest(
-        'fullscreen live: no 聚焦/focus toolbar/status or coverage UI while following; manual drag → only 回到第一人称 pill; tap restores first-person follow',
-        (tester, h) async {
-          // 15-column full pose rows: identity quat, world gravity (0,0,-9.81);
-          // last pose (3,0,2). Replay = live-mapping task (real capture + replay).
-          File(
-            '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
-          ).writeAsStringSync(
-            '0.5,1,0,0,0,0,0,0,1,0,50,10,0,0,-9.81\n'
-            '1.0,1,1,0,0.5,0,0,0,1,0,50,10,0,0,-9.81\n'
-            '1.5,1,3,0,2,0,0,0,1,0,50,10,0,0,-9.81\n',
-          );
-          await _beginReplay(tester, h);
-          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
+  group('v0.28 — live Focus restored (聚焦 1.2m) + 回到第一人称; no coverage UI', () {
+    _liveTest(
+      'fullscreen live: 聚焦 toolbar restored — toggle/status/clear/exit; no coverage; following shows 聚焦 only; manual drag → 聚焦 + 回到第一人称; tap restores follow',
+      (tester, h) async {
+        File(
+          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+        ).writeAsStringSync(
+          '0.5,1,0,0,0,0,0,0,1,0,50,10,0,0,-9.81\n'
+          '1.0,1,1,0,0.5,0,0,0,1,0,50,10,0,0,-9.81\n'
+          '1.5,1,3,0,2,0,0,0,1,0,50,10,0,0,-9.81\n',
+        );
+        await _beginReplay(tester, h);
+        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
           await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        for (var i = 0; i < 15 && !h.viewer.hasDevicePose; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
           await _settleIo(tester);
-          for (var i = 0; i < 15 && !h.viewer.hasDevicePose; i++) {
-            await tester.pump(const Duration(milliseconds: 25));
-            await _settleIo(tester);
-          }
-          expect(h.viewer.hasDevicePose, isTrue);
-          expect(h.viewer.poseCameraActive, isTrue);
-          expect(h.viewer.firstPersonFollowingDevice, isTrue);
-          // No Focus / 聚焦 UI and no analysis bar while following.
-          expect(_k('live-hud-panel'), findsNothing, reason: 'fullscreen');
-          expect(_k('viewer-analysis-bar'), findsNothing);
-          expect(_k('viewer-focus-toggle'), findsNothing);
-          expect(_k('viewer-focus-status'), findsNothing);
-          expect(_k('viewer-focus-clear'), findsNothing);
-          expect(_k('viewer-focus-exit'), findsNothing);
-          expect(find.text('聚焦'), findsNothing);
-          expect(_k('viewer-return-first-person'), findsNothing);
-          expect(find.text('回到第一人称'), findsNothing);
-          for (final key in <String>[
-            'viewer-coverage-toggle',
-            'viewer-heatmap-toggle',
-            'viewer-coverage-legend',
-          ]) {
-            expect(_k(key), findsNothing, reason: key);
-          }
-          expect(find.text('热力'), findsNothing);
-          expect(find.textContaining('覆盖'), findsNothing);
-          expect(find.textContaining('%'), findsNothing);
+        }
+        expect(h.viewer.hasDevicePose, isTrue);
+        expect(h.viewer.poseCameraActive, isTrue);
+        // Focus is back (v0.28): bottom-left bar = 聚焦 (+回到第一人称 only
+        // when in manual view). No coverage UI anywhere.
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(find.text('聚焦'), findsOneWidget);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(_k('viewer-focus-clear'), findsNothing);
+        expect(_k('viewer-focus-exit'), findsNothing);
+        expect(_k('viewer-return-first-person'), findsNothing);
+        expect(find.text('热力'), findsNothing);
+        expect(find.textContaining('%'), findsNothing);
+        expect(find.textContaining('覆盖'), findsNothing);
 
-          // Manual drag → leaves first-person follow for free orbit.
-          await tester.drag(_k('capture-viewer-canvas'), const Offset(70, 24));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 120));
-          expect(h.task.followPose, isFalse);
-          expect(h.viewer.followEnabled, isFalse);
-          expect(h.viewer.poseCameraActive, isFalse);
-          expect(h.viewer.hasDevicePose, isTrue);
-          for (
-            var i = 0;
-            i < 8 && _k('viewer-return-first-person').evaluate().isEmpty;
-            i++
-          ) {
-            await tester.pump(const Duration(milliseconds: 30));
-          }
-          expect(_k('viewer-analysis-bar'), findsOneWidget);
-          expect(_k('viewer-return-first-person'), findsOneWidget);
-          expect(find.text('回到第一人称'), findsOneWidget);
-          // Only the return pill remains in the bar (Focus removed).
-          expect(
-            find
-                .descendant(
-                  of: _k('viewer-analysis-bar'),
-                  matching: find.byType(Text),
-                )
-                .evaluate()
-                .map((e) => (e.widget as Text).data)
-                .toList(),
-            <String?>['回到第一人称'],
-          );
-          expect(_k('viewer-focus-toggle'), findsNothing);
-          expect(find.text('聚焦'), findsNothing);
+        // Toggle Focus ON → status + 清除/退出 appear; no filtering.
+        await _tapKey(
+          tester,
+          'viewer-focus-toggle',
+          after: const Duration(milliseconds: 260),
+        );
+        expect(h.viewer.focusModeEnabled, isTrue);
+        expect(_k('viewer-focus-status'), findsOneWidget);
+        expect(
+          _text(tester, 'viewer-focus-status'),
+          '聚焦模式 · 轻点画布选择关注区域 · 1.2m',
+        );
+        expect(_k('viewer-focus-clear'), findsOneWidget);
+        expect(_k('viewer-focus-exit'), findsOneWidget);
+        expect(h.viewer.focusState.hasSelection, isFalse);
+        // Exit Focus → only 聚焦 remains; no status/clear/exit.
+        await _tapKey(
+          tester,
+          'viewer-focus-exit',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(h.viewer.focusModeEnabled, isFalse);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(_k('viewer-focus-clear'), findsNothing);
+        expect(_k('viewer-focus-exit'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
 
-          // 回到第一人称 → follow restored at latest device pose; bar gone.
-          await _tapKey(tester, 'viewer-return-first-person');
-          await tester.pump(const Duration(milliseconds: 80));
-          expect(h.task.followPose, isTrue);
-          expect(h.viewer.followEnabled, isTrue);
-          expect(h.viewer.poseCameraActive, isTrue);
-          expect(h.viewer.firstPersonFollowingDevice, isTrue);
-          final pivot = h.viewer.pivotSource;
-          expect(pivot.x, closeTo(3, 1e-6));
-          expect(pivot.z, closeTo(2, 1e-6));
-          expect(_k('viewer-analysis-bar'), findsNothing);
-          expect(_k('viewer-return-first-person'), findsNothing);
-          expect(_k('viewer-focus-toggle'), findsNothing);
-        },
-        fullscreen: true,
-      );
+        // Manual drag → free orbit; bar keeps 聚焦 and adds 回到第一人称.
+        await tester.drag(_k('capture-viewer-canvas'), const Offset(70, 24));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(h.task.followPose, isFalse);
+        expect(h.viewer.poseCameraActive, isFalse);
+        for (
+          var i = 0;
+          i < 8 && _k('viewer-return-first-person').evaluate().isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(_k('viewer-return-first-person'), findsOneWidget);
+        expect(find.text('回到第一人称'), findsOneWidget);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(
+          find
+              .descendant(
+                of: _k('viewer-analysis-bar'),
+                matching: find.byType(Text),
+              )
+              .evaluate()
+              .map((e) => (e.widget as Text).data)
+              .toList(),
+          containsAll(<String>['聚焦', '回到第一人称']),
+        );
+        // 回到第一人称 → follow restored; return pill gone, 聚焦 stays.
+        await _tapKey(
+          tester,
+          'viewer-return-first-person',
+          after: const Duration(milliseconds: 260),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(h.task.followPose, isTrue);
+        expect(h.viewer.poseCameraActive, isTrue);
+        expect(h.viewer.firstPersonFollowingDevice, isTrue);
+        expect(_k('viewer-return-first-person'), findsNothing);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(find.text('聚焦'), findsOneWidget);
+      },
+      fullscreen: true,
+    );
 
-      _liveTest(
-        'windowed live: no 聚焦 button/status/bar on the viewer; legacy position-follow shows no return pill; focus API untouched but UI hidden',
-        (tester, h) async {
-          File(
-            '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
-          ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
-          await _beginReplay(tester, h);
-          for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
+    _liveTest(
+      'windowed live: 聚焦 toolbar restored — toggle/status/clear/exit; legacy follow shows 聚焦 & no return pill; no coverage UI',
+      (tester, h) async {
+        File(
+          '${h.cacheDir.path}/L_20261224_140831_H_trajectory.csv',
+        ).writeAsStringSync('0,1,0,0,0\n1,1,1,0,0.5\n2,1,3,0,2\n');
+        await _beginReplay(tester, h);
+        for (var i = 0; i < 20 && !h.viewer.hasData; i++) {
           await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump(const Duration(milliseconds: 20));
+        await _settleIo(tester);
+        for (var i = 0; i < 12 && !h.viewer.followActive; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
           await _settleIo(tester);
-          for (var i = 0; i < 12 && !h.viewer.followActive; i++) {
-            await tester.pump(const Duration(milliseconds: 25));
-            await _settleIo(tester);
-          }
-          expect(h.viewer.hasDevicePose, isFalse);
-          expect(h.viewer.followActive, isTrue);
-          expect(_k('live-hud-panel'), findsOneWidget);
-          expect(
-            _k('viewer-analysis-bar'),
-            findsNothing,
-            reason: 'no Focus and no return pill → no empty toolbar',
-          );
-          expect(_k('viewer-focus-toggle'), findsNothing);
-          expect(_k('viewer-focus-status'), findsNothing);
-          expect(_k('viewer-focus-clear'), findsNothing);
-          expect(_k('viewer-focus-exit'), findsNothing);
-          expect(find.text('聚焦'), findsNothing);
-          expect(_k('viewer-return-first-person'), findsNothing);
-          expect(find.text('热力'), findsNothing);
-          expect(find.textContaining('%'), findsNothing);
-          // Focus logic remains in the controller (PCD viewer / programmatic
-          // use unaffected) but live provides no Focus UI entry.
-          expect(h.viewer.focusModeEnabled, isFalse);
-          expect(h.viewer.focusState.radiusMeters, 1.2);
-        },
-      );
-    },
-  );
+        }
+        expect(h.viewer.hasDevicePose, isFalse);
+        expect(h.viewer.followActive, isTrue);
+        expect(_k('live-hud-panel'), findsOneWidget);
+        expect(_k('viewer-analysis-bar'), findsOneWidget);
+        expect(_k('viewer-focus-toggle'), findsOneWidget);
+        expect(find.text('聚焦'), findsOneWidget);
+        expect(_k('viewer-return-first-person'), findsNothing);
+        expect(_k('viewer-focus-status'), findsNothing);
+        await _tapKey(
+          tester,
+          'viewer-focus-toggle',
+          after: const Duration(milliseconds: 260),
+        );
+        expect(h.viewer.focusModeEnabled, isTrue);
+        expect(_k('viewer-focus-status'), findsOneWidget);
+        expect(_k('viewer-focus-clear'), findsOneWidget);
+        expect(_k('viewer-focus-exit'), findsOneWidget);
+        await _tapKey(
+          tester,
+          'viewer-focus-exit',
+          after: const Duration(milliseconds: 240),
+        );
+        expect(h.viewer.focusModeEnabled, isFalse);
+        expect(_k('viewer-focus-status'), findsNothing);
+        expect(find.text('热力'), findsNothing);
+        expect(find.textContaining('%'), findsNothing);
+      },
+    );
+  });
 
   group('AppShell fullscreen + tabs', () {
     _liveTest(
