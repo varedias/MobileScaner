@@ -1728,7 +1728,11 @@ class PointCloudViewerController extends ChangeNotifier {
   /// mode's default). Rebuilds the display from the retained source cloud;
   /// camera/pivot/follow range stay as they are.
   Future<void> restoreDefaults() async {
-    _settings = ViewerSettings.defaults;
+    // v0.33: post-result viewer defaults without the trajectory overlay; live
+    // mapping keeps the original default. Users can still enable 轨迹 in 显示.
+    _settings = _postViewMode
+        ? ViewerSettings.defaults.copyWith(showTrajectory: false)
+        : ViewerSettings.defaults;
     _perspective = false;
     _firstPersonPerspective = true;
     _colorModeChosenByUser = true;
@@ -3201,6 +3205,79 @@ class PointCloudViewerController extends ChangeNotifier {
     _applyFreeFlyPose();
   }
 
+  /// v0.33 「近看 1m」: jumps the first-person free-fly camera to roughly
+  /// [distance] metres from the centre of [sourcePoints] (the candidate set the
+  /// measurement crosshair is aiming at) and looks straight at it.
+  ///
+  /// * Enters free-fly automatically when needed (saving the orbit/pose camera
+  ///   so [endFreeFly] still restores the pre-measurement view).
+  /// * Approach direction = from the target towards the current camera, so the
+  ///   first-person view looks at the point set from the same side the user was
+  ///   already viewing; fallback is a slightly elevated +z approach when the
+  ///   camera is already inside the target.
+  /// * The jump pose becomes the new 复位 pose ([freeFlyResetView]); repeated
+  ///   jumps are allowed while already in fly mode.
+  /// Returns false when there is no data or no target.
+  bool freeFlyJumpNearSources(
+    List<vm.Vector3> sourcePoints, {
+    double distance = 1.0,
+  }) {
+    if (_disposed || _displayPoints.isEmpty || sourcePoints.isEmpty) {
+      return false;
+    }
+    final d = (distance.isFinite && distance > 0.05)
+        ? distance.clamp(0.2, 5.0).toDouble()
+        : 1.0;
+    var target = vm.Vector3.zero();
+    var count = 0;
+    for (final src in sourcePoints) {
+      if (!src.x.isFinite || !src.y.isFinite || !src.z.isFinite) continue;
+      target += sourceToViewer(src);
+      count++;
+    }
+    if (count == 0) return false;
+    target *= 1.0 / count;
+    if (!target.x.isFinite || !target.y.isFinite || !target.z.isFinite) {
+      return false;
+    }
+    if (_freeFlyPose == null && !beginFreeFly()) return false;
+    final cam = _freeFlyPose?.position ?? cameraWorldPositionViewer;
+    var dir = cam - target;
+    if (!dir.x.isFinite || dir.length2 < 1e-8) {
+      // Camera is already inside the target set: approach from slightly above
+      // and in front (+z in viewer axes), looking down at the set.
+      dir = vm.Vector3(0.0, 0.35, 1.0);
+    }
+    dir.normalize();
+    var pos = target + dir * d;
+    final b = _flyWorldBounds;
+    if (b != null) {
+      pos = vm.Vector3(
+        pos.x.clamp(b.min.x, b.max.x).toDouble(),
+        pos.y.clamp(b.min.y, b.max.y).toDouble(),
+        pos.z.clamp(b.min.z, b.max.z).toDouble(),
+      );
+    }
+    var look = target - pos;
+    if (look.length2 < 1e-9) look = -dir;
+    look.normalize();
+    var yaw = math.atan2(look.x, look.z) * 180.0 / math.pi;
+    if (yaw > 180) yaw -= 360;
+    if (yaw < -180) yaw += 360;
+    final pitch =
+        math.asin(look.y.clamp(-1.0, 1.0).toDouble()) * 180.0 / math.pi;
+    _flyStartPosition = pos;
+    _flyYawDeg = yaw;
+    _flyPitchDeg = pitch.clamp(-85.0, 85.0).toDouble();
+    // 复位 now returns to this nearby first-person pose (most useful after a
+    // jump); endFreeFly still restores the original orbit/pose view.
+    _freeFlyEntryPosition = vm.Vector3.copy(pos);
+    _flyEntryYawDeg = _flyYawDeg;
+    _flyEntryPitchDeg = _flyPitchDeg;
+    _applyFreeFlyPose();
+    return true;
+  }
+
   // Entry pose snapshot for 复位视角 (separate from the live position).
   vm.Vector3 _freeFlyEntryPosition = vm.Vector3.zero();
   double _flyEntryYawDeg = 0;
@@ -3869,6 +3946,9 @@ class PointCloudViewerController extends ChangeNotifier {
     final cap = maxCandidates.clamp(1, 24);
     final inner = math.min(6.0, r * 0.4);
     final points = _displayPoints;
+    // v0.33: an active free-selection filter restricts crosshair candidates and
+    // tap-to-pick to points inside the selected region (data/display stay full).
+    final mask = _selectedMask;
     final poseActive = poseCameraActive;
     final fp = poseActive ? firstPersonCameraPose : null;
     final forward = fp?.forward;
@@ -3878,6 +3958,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final halfH = _viewerSize.height / 2;
     final out = <_PickCandidateScratch>[];
     for (var i = 0; i < points.length; i++) {
+      if (mask != null && mask[i] == 0) continue;
       final p = points[i].position;
       if (!_projectToScreenFast(
         p,

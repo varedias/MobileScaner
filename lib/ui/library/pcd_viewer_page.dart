@@ -160,6 +160,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     // camera-distance colours; interaction keeps the gesture LOD budget.
     // Live mapping uses its own controller and never enables post mode.
     _viewer.setPostViewMode(true);
+    // v0.33: post-result PCD viewer defaults to NO trajectory overlay (the
+    // sidecar is still loaded and can be enabled any time via 显示 → 轨迹).
+    // Live mapping's own controller is untouched.
+    _viewer.setShowTrajectory(false);
     final explicit = widget.fileName?.trim() ?? '';
     _title = explicit.isNotEmpty ? explicit : fileNameOf(widget.filePath);
     _messageSub = _viewer.messages.listen(_onViewerMessage);
@@ -230,7 +234,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (!_viewer.hasData || _measuring) return;
     _measurePickTimer?.cancel();
     if (_viewer.focusModeEnabled) _viewer.setFocusMode(false);
-    if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
+    if (_viewer.hasSelection ||
+        _viewer.selectionModeEnabled ||
+        _viewer.isSelectingRegion) {
       _viewer.clearSelection();
     }
     setState(() {
@@ -253,6 +259,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _measurePickTimer?.cancel();
     _measurePickTimer = null;
     _stopMeasureFlyHold();
+    if (_viewer.hasSelection ||
+        _viewer.selectionModeEnabled ||
+        _viewer.isSelectingRegion) {
+      _viewer.clearSelection();
+    }
     if (_viewer.freeFlyActive) _viewer.endFreeFly();
     setState(() {
       _measuring = false;
@@ -271,6 +282,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (!mounted) return;
     setState(() => _measureHint = text);
   }
+
+  bool get _measureSelecting =>
+      _measuring && (_viewer.selectionModeEnabled || _viewer.isSelectingRegion);
 
   String get _measureStepLabel => _measureDraft.isEmpty ? '第 1 点' : '第 2 点';
 
@@ -512,6 +526,85 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
+  /// v0.33 measurement free selection: start drawing a closed region (existing
+  /// PointCloudViewer free-selection gesture); the filter restricts crosshair
+  /// candidates / tap picks to the chosen points. A tap on 选区 when a filter
+  /// already exists clears it instead.
+  void _measureRegionAction() {
+    if (!_measuring) return;
+    if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
+      _cancelMeasureRegionSelection();
+      return;
+    }
+    if (_viewer.hasSelection) {
+      _viewer.clearSelection();
+      setState(() => _measureHint = null);
+      _scheduleMeasureCandidates(immediate: true);
+      return;
+    }
+    _measurePickTimer?.cancel();
+    _stopMeasureFlyHold();
+    _viewer.toggleSelectionMode();
+    if (!mounted) return;
+    setState(() {
+      _measureWindowOpen = false;
+      _measureHint = null;
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+    });
+  }
+
+  void _cancelMeasureRegionSelection() {
+    if (!_measuring) return;
+    if (_viewer.hasSelection ||
+        _viewer.selectionModeEnabled ||
+        _viewer.isSelectingRegion) {
+      _viewer.clearSelection();
+    }
+    if (!mounted) return;
+    setState(() => _measureHint = null);
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  /// v0.33 「近看 1m」: jump the first-person free-fly camera to ~1 m from the
+  /// centre of the candidate point set currently under the crosshair, looking
+  /// straight at it. Reuses [freeFlyJumpNearSources] (axis conversion / pose).
+  void _jumpNearCrosshair() {
+    if (!_measuring) return;
+    final size = _viewer.viewerSize;
+    if (size.width <= 0 || size.height <= 0) {
+      _showMeasureHint('画布未就绪');
+      return;
+    }
+    final fresh = _viewer.pickCandidatesAt(
+      size.center(Offset.zero),
+      radius: _measureSnapRadius.toDouble(),
+      maxCandidates: 12,
+    );
+    if (fresh.isEmpty) {
+      _showMeasureHint('无候选点');
+      return;
+    }
+    final ok = _viewer.freeFlyJumpNearSources(<vm.Vector3>[
+      for (final c in fresh) c.sourcePosition,
+    ], distance: 1.0);
+    if (!ok) {
+      _showMeasureHint('无法进入漫游');
+      return;
+    }
+    _stopMeasureFlyHold();
+    if (!mounted) return;
+    setState(() {
+      _measureFly = true;
+      _flyFine = false;
+      _measureWindowOpen = false;
+      _measureHint = null;
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
   void _resetFlyView() {
     if (!_measureFly) return;
     _stopMeasureFlyHold();
@@ -633,6 +726,22 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _onViewerMessage(String message) {
     final text = message.trim();
     if (text.isEmpty || !mounted) return;
+    // v0.33 measurement free-selection: no long SnackBar explanations; keep a
+    // short result hint in the compact status pill instead (已选 N 点 / 选区太小).
+    if (_measuring) {
+      if (text.contains('选区完成') || text.contains('闭环选区内没有点')) {
+        setState(() => _measureHint = '已选 ${_viewer.selectedCount} 点');
+        return;
+      }
+      if (text.contains('绘制点过少') || text.contains('范围过小')) {
+        setState(() => _measureHint = '选区太小');
+        return;
+      }
+      if (text.contains('选区') || text.contains('选中')) return;
+      // v0.33: pivot feedback SnackBars can cover the bottom-left 选区/JUMP
+      // controls; measurement does not need them (keep the canvas clean).
+      if (text.contains('旋转中心')) return;
+    }
     showCaptureSnack(context, text);
   }
 
@@ -709,7 +818,13 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// 窗口模式下顶栏返回箭头使用它；全屏下顶栏隐藏，由系统返回键触发。
   void _handleBack() {
     if (_measuring) {
-      _exitMeasureMode();
+      if (_measureSelecting) {
+        _cancelMeasureRegionSelection();
+      } else if (_measureWindowOpen) {
+        _closeMeasureWindow();
+      } else {
+        _exitMeasureMode();
+      }
       return;
     }
     if (_overlayOpen) {
@@ -748,7 +863,13 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_measuring) {
-          _exitMeasureMode();
+          if (_measureSelecting) {
+            _cancelMeasureRegionSelection();
+          } else if (_measureWindowOpen) {
+            _closeMeasureWindow();
+          } else {
+            _exitMeasureMode();
+          }
         } else if (_overlayOpen) {
           _closeOverlay();
         } else if (_isFullscreen) {
@@ -817,7 +938,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                               onTap: _overlayOpen ? _closeOverlay : null,
                               // v0.30: measurement quick tap-to-pick (orbit mode;
                               // fly has its own look layer + crosshair confirm).
-                              onTapPosition: _measuring && !_measureFly
+                              onTapPosition:
+                                  _measuring &&
+                                      !_measureFly &&
+                                      !_measureSelecting
                                   ? _onMeasureTapAt
                                   : null,
                             ),
@@ -864,7 +988,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                             // v0.30 measurement layers. Fly look layer is below
                             // the crosshair overlay & controls; control buttons
                             // sit above it and receive their own touches.
-                            if (_measuring && _measureFly)
+                            if (_measuring && _measureFly && !_measureSelecting)
                               Positioned.fill(
                                 child: GestureDetector(
                                   key: const ValueKey<String>(
@@ -874,7 +998,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   onPanUpdate: (d) => _onFlyLookDelta(d.delta),
                                 ),
                               ),
-                            if (_measuring)
+                            if (_measuring && !_measureSelecting)
                               PcdMeasureOverlay(
                                 controller: c,
                                 draft: _measureDraft,
@@ -883,7 +1007,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 candidateIndex: _measureCandidateIndex,
                                 flyMode: _measureFly,
                               ),
-                            if (_measuring && _measureFly)
+                            if (_measuring && _measureFly && !_measureSelecting)
                               PcdMeasureFlyControls(
                                 fine: _flyFine,
                                 onHoldStart: _startMeasureFlyHold,
@@ -898,7 +1022,18 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                             // window pill, separate 选点 FAB, optional 换一个, and a
                             // reset pill in fly mode. The measurement window is a
                             // small floating card hidden by default.
-                            if (_measuring) ...<Widget>[
+                            if (_measuring && _measureSelecting)
+                              Positioned(
+                                top: 8,
+                                left: 100,
+                                right: 100,
+                                child: Center(
+                                  child: _MeasureSelectionBar(
+                                    onCancel: _cancelMeasureRegionSelection,
+                                  ),
+                                ),
+                              ),
+                            if (_measuring && !_measureSelecting) ...<Widget>[
                               Positioned(
                                 top: 8,
                                 left: 100,
@@ -941,10 +1076,45 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onTap: _cycleMeasureCandidate,
                                   ),
                                 ),
-                              if (_measureFly && !_measureWindowOpen)
+                              // v0.33 free-selection mode: bottom-left pill;
+                              // label becomes 清除选区 while a region filter is
+                              // active. Selection candidates/length picking only
+                              // considers selected points.
+                              Positioned(
+                                left: 12,
+                                bottom: 10,
+                                child: CapturePillButton(
+                                  key: const ValueKey<String>('measure-region'),
+                                  label: c.hasSelection ? '清除选区' : '选区',
+                                  icon: Icons.gesture_rounded,
+                                  tone: CaptureButtonTone.surface,
+                                  height: 36,
+                                  fontSize: 12,
+                                  radius: 12,
+                                  onPressed: _measureRegionAction,
+                                ),
+                              ),
+                              // v0.33 「近看 1m」: first-person jump to ~1 m
+                              // from the candidate point set under the crosshair.
+                              if (!_measureWindowOpen)
                                 Positioned(
                                   right: 10,
                                   bottom: 88,
+                                  child: CapturePillButton(
+                                    key: const ValueKey<String>('measure-jump'),
+                                    label: '近看 1m',
+                                    icon: Icons.zoom_in_rounded,
+                                    tone: CaptureButtonTone.surface,
+                                    height: 34,
+                                    fontSize: 11.5,
+                                    radius: 11,
+                                    onPressed: _jumpNearCrosshair,
+                                  ),
+                                ),
+                              if (_measureFly && !_measureWindowOpen)
+                                Positioned(
+                                  right: 10,
+                                  bottom: 128,
                                   child: CapturePillButton(
                                     key: const ValueKey<String>(
                                       'measure-fly-reset',
@@ -970,7 +1140,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                       isSide: isSide,
                       insets: insets,
                     ),
-                  if (_measuring && _measureWindowOpen)
+                  if (_measuring && _measureWindowOpen && !_measureSelecting)
                     _buildMeasureWindow(size: screen, insets: insets),
                 ],
               );
@@ -1440,10 +1610,9 @@ class _OverviewCard extends StatelessWidget {
                         label: '着色',
                         value: c.settings.colorMode.label,
                       ),
-                      // 轨迹事实：仅当侧车轨迹已加载（≥ 2 个有效点）时出现。
-                      // 轨迹折线 / 最新位姿标记由共享 PointCloudViewer 自动绘制，
-                      // 本页不叠加图例或近 / 远标签。
-                      if (c.hasTrajectory)
+                      // v0.33: 轨迹默认隐藏；概览「轨迹」事实也仅在显示开关打开
+                      // 且侧车已加载（≥ 2 点）时出现（打开 显示 → 轨迹 后可见）。
+                      if (c.hasTrajectory && c.settings.showTrajectory)
                         _OverviewFact(
                           valueKey: const ValueKey<String>(
                             'pcd-viewer-fact-trajectory',
@@ -1615,6 +1784,61 @@ class _ViewerStateView extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// v0.33 compact free-selection prompt: one short label + 取消, no tutorial copy.
+class _MeasureSelectionBar extends StatelessWidget {
+  const _MeasureSelectionBar({required this.onCancel});
+
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: const Color(0xD90B1220),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Icon(Icons.gesture_rounded, size: 16, color: kMeasureAccent),
+          const SizedBox(width: 6),
+          const Text(
+            '绘制选区',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Semantics(
+            button: true,
+            label: '取消选区',
+            child: InkWell(
+              key: const ValueKey<String>('measure-selection-cancel'),
+              onTap: onCancel,
+              borderRadius: BorderRadius.circular(14),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: Text(
+                  '取消',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: kMeasureAccent,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

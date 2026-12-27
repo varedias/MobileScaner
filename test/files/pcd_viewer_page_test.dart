@@ -1216,17 +1216,26 @@ void main() {
     expect(viewer.controller.hasData, isTrue);
     expect(viewer.controller.sourcePointCount, 3);
 
-    // 重试后侧车轨迹被加载：3 点；展开概览出现「轨迹 3 点」；仍无图例。
+    // 重试后侧车轨迹被加载（3 点）；v0.33 默认隐藏：数据在但无轨迹事实，
+    // 手动打开 显示 → 轨迹 后才出现事实与暖金折线。
     final trajLoaded = await _waitFor(
       tester,
       () => viewer.controller.hasTrajectory,
     );
     expect(trajLoaded, isTrue);
     expect(viewer.controller.trajectoryPointCount, 3);
+    expect(viewer.controller.settings.showTrajectory, isFalse);
     await tester.tap(
       find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
     );
     await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+      findsNothing,
+    );
+    viewer.controller.setShowTrajectory(true);
+    await tester.pump();
+    expect(viewer.controller.trajectoryVisible, isTrue);
     expect(
       tester
           .widget<Text>(
@@ -2004,10 +2013,13 @@ void main() {
       expect(controller.trajectoryViewer.last.z, closeTo(-1.0, 1e-9));
       expect(controller.trajectoryViewer.first.length, closeTo(0.0, 1e-9));
 
-      // 共享查看器 buildFigures：3 段暖金折线 + 1 个最新位姿标记 + 仍保留 3 条坐标轴。
+      // v0.33：事后查看器默认不画轨迹（数据仍已加载）；打开 显示 → 轨迹
+      // 后才有 3 段暖金折线 + 1 个最新位姿标记 + 3 条坐标轴。
+      expect(controller.settings.showTrajectory, isFalse);
+      expect(controller.trajectoryVisible, isFalse);
       var figures = _trajectoryFigures(controller);
-      expect(figures.pathLines, 3);
-      expect(figures.markers, 1);
+      expect(figures.pathLines, 0);
+      expect(figures.markers, 0);
       expect(figures.axisLines, 3);
 
       // 仍无图例 / 近远标签。
@@ -2016,7 +2028,8 @@ void main() {
       expect(find.textContaining('近 '), findsNothing);
       expect(find.textContaining('远 '), findsNothing);
 
-      // 概览：默认折叠时没有轨迹事实；摘要行不变；展开后 着色=距离着色、轨迹=4 点。
+      // 概览：默认折叠时没有轨迹事实；摘要行不变；展开后仅 着色=距离着色，
+      // 轨迹默认隐藏 → 无「轨迹」事实（v0.33）。
       expect(
         find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
         findsNothing,
@@ -2039,6 +2052,23 @@ void main() {
             .data,
         '距离着色',
       );
+      expect(
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
+      );
+      // 显示 → 轨迹 打开：同一份侧车立刻绘制（不重载），概览事实出现。
+      await _openOverlay(tester);
+      await _tapPanelKey(tester, 'viewer-toggle-trajectory');
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.settings.showTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.loads, 1);
+      figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 3);
+      expect(figures.markers, 1);
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
       expect(
         tester
             .widget<Text>(
@@ -2202,7 +2232,11 @@ void main() {
       expect(controller.settings.density, ViewerDensity.ultra);
       expect(kViewerDefaultDensity, ViewerDensity.ultra);
       expect(controller.perspective, isFalse, reason: '默认正交投影');
-      expect(controller.settings.showTrajectory, isTrue);
+      expect(
+        controller.settings.showTrajectory,
+        isFalse,
+        reason: 'v0.33 事后默认不显示轨迹',
+      );
       expect(controller.trajectoryVisible, isFalse, reason: '无轨迹数据时不可见');
       final figures = _trajectoryFigures(controller);
       expect(figures.pathLines, 0);
@@ -2388,6 +2422,10 @@ void main() {
       final trajLoaded = await _waitFor(tester, () => controller.hasTrajectory);
       expect(trajLoaded, isTrue);
       expect(controller.loads, 1);
+      // v0.33 默认隐藏轨迹；本用例验证密度切换时「已开启的轨迹」保持显示。
+      controller.setShowTrajectory(true);
+      await tester.pump();
+      expect(controller.trajectoryVisible, isTrue);
 
       // 默认：超密（0.08m，最高档，v0.24）；四档不变；全量源点 40；
       // 显示点 = 体素抽样数（>0 且 < 40）。
@@ -2670,7 +2708,7 @@ void main() {
   );
 
   testWidgets(
-    '轨迹开关：默认显示暖金路径；显示面板关闭轨迹 → trajectoryVisible=false、无暖金线 / 标记但数据与「轨迹 N 点」仍在；再开恢复；不重载',
+    '轨迹开关（v0.33）：事后查看默认不出现轨迹；显示 → 轨迹 打开后暖金路径/标记/概览事实出现；关闭后数据保留但不再绘制/无事实；再开恢复；不重载',
     (tester) async {
       final file = _writePcd(sandbox, 'trail_toggle.pcd', points: 6);
       _writeTrajectorySidecar(sandbox, 'trail_toggle.pcd');
@@ -2695,31 +2733,27 @@ void main() {
       expect(loadedTrajectory, isTrue);
       expect(controller.loads, 1);
 
-      // 默认：showTrajectory = true，路径可见（3 段暖金线 + 1 个最新位姿标记）。
-      expect(controller.settings.showTrajectory, isTrue);
+      // 默认（v0.33）：轨迹数据已加载但默认隐藏——不绘制折线/标记，无轨迹事实。
+      expect(controller.settings.showTrajectory, isFalse);
       expect(controller.hasTrajectory, isTrue);
-      expect(controller.trajectoryVisible, isTrue);
+      expect(controller.trajectoryVisible, isFalse);
       expect(controller.trajectoryPointCount, 4);
       var figures = _trajectoryFigures(controller);
-      expect(figures.pathLines, 3);
-      expect(figures.markers, 1);
+      expect(figures.pathLines, 0);
+      expect(figures.markers, 0);
       expect(figures.axisLines, 3);
 
-      // 展开概览：轨迹事实 = 4 点。
       await tester.tap(
         find.byKey(const ValueKey<String>('pcd-viewer-overview-toggle')),
       );
       await tester.pump();
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
-            )
-            .data,
-        '4 点',
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
       );
 
-      // 显示面板 → 关闭「轨迹」开关：路径不画，但数据与概览事实仍在。
+      // 显示 → 轨迹 打开：同一份侧车立即显示（3 段暖金线 + 1 个最新位姿标记），
+      // 概览出现「轨迹 4 点」；不重载。
       await _openOverlay(tester);
       expect(
         find.byKey(const ValueKey<String>('viewer-toggle-trajectory')),
@@ -2727,45 +2761,47 @@ void main() {
       );
       await _tapPanelKey(tester, 'viewer-toggle-trajectory');
       await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.settings.showTrajectory, isTrue);
+      expect(controller.trajectoryVisible, isTrue);
+      expect(controller.hasTrajectory, isTrue);
+      expect(controller.trajectoryPointCount, 4);
+      figures = _trajectoryFigures(controller);
+      expect(figures.pathLines, 3);
+      expect(figures.markers, 1);
+      expect(figures.axisLines, 3);
+      await tester.tapAt(_mapTap);
+      await _waitOverlayClosed(tester);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+            )
+            .data,
+        '4 点',
+      );
+
+      // 再关闭：路径/标记/事实都隐藏，但数据仍在、不重载。
+      await _openOverlay(tester);
+      await _tapPanelKey(tester, 'viewer-toggle-trajectory');
+      await tester.pump(const Duration(milliseconds: 80));
       expect(controller.settings.showTrajectory, isFalse);
       expect(controller.trajectoryVisible, isFalse);
       expect(controller.hasTrajectory, isTrue, reason: '隐藏轨迹不丢数据');
       expect(controller.trajectoryPointCount, 4);
       figures = _trajectoryFigures(controller);
-      expect(figures.pathLines, 0, reason: '关闭后不绘制暖金折线');
-      expect(figures.markers, 0, reason: '关闭后不绘制最新位姿标记');
-      expect(figures.axisLines, 3, reason: '坐标轴仍正常');
-      // 概览事实（数据）不随可见性消失。
-      expect(
-        tester
-            .widget<Text>(
-              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
-            )
-            .data,
-        '4 点',
-      );
-
-      // 关闭面板：仍为隐藏态；无图例 / 无暖金线；不重新加载。
+      expect(figures.pathLines, 0);
+      expect(figures.markers, 0);
+      expect(figures.axisLines, 3);
       await tester.tapAt(_mapTap);
       await _waitOverlayClosed(tester);
-      expect(controller.settings.showTrajectory, isFalse);
-      expect(controller.trajectoryVisible, isFalse);
-      expect(controller.hasTrajectory, isTrue);
-      expect(controller.trajectoryPointCount, 4);
-      expect(_trajectoryFigures(controller).pathLines, 0);
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
-            )
-            .data,
-        '4 点',
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
       );
       expect(find.byKey(_legendKey), findsNothing);
-      expect(find.byKey(const ValueKey<String>('legend-text')), findsNothing);
       expect(controller.loads, 1);
 
-      // 重新打开开关 → 同一份轨迹立即恢复显示（无需重新加载）。
+      // 重新打开 → 同一份轨迹立即恢复显示（无需重新加载）。
       await _openOverlay(tester);
       await _tapPanelKey(tester, 'viewer-toggle-trajectory');
       await tester.pump(const Duration(milliseconds: 80));
@@ -2776,7 +2812,6 @@ void main() {
       figures = _trajectoryFigures(controller);
       expect(figures.pathLines, 3);
       expect(figures.markers, 1);
-      expect(figures.axisLines, 3);
       expect(controller.loads, 1);
       await tester.tapAt(_mapTap);
       await _waitOverlayClosed(tester);
@@ -3370,10 +3405,16 @@ void main() {
       expect(controller.pivotSource.x, closeTo(pivotBeforeReload.x, 1e-9));
       expect(controller.pivotSource.y, closeTo(pivotBeforeReload.y, 1e-9));
       expect(controller.pivotSource.z, closeTo(pivotBeforeReload.z, 1e-9));
-      // 新数据 / 新轨迹已生效。
+      // 新数据 / 新轨迹已生效；v0.33 默认隐藏状态跨重载保持（不自动画轨迹）。
       expect(controller.hasData, isTrue);
       expect(controller.trajectoryPointCount, 5);
       expect(controller.hasTrajectory, isTrue);
+      expect(controller.settings.showTrajectory, isFalse);
+      expect(controller.trajectoryVisible, isFalse);
+      expect(_trajectoryFigures(controller).pathLines, 0);
+      // 手动打开 轨迹 后新轨迹立即可见（5 点 → 4 段）。
+      controller.setShowTrajectory(true);
+      await tester.pump();
       expect(controller.trajectoryVisible, isTrue);
       expect(_trajectoryFigures(controller).pathLines, 4);
       final d9 = controller.displayPointCount;
@@ -3686,7 +3727,8 @@ void main() {
       expect(controller.settings.colorMode, ViewerColorMode.distance);
       expect(controller.settings.background, ViewerBackground.black);
       expect(controller.settings.showAxes, isTrue);
-      expect(controller.settings.showTrajectory, isTrue);
+      // v0.33：事后查看器恢复默认 → 轨迹仍默认隐藏（不绘制）。
+      expect(controller.settings.showTrajectory, isFalse);
       expect(controller.settings.density, ViewerDensity.ultra);
       expect(controller.settings.density, kViewerDefaultDensity);
       expect(controller.perspective, isFalse, reason: '恢复默认重置为正交投影');
@@ -3702,13 +3744,13 @@ void main() {
         isTrue,
         reason: '恢复默认后默认密度芯片为超密',
       );
-      // 选区 / 选区模式被清除；全量恢复；轨迹数据仍在并重新可见。
+      // 选区 / 选区模式被清除；全量恢复；轨迹数据仍在但默认隐藏。
       expect(controller.hasSelection, isFalse);
       expect(controller.selectionModeEnabled, isFalse);
       expect(controller.selectedCount, 0);
       expect(controller.hasTrajectory, isTrue);
-      expect(controller.trajectoryVisible, isTrue);
-      expect(_trajectoryFigures(controller).pathLines, 3);
+      expect(controller.trajectoryVisible, isFalse);
+      expect(_trajectoryFigures(controller).pathLines, 0);
       expect(controller.displayPointCount, 8);
       expect(controller.submittedPointCount, controller.visibleChunkPointCount);
       expect(controller.submittedPointCount, lessThanOrEqualTo(8));
@@ -3725,7 +3767,7 @@ void main() {
       expect(find.byKey(_overlayKey), findsOneWidget);
       expect(find.byKey(_displayPanelKey), findsOneWidget);
       expect(find.byKey(_mapToolsKey), findsNothing);
-      // 概览事实同步：着色回到距离着色、轨迹 4 点仍在。
+      // 概览事实同步：着色回到距离着色；轨迹默认隐藏 → 无轨迹事实。
       expect(
         tester
             .widget<Text>(
@@ -3735,12 +3777,8 @@ void main() {
         '距离着色',
       );
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
-            )
-            .data,
-        '4 点',
+        find.byKey(const ValueKey<String>('pcd-viewer-fact-trajectory')),
+        findsNothing,
       );
       await _flushSnackBars(tester);
 
@@ -3782,6 +3820,9 @@ void main() {
       await _waitForOutcome(tester);
       expect(await _waitFor(tester, () => controller.hasTrajectory), isTrue);
       expect(controller.loads, 1);
+      // v0.33 默认隐藏轨迹；本用例验证已开启的轨迹在投影/密度/着色切换时保留。
+      controller.setShowTrajectory(true);
+      await tester.pump();
 
       // 默认：正交投影（perspective = false）+ 超密密度；四档不变。
       expect(controller.perspective, isFalse);
@@ -3806,7 +3847,7 @@ void main() {
       final pivotBefore = controller.pivotSource.clone();
       await _flushSnackBars(tester);
 
-      void expectCameraPivotTrajectoryKept() {
+      void expectCameraPivotTrajectoryKept({bool trajectoryVisible = true}) {
         expect(controller.rotationX, 28);
         expect(controller.rotationY, 110);
         expect(controller.translation, const Offset(5, -3));
@@ -3815,8 +3856,11 @@ void main() {
         expect(controller.pivotSource.y, closeTo(pivotBefore.y, 1e-9));
         expect(controller.pivotSource.z, closeTo(pivotBefore.z, 1e-9));
         expect(controller.hasTrajectory, isTrue);
-        expect(controller.trajectoryVisible, isTrue);
-        expect(_trajectoryFigures(controller).pathLines, 3);
+        expect(controller.trajectoryVisible, trajectoryVisible);
+        expect(
+          _trajectoryFigures(controller).pathLines,
+          trajectoryVisible ? 3 : 0,
+        );
         expect(controller.loads, 1, reason: '投影 / 密度 / 着色切换不重载 PCD');
       }
 
@@ -3909,15 +3953,16 @@ void main() {
             .selected,
         isTrue,
       );
-      expectCameraPivotTrajectoryKept();
+      // 恢复默认后轨迹也回到事后默认隐藏（数据保留）。
+      expectCameraPivotTrajectoryKept(trajectoryVisible: false);
       await _flushSnackBars(tester);
 
-      // 关闭浮窗：工具恢复；投影 / 相机 / pivot / 轨迹保留。
+      // 关闭浮窗：工具恢复；投影 / 相机 / pivot 保留；轨迹保持默认隐藏。
       await tester.tapAt(_mapTap);
       await _waitOverlayClosed(tester);
       expect(find.byKey(_mapToolsKey), findsOneWidget);
       expect(controller.perspective, isFalse);
-      expectCameraPivotTrajectoryKept();
+      expectCameraPivotTrajectoryKept(trajectoryVisible: false);
       expect(tester.takeException(), isNull);
     },
   );
@@ -3946,7 +3991,10 @@ void main() {
       expect(controller.loads, 1);
       expect(controller.sourcePointCount, 8);
       expect(controller.trajectoryPointCount, 4);
-      // 旧地图仍画轨迹折线（12 列侧车兼容）。
+      // v0.33 默认隐藏轨迹；手动打开后旧地图仍能画轨迹折线（12 列侧车兼容）。
+      expect(controller.trajectoryVisible, isFalse);
+      controller.setShowTrajectory(true);
+      await tester.pump();
       expect(_trajectoryFigures(controller).pathLines, 3);
 
       // 旧侧车无姿态 / 重力：不激活第一人称，仍为自由 Orbit 3.0× 正交视角。
@@ -4217,6 +4265,9 @@ void main() {
       expect(controller.sourcePointCount, 12);
       expect(controller.displayPointCount, 12);
       expect(controller.trajectoryPointCount, 4);
+      // v0.33 默认隐藏轨迹；本用例验证已开启轨迹在第一人称/透视切换时的图元保持。
+      controller.setShowTrajectory(true);
+      await tester.pump();
 
       // —— 初始 = 原点第一人称 ——
       // 末个 tracked 完整位姿 = (1.5, 0.5, 0.15)（untracked 行被忽略）；
@@ -4754,6 +4805,9 @@ void main() {
         isTrue,
       );
       expect(controller.loads, 1);
+      // v0.33 默认隐藏轨迹；本用例验证已开启轨迹在多次重载后持续跟随新侧车。
+      controller.setShowTrajectory(true);
+      await tester.pump();
       // 初始原点第一人称：pivot / 相机位置在原点，设备位置 (2.0,0.8,0.2) 只作朝向。
       expect(controller.firstPersonAtOrigin, isTrue);
       expect(controller.poseCameraActive, isTrue);
