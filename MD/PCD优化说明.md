@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -221,6 +221,15 @@
 - **测试**：新增 2 项（自由选区、近看 1m）；PCD viewer 27 项轨迹默认/开关/恢复默认/重载/12/15 列侧车适配全过；测量 8 项；全量 **409 pass**；analyze clean；format 116 files 0 changed；证据 `p2-15-measure-region-jump-trajectory-default/`。
 - **限制**：未真机（选区手势/大点云耗时/近看舒适度）；1m 为候选集合中心距离；选区为屏幕空间闭合多边形；轨迹默认隐藏、数据保留；教程未做。
 
+### 3.14 v0.34 — 测量选区可多次叠加；移除「近看 1m」；选区按钮右中；漫游视野可调
+
+- **多区域选区**：`_selectionPolygons` + 并集 `_selectedIndices`；已有选区时 `继续选` → `startSelectionMode(additive:true)`：保留旧选区/计数，绘制期间显示全量（`_selectionFilterSuppressed`），闭合后并入新区域；`取消`追加保留原选区；`清除`/退出清空；密度/重载用 `_computeUnionSelectionIndices` 重投影并集；`pickCandidatesAt` 仍只考虑最终并集选区。测试：A/B→C 未对准→继续选 C→C→A=5.000m→清除→取消保留→退出清理。
+- **移除「近看 1m」**：删除按钮、页面 handler、控制器 `freeFlyJumpNearSources`、近看测试；飞行 `复位` 从左下（left:12,bottom:10）保留；p2-15 标注历史。
+- **选区按钮右中**：`measure-region` 右侧垂直居中；`选区`/`继续选`；已有选区时下方 `清除`（`measure-region-clear`）；窗口开时隐藏该组；与选点 FAB/换一个/复位/顶部胶囊不重叠（800×360 canvas 237 布局通过）。
+- **漫游视野可调**：@状态胶囊下方 `视野 65°` + `−/+`（`measure-fov-dec/inc`；5° 步进，controller 限幅 35–85°）；仅漫游显示；进入保存原 FOV 默认 65°，切回环绕/退出恢复；测试 65→70→75→65、切环绕后控件消失/FOV=65。
+- **测试**：measure 7（选区重写/近看删除/FOV）；PCD 27、live 34；全量 **408 pass**；analyze clean；format 116 files 0 changed；证据 `p2-16-multi-region-fov/`。
+- **限制**：未真机（多选手势/大点云耗时/FOV 观感）；选区为屏幕空间闭合多边形；继续选显示全量；近看 1m 已移除；教程未做。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -260,7 +269,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **409 tests all pass**（407 + v0.33 选区/近看 2 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **408 tests all pass**（v0.33 后 409 − 近看 1m 1 项；选区用例重写覆盖多次叠加；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -293,6 +302,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **测量/事后查看 v0.34**：选区可多次叠加（右侧中部 `继续选`/`清除`）；近看 1m 已移除；漫游视野 65°±5°（35–85°）；未真机；教程未做。
 - **测量/事后查看 v0.33**：轨迹默认隐藏但数据仍在；选区/近看 1m 未真机验证；1m 为候选集合中心距离；选区为屏幕空间闭合多边形；教程未做。
 - **测量/事后查看 v0.32**：小悬浮窗/选点 FAB/雷达左上/速度档未真机验证；均匀采样为候选顺序；live 交互仍 hash；说明已精简、教程未做。
 - **事后查看 v0.31**：完整静态=全部视锥可见点（屏外点转动即现）；未真机测 509k/1M 静态全量；颜色冻结锚定首次/切模式相机；live 渲染未变；适配 UI 已移除、resetView API 保留。

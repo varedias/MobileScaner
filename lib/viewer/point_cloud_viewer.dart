@@ -441,7 +441,15 @@ class PointCloudViewerController extends ChangeNotifier {
   bool _isSelectingRegion = false;
   bool _selectionNeedsReapply = false;
   List<Offset> _selectionPathPoints = <Offset>[];
-  List<Offset>? _selectionPolygon;
+  // v0.34: additive multi-region selection. Each closed loop's screen polygon
+  // is kept so density change / live reload can reapply the union; `_selectedIndices`
+  // is the union of all region hits.
+  List<List<Offset>> _selectionPolygons = <List<Offset>>[];
+  bool _selectionAdditive = false;
+  // While adding a new region, render the full cloud again so the user can see
+  // and draw around points outside the current selection; the previous selection
+  // is restored (and extended) when the loop completes or is cancelled.
+  bool _selectionFilterSuppressed = false;
   List<int>? _selectedIndices;
 
   double _scaleStartUserScale = 1.0;
@@ -915,13 +923,17 @@ class PointCloudViewerController extends ChangeNotifier {
     // Scene bounds depend on the pivot (kept across live updates) and the new
     // display points; the selection re-projection below needs the new bounds.
     _rebuildSceneBounds();
-    if (!firstLoad && _selectionPolygon != null) {
-      // Live update while a polygon filter is active: keep it applied to the
-      // new snapshot (Capture selection filter survives live refreshes here).
-      if (!_reapplySelectionWithPredictedScale(_selectionPolygon!)) {
+    if (!firstLoad && _selectionPolygons.isNotEmpty) {
+      // Live update while polygon filter(s) are active: keep the union applied
+      // to the new snapshot (Capture selection filter survives live refreshes).
+      if (!_reapplySelectionWithPredictedScale(_selectionPolygons)) {
         _selectedIndices = null;
         _selectionNeedsReapply = true;
       }
+    }
+    if (_selectionFilterSuppressed) {
+      _syncSelectedMask();
+      _refreshActive();
     }
     if (_displayPoints.isEmpty) {
       // An empty snapshot leaves nothing to filter; the next load is a first
@@ -1702,8 +1714,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _lastVisiblePointCount = null;
     _resetDynamicColorState();
     _rebuildSceneBounds();
-    if (_selectionPolygon != null) {
-      if (!_reapplySelectionWithPredictedScale(_selectionPolygon!)) {
+    if (_selectionPolygons.isNotEmpty) {
+      if (!_reapplySelectionWithPredictedScale(_selectionPolygons)) {
         _selectedIndices = null;
         _selectionNeedsReapply = true;
       }
@@ -1802,9 +1814,55 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _selectionModeEnabled = !_selectionModeEnabled;
     _isSelectingRegion = false;
+    _selectionAdditive = false;
+    _selectionFilterSuppressed = false;
     _selectionPathPoints = <Offset>[];
     _safeNotify();
     _emit(_selectionModeEnabled ? '自由选区已开启：单指绘制闭环后自动筛选' : '已退出选区模式');
+  }
+
+  /// v0.34 measurement selection: starts drawing a new closed region.
+  /// [additive] = true keeps the current selection and shows the full cloud
+  /// again while drawing; the completed loop is **added** to the previous
+  /// selection (union). Call [cancelSelectionMode] to abort without touching
+  /// the existing selection.
+  void startSelectionMode({bool additive = false}) {
+    if (!hasData) {
+      _emit('暂无点云，无法启用选区');
+      return;
+    }
+    final hasExisting =
+        _selectedIndices != null && _selectedIndices!.isNotEmpty;
+    _selectionModeEnabled = true;
+    _isSelectingRegion = false;
+    _selectionPathPoints = <Offset>[];
+    _selectionAdditive = additive && hasExisting;
+    _selectionFilterSuppressed = _selectionAdditive;
+    if (_selectionAdditive) {
+      // Render full cloud while drawing the additional region (existing
+      // selected indices are retained and merged on completion).
+      _syncSelectedMask();
+      _refreshActive();
+    }
+    _safeNotify(scene: true);
+    _emit(_selectionAdditive ? '继续选区：绘制闭环后添加到当前选区' : '自由选区已开启：单指绘制闭环后自动筛选');
+  }
+
+  /// Leaves selection-drawing mode. Keeps any previously completed selection
+  /// (additive drawing cancelled → previous filter restored).
+  void cancelSelectionMode() {
+    _selectionModeEnabled = false;
+    _isSelectingRegion = false;
+    _selectionPathPoints = <Offset>[];
+    _selectionAdditive = false;
+    final wasSuppressed = _selectionFilterSuppressed;
+    _selectionFilterSuppressed = false;
+    if (wasSuppressed) {
+      _syncSelectedMask();
+      _refreshActive();
+    }
+    _safeNotify(scene: true);
+    _emit('已退出选区模式');
   }
 
   /// Clear an active selection filter and leave selection mode (Capture's
@@ -1932,15 +1990,16 @@ class PointCloudViewerController extends ChangeNotifier {
   /// fresh bounds (fallback when the predicted projection was unavailable).
   void reapplySelectionIfNeeded() {
     if (_disposed || !_selectionNeedsReapply) return;
-    final polygon = _selectionPolygon;
-    if (polygon == null || polygon.length < 3 || !hasData) {
+    final polygons = _selectionPolygons;
+    if (polygons.isEmpty || !hasData) {
       _selectionNeedsReapply = false;
       return;
     }
-    final indices = _computeSelectionIndices(polygon);
+    final indices = _computeUnionSelectionIndices(polygons);
     if (indices == null) return;
     _selectionNeedsReapply = false;
     _selectedIndices = indices;
+    _syncSelectedMask();
     _refreshActive();
     _safeNotify(scene: true);
   }
@@ -2146,7 +2205,7 @@ class PointCloudViewerController extends ChangeNotifier {
   /// `_displayPoints`; the mask only filters submitted render points.
   void _syncSelectedMask() {
     final indices = _selectedIndices;
-    if (indices == null) {
+    if (indices == null || _selectionFilterSuppressed) {
       _selectedMask = null;
       return;
     }
@@ -3205,79 +3264,6 @@ class PointCloudViewerController extends ChangeNotifier {
     _applyFreeFlyPose();
   }
 
-  /// v0.33 「近看 1m」: jumps the first-person free-fly camera to roughly
-  /// [distance] metres from the centre of [sourcePoints] (the candidate set the
-  /// measurement crosshair is aiming at) and looks straight at it.
-  ///
-  /// * Enters free-fly automatically when needed (saving the orbit/pose camera
-  ///   so [endFreeFly] still restores the pre-measurement view).
-  /// * Approach direction = from the target towards the current camera, so the
-  ///   first-person view looks at the point set from the same side the user was
-  ///   already viewing; fallback is a slightly elevated +z approach when the
-  ///   camera is already inside the target.
-  /// * The jump pose becomes the new 复位 pose ([freeFlyResetView]); repeated
-  ///   jumps are allowed while already in fly mode.
-  /// Returns false when there is no data or no target.
-  bool freeFlyJumpNearSources(
-    List<vm.Vector3> sourcePoints, {
-    double distance = 1.0,
-  }) {
-    if (_disposed || _displayPoints.isEmpty || sourcePoints.isEmpty) {
-      return false;
-    }
-    final d = (distance.isFinite && distance > 0.05)
-        ? distance.clamp(0.2, 5.0).toDouble()
-        : 1.0;
-    var target = vm.Vector3.zero();
-    var count = 0;
-    for (final src in sourcePoints) {
-      if (!src.x.isFinite || !src.y.isFinite || !src.z.isFinite) continue;
-      target += sourceToViewer(src);
-      count++;
-    }
-    if (count == 0) return false;
-    target *= 1.0 / count;
-    if (!target.x.isFinite || !target.y.isFinite || !target.z.isFinite) {
-      return false;
-    }
-    if (_freeFlyPose == null && !beginFreeFly()) return false;
-    final cam = _freeFlyPose?.position ?? cameraWorldPositionViewer;
-    var dir = cam - target;
-    if (!dir.x.isFinite || dir.length2 < 1e-8) {
-      // Camera is already inside the target set: approach from slightly above
-      // and in front (+z in viewer axes), looking down at the set.
-      dir = vm.Vector3(0.0, 0.35, 1.0);
-    }
-    dir.normalize();
-    var pos = target + dir * d;
-    final b = _flyWorldBounds;
-    if (b != null) {
-      pos = vm.Vector3(
-        pos.x.clamp(b.min.x, b.max.x).toDouble(),
-        pos.y.clamp(b.min.y, b.max.y).toDouble(),
-        pos.z.clamp(b.min.z, b.max.z).toDouble(),
-      );
-    }
-    var look = target - pos;
-    if (look.length2 < 1e-9) look = -dir;
-    look.normalize();
-    var yaw = math.atan2(look.x, look.z) * 180.0 / math.pi;
-    if (yaw > 180) yaw -= 360;
-    if (yaw < -180) yaw += 360;
-    final pitch =
-        math.asin(look.y.clamp(-1.0, 1.0).toDouble()) * 180.0 / math.pi;
-    _flyStartPosition = pos;
-    _flyYawDeg = yaw;
-    _flyPitchDeg = pitch.clamp(-85.0, 85.0).toDouble();
-    // 复位 now returns to this nearby first-person pose (most useful after a
-    // jump); endFreeFly still restores the original orbit/pose view.
-    _freeFlyEntryPosition = vm.Vector3.copy(pos);
-    _flyEntryYawDeg = _flyYawDeg;
-    _flyEntryPitchDeg = _flyPitchDeg;
-    _applyFreeFlyPose();
-    return true;
-  }
-
   // Entry pose snapshot for 复位视角 (separate from the live position).
   vm.Vector3 _freeFlyEntryPosition = vm.Vector3.zero();
   double _flyEntryYawDeg = 0;
@@ -3402,7 +3388,9 @@ class PointCloudViewerController extends ChangeNotifier {
   void _clearSelectionState() {
     _selectedIndices = null;
     _selectedMask = null;
-    _selectionPolygon = null;
+    _selectionPolygons = <List<Offset>>[];
+    _selectionAdditive = false;
+    _selectionFilterSuppressed = false;
     _selectionNeedsReapply = false;
   }
 
@@ -3635,12 +3623,24 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _finishSelectionImpl() {
-    if (!_isSelectingRegion || _selectionPathPoints.length < 3) {
+    // Helper: abort drawing without dropping an existing selection.
+    void abort({required String message}) {
       _selectionModeEnabled = false;
       _isSelectingRegion = false;
       _selectionPathPoints = <Offset>[];
-      _safeNotify();
-      _emit('绘制点过少，请重新绘制闭环选区');
+      _selectionAdditive = false;
+      final wasSuppressed = _selectionFilterSuppressed;
+      _selectionFilterSuppressed = false;
+      if (wasSuppressed) {
+        _syncSelectedMask();
+        _refreshActive();
+      }
+      _safeNotify(scene: true);
+      _emit(message);
+    }
+
+    if (!_isSelectingRegion || _selectionPathPoints.length < 3) {
+      abort(message: '绘制点过少，请重新绘制闭环选区');
       return;
     }
 
@@ -3650,30 +3650,43 @@ class PointCloudViewerController extends ChangeNotifier {
     _selectionPathPoints = <Offset>[];
 
     if (bounds.width < 4 || bounds.height < 4) {
-      _selectionModeEnabled = false;
-      _safeNotify();
-      _emit('选区范围过小，请重新绘制闭环');
+      abort(message: '选区范围过小，请重新绘制闭环');
       return;
     }
 
+    final additive = _selectionAdditive;
+    final baseIndices = additive
+        ? (_selectedIndices ?? const <int>[])
+        : const <int>[];
     final indices = _computeSelectionIndices(polygon);
     if (indices == null) {
-      _safeNotify();
+      abort(message: '选区失败，请重试');
       return;
     }
 
-    _selectionPolygon = List<Offset>.unmodifiable(polygon);
-    _selectedIndices = indices;
+    // v0.34: additive selection = union with the previous selection; first
+    // selection replaces any old one. Store each completed polygon so union
+    // filters survive density changes / reloads.
+    final merged = <int>{...baseIndices, ...indices}.toList()..sort();
+    if (additive) {
+      if (indices.isNotEmpty) {
+        _selectionPolygons = <List<Offset>>[
+          ..._selectionPolygons,
+          List<Offset>.unmodifiable(polygon),
+        ];
+      }
+    } else {
+      _selectionPolygons = <List<Offset>>[List<Offset>.unmodifiable(polygon)];
+    }
+    _selectedIndices = merged;
+    _selectionAdditive = false;
+    _selectionFilterSuppressed = false;
     _syncSelectedMask();
     _selectionModeEnabled = false;
     _selectionNeedsReapply = false;
     _refreshActive();
     _safeNotify(scene: true);
-    _emit(
-      indices.isEmpty
-          ? '闭环选区内没有点，已进入筛选结果视图'
-          : '选区完成：显示 ${indices.length} / ${_displayPoints.length} 个点',
-    );
+    _emit('选区完成：显示 ${merged.length} / ${_displayPoints.length} 个点');
   }
 
   List<Offset> _closedPolygon(List<Offset> points) {
@@ -3777,7 +3790,21 @@ class PointCloudViewerController extends ChangeNotifier {
   /// applies the stored polygon straight away so a live update keeps the
   /// selection without a one-frame flash of the full cloud. Returns `false`
   /// when no projection is possible yet (the viewer's post-frame hook retries).
-  bool _reapplySelectionWithPredictedScale(List<Offset> polygon) {
+  /// Union of all completed region polygons, or null when projection is not
+  /// possible yet (viewer post-frame hook retries via [reapplySelectionIfNeeded]).
+  List<int>? _computeUnionSelectionIndices(List<List<Offset>> polygons) {
+    final union = <int>{};
+    for (final polygon in polygons) {
+      if (polygon.length < 3) continue;
+      final indices = _computeSelectionIndices(polygon);
+      if (indices == null) return null;
+      union.addAll(indices);
+    }
+    final list = union.toList()..sort();
+    return list;
+  }
+
+  bool _reapplySelectionWithPredictedScale(List<List<Offset>> polygons) {
     if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return false;
     final spreadX = _sceneBounds.max.x - _sceneBounds.min.x;
     final spreadY = _sceneBounds.max.y - _sceneBounds.min.y;
@@ -3785,7 +3812,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final maxSpread = math.max(spreadX, math.max(spreadY, spreadZ));
     if (maxSpread <= 0) return false;
     _camera.modelScale = 1 / maxSpread;
-    final indices = _computeSelectionIndices(polygon);
+    final indices = _computeUnionSelectionIndices(polygons);
     if (indices == null) return false;
     _selectedIndices = indices;
     _syncSelectedMask();

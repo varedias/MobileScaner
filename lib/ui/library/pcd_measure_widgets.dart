@@ -1247,3 +1247,90 @@ class _FlyFineButton extends StatelessWidget {
     );
   }
 }
+
+/// v0.34 fly-mode field-of-view control: compact dark pill under the status
+/// pill (`视野 65°` with −/+ buttons, 5° steps, 35°–85°). Only shown in 漫游.
+class PcdMeasureFovControl extends StatelessWidget {
+  const PcdMeasureFovControl({
+    super.key,
+    required this.fovDegrees,
+    required this.onDecrease,
+    required this.onIncrease,
+  });
+
+  final double fovDegrees;
+  final VoidCallback onDecrease;
+  final VoidCallback onIncrease;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      decoration: BoxDecoration(
+        color: const Color(0xC70B1220),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _FovStepButton(
+            key: const ValueKey<String>('measure-fov-dec'),
+            icon: Icons.remove_rounded,
+            semanticLabel: '缩小视野',
+            onTap: onDecrease,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              '视野 ${fovDegrees.round()}°',
+              key: const ValueKey<String>('measure-fov-value'),
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          _FovStepButton(
+            key: const ValueKey<String>('measure-fov-inc'),
+            icon: Icons.add_rounded,
+            semanticLabel: '放大视野',
+            onTap: onIncrease,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FovStepButton extends StatelessWidget {
+  const _FovStepButton({
+    super.key,
+    required this.icon,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          width: 32,
+          height: 28,
+          child: Icon(icon, size: 17, color: Colors.white),
+        ),
+      ),
+    );
+  }
+}

@@ -8,6 +8,7 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
 import '../../measure/measure_geometry.dart';
+import '../../viewer/first_person_camera.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
 import '../../viewer/trajectory.dart';
@@ -138,6 +139,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   // 1× ≈ 2.0 m/s, 2× ≈ 4.0 m/s (default; old speed was 1.64 m/s), 4×, 8×.
   int _flySpeedIndex = 1;
   static const List<double> _flySpeedMultipliers = <double>[1, 2, 4, 8];
+  // v0.34 fly 视野可调：进入漫游时保存原第一人称 FOV（默认 65°），退出/切回
+  // 环绕时恢复；飞行中可在 35°–85° 内 −/+ 调节。
+  double? _fovBeforeFly;
   int _measureSnapRadius = 16;
   int _nextMeasureId = 1;
   final List<vm.Vector3> _measureDraft = <vm.Vector3>[];
@@ -180,6 +184,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _measurePickTimer = null;
     _stopMeasureFlyHold();
     _viewer.removeListener(_onViewerChanged);
+    if (_fovBeforeFly != null) {
+      _viewer.setFirstPersonFov(_fovBeforeFly!);
+      _fovBeforeFly = null;
+    }
     if (_viewer.freeFlyActive) _viewer.endFreeFly();
     if (_ownsViewer) _viewer.dispose();
     super.dispose();
@@ -263,6 +271,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         _viewer.selectionModeEnabled ||
         _viewer.isSelectingRegion) {
       _viewer.clearSelection();
+    }
+    if (_fovBeforeFly != null) {
+      _viewer.setFirstPersonFov(_fovBeforeFly!);
+      _fovBeforeFly = null;
     }
     if (_viewer.freeFlyActive) _viewer.endFreeFly();
     setState(() {
@@ -440,6 +452,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         _showMeasureHint('无法进入漫游');
         return;
       }
+      _fovBeforeFly ??= _viewer.firstPersonFovDegrees;
+      _viewer.setFirstPersonFov(kViewerFirstPersonFovDegrees);
       setState(() {
         _measureFly = true;
         _flyFine = false;
@@ -450,6 +464,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         _measureCandidateIndex = 0;
       });
     } else {
+      if (_fovBeforeFly != null) {
+        _viewer.setFirstPersonFov(_fovBeforeFly!);
+        _fovBeforeFly = null;
+      }
       if (_viewer.freeFlyActive) _viewer.endFreeFly();
       setState(() {
         _measureFly = false;
@@ -526,25 +544,19 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
-  /// v0.33 measurement free selection: start drawing a closed region (existing
-  /// PointCloudViewer free-selection gesture); the filter restricts crosshair
-  /// candidates / tap picks to the chosen points. A tap on 选区 when a filter
-  /// already exists clears it instead.
+  /// v0.34 measurement free selection (additive): `选区` starts a new region
+  /// on top of the current one (union); while adding, the full cloud is shown
+  /// again so points outside the current filter can be chosen. `继续选` does the
+  /// same when a filter exists; `清除` (measure-region-clear) clears all regions.
   void _measureRegionAction() {
     if (!_measuring) return;
     if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
       _cancelMeasureRegionSelection();
       return;
     }
-    if (_viewer.hasSelection) {
-      _viewer.clearSelection();
-      setState(() => _measureHint = null);
-      _scheduleMeasureCandidates(immediate: true);
-      return;
-    }
     _measurePickTimer?.cancel();
     _stopMeasureFlyHold();
-    _viewer.toggleSelectionMode();
+    _viewer.startSelectionMode(additive: _viewer.hasSelection);
     if (!mounted) return;
     setState(() {
       _measureWindowOpen = false;
@@ -554,7 +566,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
-  void _cancelMeasureRegionSelection() {
+  /// Clears every selected region and restores full display.
+  void _clearMeasureRegion() {
     if (!_measuring) return;
     if (_viewer.hasSelection ||
         _viewer.selectionModeEnabled ||
@@ -566,43 +579,27 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _scheduleMeasureCandidates(immediate: true);
   }
 
-  /// v0.33 「近看 1m」: jump the first-person free-fly camera to ~1 m from the
-  /// centre of the candidate point set currently under the crosshair, looking
-  /// straight at it. Reuses [freeFlyJumpNearSources] (axis conversion / pose).
-  void _jumpNearCrosshair() {
+  /// Cancels the current drawing only; any previously completed selection is
+  /// kept (additive drawing is aborted, filter restored).
+  void _cancelMeasureRegionSelection() {
     if (!_measuring) return;
-    final size = _viewer.viewerSize;
-    if (size.width <= 0 || size.height <= 0) {
-      _showMeasureHint('画布未就绪');
-      return;
+    if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
+      _viewer.cancelSelectionMode();
     }
-    final fresh = _viewer.pickCandidatesAt(
-      size.center(Offset.zero),
-      radius: _measureSnapRadius.toDouble(),
-      maxCandidates: 12,
-    );
-    if (fresh.isEmpty) {
-      _showMeasureHint('无候选点');
-      return;
-    }
-    final ok = _viewer.freeFlyJumpNearSources(<vm.Vector3>[
-      for (final c in fresh) c.sourcePosition,
-    ], distance: 1.0);
-    if (!ok) {
-      _showMeasureHint('无法进入漫游');
-      return;
-    }
-    _stopMeasureFlyHold();
     if (!mounted) return;
-    setState(() {
-      _measureFly = true;
-      _flyFine = false;
-      _measureWindowOpen = false;
-      _measureHint = null;
-      _measureCandidates = const <ViewerPickCandidate>[];
-      _measureCandidateIndex = 0;
-    });
+    setState(() => _measureHint = null);
     _scheduleMeasureCandidates(immediate: true);
+  }
+
+  /// v0.34 fly 视野：5° 步进，控制器限幅 35°–85°；仅漫游模式有效。
+  void _changeMeasureFov(double delta) {
+    if (!_measuring || !_measureFly) return;
+    final next = (_viewer.firstPersonFovDegrees + delta).clamp(
+      kViewerFirstPersonMinFovDegrees,
+      kViewerFirstPersonMaxFovDegrees,
+    );
+    _viewer.setFirstPersonFov(next.toDouble());
+    if (mounted) setState(() {});
   }
 
   void _resetFlyView() {
@@ -1039,11 +1036,28 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 left: 100,
                                 right: 100,
                                 child: Center(
-                                  child: PcdMeasureStatusPill(
-                                    stepText: _measureStepLabel,
-                                    candidateText: _measureCandidateLabel,
-                                    hasCandidate: _measureCandidates.isNotEmpty,
-                                    hint: _measureHint,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      PcdMeasureStatusPill(
+                                        stepText: _measureStepLabel,
+                                        candidateText: _measureCandidateLabel,
+                                        hasCandidate:
+                                            _measureCandidates.isNotEmpty,
+                                        hint: _measureHint,
+                                      ),
+                                      if (_measureFly) ...<Widget>[
+                                        const SizedBox(height: 5),
+                                        PcdMeasureFovControl(
+                                          fovDegrees:
+                                              _viewer.firstPersonFovDegrees,
+                                          onDecrease: () =>
+                                              _changeMeasureFov(-5),
+                                          onIncrease: () =>
+                                              _changeMeasureFov(5),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
                               ),
@@ -1076,45 +1090,53 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onTap: _cycleMeasureCandidate,
                                   ),
                                 ),
-                              // v0.33 free-selection mode: bottom-left pill;
-                              // label becomes 清除选区 while a region filter is
-                              // active. Selection candidates/length picking only
-                              // considers selected points.
-                              Positioned(
-                                left: 12,
-                                bottom: 10,
-                                child: CapturePillButton(
-                                  key: const ValueKey<String>('measure-region'),
-                                  label: c.hasSelection ? '清除选区' : '选区',
-                                  icon: Icons.gesture_rounded,
-                                  tone: CaptureButtonTone.surface,
-                                  height: 36,
-                                  fontSize: 12,
-                                  radius: 12,
-                                  onPressed: _measureRegionAction,
-                                ),
-                              ),
-                              // v0.33 「近看 1m」: first-person jump to ~1 m
-                              // from the candidate point set under the crosshair.
+                              // v0.34: 选区按钮在屏幕右侧中部（竖排：选区/继续选 +
+                              // 清除）；窗口打开时让位。v0.33 的「近看 1m」已按
+                              // 用户反馈移除；飞行复位移到左下（雷达下方、D-pad 左侧）。
                               if (!_measureWindowOpen)
                                 Positioned(
                                   right: 10,
-                                  bottom: 88,
-                                  child: CapturePillButton(
-                                    key: const ValueKey<String>('measure-jump'),
-                                    label: '近看 1m',
-                                    icon: Icons.zoom_in_rounded,
-                                    tone: CaptureButtonTone.surface,
-                                    height: 34,
-                                    fontSize: 11.5,
-                                    radius: 11,
-                                    onPressed: _jumpNearCrosshair,
+                                  top: 0,
+                                  bottom: 0,
+                                  child: Center(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        CapturePillButton(
+                                          key: const ValueKey<String>(
+                                            'measure-region',
+                                          ),
+                                          label: c.hasSelection ? '继续选' : '选区',
+                                          icon: Icons.gesture_rounded,
+                                          tone: CaptureButtonTone.surface,
+                                          height: 38,
+                                          fontSize: 12,
+                                          radius: 13,
+                                          onPressed: _measureRegionAction,
+                                        ),
+                                        if (c.hasSelection) ...<Widget>[
+                                          const SizedBox(height: 5),
+                                          CapturePillButton(
+                                            key: const ValueKey<String>(
+                                              'measure-region-clear',
+                                            ),
+                                            label: '清除',
+                                            icon: Icons.close_rounded,
+                                            tone: CaptureButtonTone.surface,
+                                            height: 32,
+                                            fontSize: 11.5,
+                                            radius: 11,
+                                            onPressed: _clearMeasureRegion,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              if (_measureFly && !_measureWindowOpen)
+                              if (_measureFly && !_measureSelecting)
                                 Positioned(
-                                  right: 10,
-                                  bottom: 128,
+                                  left: 12,
+                                  bottom: 10,
                                   child: CapturePillButton(
                                     key: const ValueKey<String>(
                                       'measure-fly-reset',
