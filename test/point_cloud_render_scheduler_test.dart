@@ -659,4 +659,41 @@ void main() {
       },
     );
   });
+  test(
+    'v0.32 uniformInteraction: evenly spaced subset in candidate order, not hash-random',
+    () {
+      final f = _fixture();
+      final s = PointCloudRenderScheduler();
+      // Candidate ordinal order = visible chunk order [C(8..11), A(0..4), B(5..7)]
+      // = [8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7]; budget 4 of 12.
+      final plan = s.update(
+        chunkManager: f.chunks,
+        frustum: null,
+        interacting: true,
+        interactionPointLimit: 4,
+        uniformInteraction: true,
+      );
+      expect(plan.stableSampling, isTrue);
+      expect(plan.interacting, isTrue);
+      expect(plan.submittedPointCount, 4);
+      expect(
+        plan.submittedDisplayIndices
+            .sublist(0, plan.submittedIndexCount)
+            .toList(),
+        <int>[10, 1, 4, 7],
+        reason:
+            'Bresenham stride selects every 3rd ordinal evenly (not hash order)',
+      );
+      // Static / non-uniform calls keep the P2.7 stable-hash path: the same
+      // budget must not accidentally use the uniform branch when the flag is false.
+      final stable = s.update(
+        chunkManager: f.chunks,
+        frustum: null,
+        interacting: true,
+        interactionPointLimit: 4,
+      );
+      expect(stable.submittedPointCount, 4);
+      expect(stable.interacting, isTrue);
+    },
+  );
 }

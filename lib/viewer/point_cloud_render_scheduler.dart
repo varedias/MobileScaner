@@ -195,6 +195,13 @@ class PointCloudRenderScheduler {
   ///   pass 0 for static/post frames (exact Phase 1 AABB culling semantics);
   /// * [frontierWeight] multiplies the quota weight of chunks touched by the
   ///   latest live append (frontier share); 1.0 disables the boost.
+  /// * [uniformInteraction] (v0.32 post-result viewer): while [interacting]
+  ///   and candidates exceed the budget, submit an **evenly spaced
+  ///   (Bresenham) subset in arrival order** instead of the stable hash
+  ///   quotas. P2.7's hash quota gives temporal stability but looks like a
+  ///   random sparse pattern while orbiting the post-view; evenly spaced
+  ///   sampling keeps the thinned cloud uniform. Static frames are unaffected
+  ///   (post static submits everything when it fits the budget).
   ViewerRenderPlan update({
     required ChunkManager? chunkManager,
     required ViewerFrustum? frustum,
@@ -204,6 +211,7 @@ class PointCloudRenderScheduler {
     Uint8List? selectedMask,
     int visibilityHoldFrames = 0,
     double frontierWeight = kViewerLiveFrontierWeight,
+    bool uniformInteraction = false,
   }) {
     plan.generation++;
     if (chunkManager == null || chunkManager.chunks.isEmpty) {
@@ -359,6 +367,39 @@ class PointCloudRenderScheduler {
         }
         _stickyQuota[chunkIndex] = _candidateCounts[p];
         _quotaFrame[chunkIndex] = _planFrame;
+      }
+    } else if (interacting && uniformInteraction) {
+      // v0.32 post-result interaction LOD: uniform (evenly spaced) thinning
+      // in candidate/arrival order. One Bresenham accumulator over the visible
+      // candidates selects exactly `limit` points spread uniformly through
+      // the ordinal sequence — no hash randomness, no clustered head/tail.
+      // Chunks are visited in `_visibleScratch` order and each chunk's
+      // `displayIndices` is arrival order, so the thinned cloud keeps an even
+      // spatial rhythm while the camera moves. This path is transient: once
+      // the gesture ends, the post static plan submits ALL visible points.
+      var accumulator = 0;
+      for (var p = 0; p < visCount; p++) {
+        final chunkIndex = _visibleScratch[p];
+        final indices = chunks[chunkIndex].displayIndices;
+        if (mask == null) {
+          for (var j = 0; j < indices.length; j++) {
+            accumulator += limit;
+            if (accumulator >= candidates) {
+              accumulator -= candidates;
+              submitted[submittedCount++] = indices[j];
+            }
+          }
+        } else {
+          for (var j = 0; j < indices.length; j++) {
+            final index = indices[j];
+            if (mask[index] == 0) continue;
+            accumulator += limit;
+            if (accumulator >= candidates) {
+              accumulator -= candidates;
+              submitted[submittedCount++] = index;
+            }
+          }
+        }
       }
     } else {
       // P2.7 sticky world-cell quotas (prefixes of each chunk's stable hash

@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配）
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -205,6 +205,14 @@
 - **测试**：+1（v0.31 事后查看器）→ **406 pass**；PCD 27、live 34、measure 6 更新后全过；analyze clean；format 116 files 0 changed；证据 `docs/evidence/phase2/p2-13-post-view-separation/`。
 - **限制**：静态全量在 111k/509k/1M 的真机帧时/内存未测（用户要求最完整；若过大可后续加开关/上限）；不关闭视锥剔除；冻结锚定首次/切模式相机；live 25k/动态颜色/fade 未变。
 
+### 3.12 v0.32 — 事后交互均匀稀疏；测量紧凑 HUD/悬浮窗/选点 FAB；雷达左上；漫游速度可调
+
+- **均匀稀疏**：`uniformInteraction`（仅 postViewMode）→ 交互超预算时 Bresenham 在候选到达顺序上等间距选恰好 limit 个；替代 hash 配额（不再随机散点；26k→25k 不再只剩一半）；静态全量、松手恢复全量、live 仍 hash。新增 scheduler 单测（12 候选/4 → `[10,1,4,7]`）+ 事后测试恰好 25,000 且保持到达顺序。
+- **测量 UI 紧凑化**：默认隐藏大面板；左上雷达/放大镜（r=38）；顶部状态胶囊 `第 1 点 · 候选 1/2` + 短提示；右上结果/窗口胶囊（`长度 1 · 5.000 m`）；右下独立 68px 选点 FAB（多候选左侧「换一个」）；小悬浮测量窗（≤270×232，右上，默认隐藏；点胶囊开、× 收、切相机自动收），内容只留长度/吸附/相机/结果详情/撤销/清空/退出/记录；**移除全部说明段落、脚注和角度/面积/体积/截面占位**；提示缩短。测量入口/Focus/工具在测量时仍隐藏，退出恢复。
+- **漫游速度**：基准 2.0m/s；1×/2×/4×/8×，默认 2×≈4.0m/s（原 1.64）；`measure-fly-speed` 循环（`2×→4×→8×→1×`）；精调 0.15×；飞控 left:100 避开左上雷达；复位胶囊在选点上方；窗口打开时隐藏胶囊/复位。
+- **测试**：+1 scheduler；measure 6 重写/更新；全量 **407 pass**；analyze clean；format 116 files 0 changed；证据 `p2-14-uniform-thinning-compact-measure/`。
+- **限制**：未真机测手势/观感/性能；均匀为候选顺序等间距（非屏幕空间 tile）；live 交互仍 hash；说明文字已精简但教程模式未做。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -244,7 +252,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **406 tests all pass**（405 + v0.31 post-view 1 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **407 tests all pass**（406 + v0.32 scheduler 均匀采样 1 项；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -277,6 +285,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **测量/事后查看 v0.32**：小悬浮窗/选点 FAB/雷达左上/速度档未真机验证；均匀采样为候选顺序；live 交互仍 hash；说明已精简、教程未做。
 - **事后查看 v0.31**：完整静态=全部视锥可见点（屏外点转动即现）；未真机测 509k/1M 静态全量；颜色冻结锚定首次/切模式相机；live 渲染未变；适配 UI 已移除、resetView API 保留。
 - **选点/测量 v0.30**：仅两点长度；记录仅会话内（未持久化/导出）；测量进入关 Focus/清选区，退出不恢复；未做平面/边缘吸附/端点拖动/桌面 WASD；放大镜仅半径内候选；候选 90ms 防抖；未真机验证/无截图；1M 级候选耗时未基准。
 - **快速出 PCD v0.29**：仅录包；8× 已禁用改为 2× + 停止前排空（仍需真机复测）；取消保留部分 PCD；进度为回放发送包数；实时采集不在范围；无截图。

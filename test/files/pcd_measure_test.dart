@@ -126,10 +126,37 @@ Future<_Harness> _pumpViewer(
 Future<void> _openMeasure(WidgetTester tester) async {
   await _tapKey(tester, 'pcd-viewer-measure');
   await tester.pump(const Duration(milliseconds: 160));
+  // v0.32: compact HUD — big window hidden by default; radar/status/选点 FAB
+  // and the top-right result/window pill are the default measurement chrome.
+  expect(_k('pcd-measure-window'), findsNothing);
+  expect(_k('pcd-measure-panel'), findsNothing);
+  expect(_k('pcd-measure-overlay'), findsOneWidget);
+  expect(_k('measure-window-toggle'), findsOneWidget);
+  expect(_k('measure-confirm'), findsOneWidget);
+  expect(_k('measure-step'), findsOneWidget);
+  expect(_k('measure-candidate'), findsOneWidget);
+  expect(find.text('测量'), findsWidgets);
+}
+
+/// Opens the small floating measurement window from the top-right pill.
+Future<void> _openMeasureWindow(WidgetTester tester) async {
+  if (_k('pcd-measure-window').evaluate().isNotEmpty) return;
+  expect(_k('measure-window-toggle'), findsOneWidget);
+  await _tapKey(tester, 'measure-window-toggle');
+  await tester.pump(const Duration(milliseconds: 120));
   expect(_k('pcd-measure-window'), findsOneWidget);
   expect(_k('pcd-measure-panel'), findsOneWidget);
-  expect(_k('pcd-measure-overlay'), findsOneWidget);
-  expect(find.text('测量'), findsWidgets);
+  expect(_k('measure-window-toggle'), findsNothing);
+  expect(_k('measure-window-close'), findsOneWidget);
+}
+
+/// Collapses the floating measurement window back to the top-right pill.
+Future<void> _closeMeasureWindow(WidgetTester tester) async {
+  if (_k('pcd-measure-window').evaluate().isEmpty) return;
+  await _tapKey(tester, 'measure-window-close');
+  await tester.pump(const Duration(milliseconds: 120));
+  expect(_k('pcd-measure-window'), findsNothing);
+  expect(_k('measure-window-toggle'), findsOneWidget);
 }
 
 /// Uses the existing double-tap pivot picker to place [source] exactly at the
@@ -160,7 +187,7 @@ Future<void> _pivotTo(
 
 void main() {
   testWidgets(
-    'v0.30 测量：准星磁吸候选 → 两点 5.000m → 第二组 2.236m（水平/高差/坡度）→ 删除/清空 → 退出恢复工具与 Focus',
+    'v0.32 测量：紧凑 HUD + 小悬浮窗（默认隐藏）→ 两点 5.000m → 2.236m → 删除/清空/撤销 → 退出恢复工具与 Focus',
     (tester) async {
       final a = vm.Vector3(0, 0, 0);
       final b = vm.Vector3(3, 4, 0);
@@ -175,27 +202,47 @@ void main() {
       final controller = h.controller;
 
       await _openMeasure(tester);
-      expect(_k('measure-tool-length'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey<String>('measure-tool-angle')),
-        findsOneWidget,
-      );
-      expect(_k('measure-camera-orbit'), findsOneWidget);
-      expect(_k('measure-camera-fly'), findsOneWidget);
+      // Default: clean canvas — big window/panel hidden; no tool strip/camera
+      // chips/snap in the HUD; only radar(top-left), status pill, result pill,
+      // and the separate 选点 FAB (+ 换一个 only when multiple candidates).
+      expect(_k('measure-tool-length'), findsNothing);
+      expect(_k('measure-camera-orbit'), findsNothing);
+      expect(_k('measure-snap'), findsNothing);
+      expect(_k('measure-undo'), findsNothing);
+      expect(find.text('选点'), findsOneWidget);
       expect(_k('measure-confirm'), findsOneWidget);
-      expect(_k('measure-snap'), findsOneWidget);
+      expect(_k('measure-window-toggle'), findsOneWidget);
       // Focus bar / normal tools are hidden while measuring.
       expect(_k('viewer-focus-toggle'), findsNothing);
       expect(_k('pcd-viewer-fit'), findsNothing);
       expect(_k('pcd-viewer-measure'), findsNothing);
       // Initial cloud has A at the origin (screen centre) → candidate exists.
       expect(_k('measure-step'), findsOneWidget);
-      expect(_text(tester, 'measure-step'), '第 1 点 / 共 2 点');
+      expect(_text(tester, 'measure-step'), '第 1 点');
       expect(_text(tester, 'measure-candidate'), contains('候选'));
+
+      // --- Open the small floating window on demand -------------------------
+      await _openMeasureWindow(tester);
+      expect(_k('measure-tool-length'), findsOneWidget);
+      expect(_k('measure-tool-angle'), findsNothing);
+      expect(_k('measure-tool-area'), findsNothing);
+      expect(_k('measure-tool-volume'), findsNothing);
+      expect(_k('measure-tool-section'), findsNothing);
+      expect(_k('measure-camera-orbit'), findsOneWidget);
+      expect(_k('measure-camera-fly'), findsOneWidget);
+      expect(_k('measure-snap'), findsOneWidget);
+      expect(_k('measure-undo'), findsOneWidget);
+      expect(_k('measure-clear'), findsOneWidget);
+      expect(_k('measure-exit'), findsOneWidget);
+      // Close/reopen works; hidden by default again.
+      await _closeMeasureWindow(tester);
+      expect(_k('measure-tool-length'), findsNothing);
+      expect(_k('measure-window-toggle'), findsOneWidget);
+      await _openMeasureWindow(tester);
 
       // --- First measurement: A(0,0,0) → B(3,4,0) = 5.000 m ---------------
       await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
+      expect(_text(tester, 'measure-step'), '第 2 点');
       expect(_k('measure-record-1'), findsNothing);
       await _pivotTo(tester, controller, b);
       await _tapKey(tester, 'measure-confirm');
@@ -204,14 +251,13 @@ void main() {
       expect(_text(tester, 'measure-result-value'), '5.000 m');
       expect(_text(tester, 'measure-result-detail'), contains('水平 5.000 m'));
       expect(_text(tester, 'measure-result-detail'), contains('高差 +0.000 m'));
-      expect(_text(tester, 'measure-step'), '第 1 点 / 共 2 点');
-      // Overlay still present with a completed record; no candidate-dependent crash.
+      expect(_text(tester, 'measure-step'), '第 1 点');
       expect(_k('pcd-measure-overlay'), findsOneWidget);
 
       // --- Second measurement: C(1,0,2) → A(0,0,0) = sqrt(5) ≈ 2.236 m -----
       await _pivotTo(tester, controller, c);
       await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
+      expect(_text(tester, 'measure-step'), '第 2 点');
       await _pivotTo(tester, controller, a);
       await _tapKey(tester, 'measure-confirm');
       expect(_k('measure-record-2'), findsOneWidget);
@@ -222,14 +268,14 @@ void main() {
         '水平 1.000 m · 高差 -2.000 m · 坡度 -200.0%',
       );
 
-      // --- Snap radius cycles 标准 16 → 宽松 26 → 精确 8 → 标准 16 --------
-      expect(find.text('吸附：标准 16px'), findsOneWidget);
+      // --- Snap radius cycles 16 → 26 → 8 → 16 px (compact label) ---------
+      expect(find.text('吸附 16px'), findsOneWidget);
       await _tapKey(tester, 'measure-snap');
-      expect(find.text('吸附：宽松 26px'), findsOneWidget);
+      expect(find.text('吸附 26px'), findsOneWidget);
       await _tapKey(tester, 'measure-snap');
-      expect(find.text('吸附：精确 8px'), findsOneWidget);
+      expect(find.text('吸附 8px'), findsOneWidget);
       await _tapKey(tester, 'measure-snap');
-      expect(find.text('吸附：标准 16px'), findsOneWidget);
+      expect(find.text('吸附 16px'), findsOneWidget);
 
       // --- Delete one record / clear all -----------------------------------
       await _tapKey(tester, 'measure-record-delete-2');
@@ -238,21 +284,24 @@ void main() {
       await _tapKey(tester, 'measure-clear');
       expect(_k('measure-record-1'), findsNothing);
       expect(_k('measure-result-value'), findsNothing);
+      expect(_k('measure-result-name'), findsNothing);
       expect(_k('measure-empty'), findsOneWidget);
-      expect(_text(tester, 'measure-step'), '第 1 点 / 共 2 点');
+      expect(_text(tester, 'measure-step'), '第 1 点');
 
       // --- Undo in-progress point -----------------------------------------
       await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
+      expect(_text(tester, 'measure-step'), '第 2 点');
       await _tapKey(tester, 'measure-undo');
-      expect(_text(tester, 'measure-step'), '第 1 点 / 共 2 点');
-      // 选点 with a real candidate but identical draft/point is covered below via quick flow.
-      await _tapKey(tester, 'measure-undo'); // no-op safe when nothing to undo
+      expect(_text(tester, 'measure-step'), '第 1 点');
+      await _tapKey(tester, 'measure-undo'); // safe no-op when nothing to undo
 
-      // --- Exit restores normal viewer chrome -------------------------------
-      await _tapKey(tester, 'overlay-close');
+      // --- Exit from the floating window restores normal viewer chrome -----
+      await _tapKey(tester, 'measure-exit');
+      await tester.pump(const Duration(milliseconds: 120));
       expect(_k('pcd-measure-window'), findsNothing);
       expect(_k('pcd-measure-overlay'), findsNothing);
+      expect(_k('measure-confirm'), findsNothing);
+      expect(_k('measure-window-toggle'), findsNothing);
       expect(_k('pcd-viewer-measure'), findsOneWidget);
       expect(_k('viewer-focus-toggle'), findsOneWidget);
       expect(_k('pcd-viewer-fit'), findsNothing, reason: '适配 removed v0.31');
@@ -279,20 +328,22 @@ void main() {
     final controller = h.controller;
     await _openMeasure(tester);
     await tester.pump(const Duration(milliseconds: 160));
-    expect(_text(tester, 'measure-candidate'), contains('未对准点'));
+    expect(_text(tester, 'measure-candidate'), contains('未对准'));
     expect(_k('measure-confirm'), findsOneWidget);
 
     await _tapKey(tester, 'measure-confirm');
     expect(_k('measure-hint'), findsOneWidget);
-    expect(_text(tester, 'measure-hint'), contains('准星附近没有点'));
+    expect(_text(tester, 'measure-hint'), '无候选点');
     expect(_k('measure-record-1'), findsNothing);
-    expect(_text(tester, 'measure-step'), '第 1 点 / 共 2 点');
-    expect(_k('measure-empty'), findsOneWidget);
+    expect(_text(tester, 'measure-step'), '第 1 点');
+    // Floating window stays hidden; no record/result is created.
+    expect(_k('pcd-measure-window'), findsNothing);
+    expect(_k('measure-result-value'), findsNothing);
 
     // Move the crosshair onto a real point → magnet finds it.
     await _pivotTo(tester, controller, vm.Vector3(6, 6, 0));
     await _tapKey(tester, 'measure-confirm');
-    expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
+    expect(_text(tester, 'measure-step'), '第 2 点');
     expect(_k('measure-hint'), findsNothing);
     expect(controller.freeFlyActive, isFalse);
     expect(tester.takeException(), isNull);
@@ -340,7 +391,7 @@ void main() {
       up: controller.upSource,
     ).label;
     await _tapKey(tester, 'measure-confirm');
-    expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
+    expect(_text(tester, 'measure-step'), '第 2 点');
     await _pivotTo(tester, controller, b);
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-result-value'), expected);
@@ -348,7 +399,9 @@ void main() {
     await _flushSnackBars(tester);
   });
 
-  testWidgets('v0.30 测量浮窗 800×360 + 1.3× 字体：环绕与漫游控件、选点面板不溢出', (tester) async {
+  testWidgets('v0.32 紧凑测量 HUD / 小悬浮窗 800×360 + 1.3× 字体：默认隐藏、按需打开、不溢出', (
+    tester,
+  ) async {
     final h = await _pumpViewer(tester, <List<double>>[
       <double>[0, 0, 0],
       <double>[3, 4, 0],
@@ -359,21 +412,46 @@ void main() {
     await tester.pump(const Duration(milliseconds: 160));
     expect(tester.takeException(), isNull);
     expect(_k('measure-confirm'), findsOneWidget);
+    expect(_k('measure-window-toggle'), findsOneWidget);
+    expect(_k('pcd-measure-window'), findsNothing);
+
+    // Float window on demand: compact card, not a full-height side panel.
+    await _openMeasureWindow(tester);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.takeException(), isNull);
+    expect(_k('pcd-measure-window'), findsOneWidget);
+    expect(_k('measure-camera-fly'), findsOneWidget);
+    final winRect = tester.getRect(_k('pcd-measure-window'));
+    expect(winRect.width, lessThanOrEqualTo(280));
+    expect(winRect.height, lessThan(260));
+
+    // 漫游: switching camera closes the window, D-pad + speed + reset appear.
     await _tapKey(tester, 'measure-camera-fly');
     expect(h.controller.freeFlyActive, isTrue);
     await tester.pump(const Duration(milliseconds: 160));
+    expect(_k('pcd-measure-window'), findsNothing);
+    expect(_k('measure-window-toggle'), findsOneWidget);
     expect(_k('measure-look-area'), findsOneWidget);
     expect(_k('measure-fly-forward'), findsOneWidget);
+    expect(_k('measure-fly-speed'), findsOneWidget);
+    expect(_k('measure-fly-reset'), findsOneWidget);
     expect(tester.takeException(), isNull);
+
+    // Back to orbit: reopen window to switch; it auto-closes; exit from window.
+    await _openMeasureWindow(tester);
     await _tapKey(tester, 'measure-camera-orbit');
     expect(h.controller.freeFlyActive, isFalse);
+    expect(_k('pcd-measure-window'), findsNothing);
     expect(tester.takeException(), isNull);
-    await _tapKey(tester, 'overlay-close');
+    await _openMeasureWindow(tester);
+    await _tapKey(tester, 'measure-exit');
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
 
-  testWidgets('v0.30 漫游飞行：进入/方向键连续移动/拖动转向/精调小步/复位/环绕切换与退出恢复', (tester) async {
+  testWidgets('v0.32 漫游飞行：速度档位可调（2×默认→4×→8×→1×）/连续移动/拖动转向/精调/复位/环绕与退出', (
+    tester,
+  ) async {
     final h = await _pumpViewer(tester, <List<double>>[
       <double>[0, 0, 0],
       <double>[3, 4, 0],
@@ -387,8 +465,13 @@ void main() {
     expect(_k('measure-look-area'), findsNothing);
     expect(_k('measure-fly-forward'), findsNothing);
 
+    // Window opens on demand; choosing 漫游 auto-closes the window so the
+    // canvas keeps only radar/status/选点 + D-pad/speed/reset.
+    await _openMeasureWindow(tester);
     await _tapKey(tester, 'measure-camera-fly');
     expect(controller.freeFlyActive, isTrue);
+    expect(_k('pcd-measure-window'), findsNothing);
+    expect(_k('measure-window-toggle'), findsOneWidget);
     expect(_k('measure-look-area'), findsOneWidget);
     expect(_k('measure-fly-forward'), findsOneWidget);
     expect(_k('measure-fly-back'), findsOneWidget);
@@ -397,12 +480,38 @@ void main() {
     expect(_k('measure-fly-up'), findsOneWidget);
     expect(_k('measure-fly-down'), findsOneWidget);
     expect(_k('measure-fly-fine'), findsOneWidget);
+    expect(_k('measure-fly-speed'), findsOneWidget);
     expect(_k('measure-fly-reset'), findsOneWidget);
-    expect(find.text('漫游飞行'), findsOneWidget);
+    expect(_text(tester, 'measure-fly-speed-value'), '2×');
     await tester.pump(const Duration(milliseconds: 160));
 
     final start = vm.Vector3.copy(controller.freeFlyPositionViewer);
     final startYaw = controller.freeFlyYawDegrees;
+
+    // Default 2× speed single tap (0.22 m) vs pressed speed 4× single tap.
+    await tester.tap(_k('measure-fly-forward'));
+    await tester.pump(const Duration(milliseconds: 80));
+    final coarse2x = (controller.freeFlyPositionViewer - start).length;
+    expect(coarse2x, greaterThan(0.15));
+    await _tapKey(tester, 'measure-fly-speed');
+    expect(_text(tester, 'measure-fly-speed-value'), '4×');
+    await _tapKey(tester, 'measure-fly-reset');
+    await tester.tap(_k('measure-fly-forward'));
+    await tester.pump(const Duration(milliseconds: 80));
+    final coarse4x = (controller.freeFlyPositionViewer - start).length;
+    expect(
+      coarse4x,
+      greaterThan(coarse2x * 1.7),
+      reason: 'speed 4× must move ~2× the default 2× step',
+    );
+    // Cycle 4× → 8× → 1× → 2× (wraps, adjustable both faster and slower).
+    await _tapKey(tester, 'measure-fly-speed');
+    expect(_text(tester, 'measure-fly-speed-value'), '8×');
+    await _tapKey(tester, 'measure-fly-speed');
+    expect(_text(tester, 'measure-fly-speed-value'), '1×');
+    await _tapKey(tester, 'measure-fly-speed');
+    expect(_text(tester, 'measure-fly-speed-value'), '2×');
+    await _tapKey(tester, 'measure-fly-reset');
 
     // Hold 前进: tapDown starts moving + timer repeats; release stops.
     final fwd = _k('measure-fly-forward');
@@ -413,8 +522,8 @@ void main() {
     final moved = controller.freeFlyPositionViewer - start;
     expect(
       moved.length,
-      greaterThan(0.15),
-      reason: 'holding 前进 should move the fly camera',
+      greaterThan(0.5),
+      reason: 'holding 前进 at default 2× should move the fly camera',
     );
     final afterForward = vm.Vector3.copy(controller.freeFlyPositionViewer);
     await tester.pump(const Duration(milliseconds: 200));
@@ -440,39 +549,41 @@ void main() {
     expect((controller.freeFlyPositionViewer - start).length, lessThan(1e-6));
     expect(controller.freeFlyYawDegrees, closeTo(startYaw, 1e-6));
 
-    // Coarse single tap vs 精调 single tap: fine step is much smaller.
-    await tester.tap(_k('measure-fly-forward'));
-    await tester.pump(const Duration(milliseconds: 80));
-    final coarse = (controller.freeFlyPositionViewer - start).length;
-    expect(coarse, greaterThan(0.05));
-    await _tapKey(tester, 'measure-fly-reset');
+    // 精调: much smaller single-tap step than the default coarse tap.
     await tester.tap(_k('measure-fly-fine'));
     await tester.pump(const Duration(milliseconds: 60));
     await tester.tap(_k('measure-fly-forward'));
     await tester.pump(const Duration(milliseconds: 80));
     final fine = (controller.freeFlyPositionViewer - start).length;
     expect(fine, greaterThan(0));
-    expect(fine, lessThan(coarse * 0.5), reason: '精调 must move much less');
+    expect(fine, lessThan(coarse2x * 0.5), reason: '精调 must move much less');
 
     // Crosshair still selects in fly mode (candidate appears after settle).
     await _tapKey(tester, 'measure-fly-reset');
     await tester.pump(const Duration(milliseconds: 180));
     expect(_text(tester, 'measure-candidate'), contains('候选'));
     await _tapKey(tester, 'measure-confirm');
-    expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
+    expect(_text(tester, 'measure-step'), '第 2 点');
 
-    // Back to orbit: fly camera released; crosshair selection still works.
+    // Back to orbit: reopen the small window; switching auto-closes it.
+    await _openMeasureWindow(tester);
     await _tapKey(tester, 'measure-camera-orbit');
     expect(controller.freeFlyActive, isFalse);
+    expect(_k('pcd-measure-window'), findsNothing);
     expect(_k('measure-look-area'), findsNothing);
     await tester.pump(const Duration(milliseconds: 160));
-    expect(_text(tester, 'measure-step'), '第 2 点 / 共 2 点');
-    await _tapKey(tester, 'overlay-close');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    // Exit measurement from the compact window.
+    await _openMeasureWindow(tester);
+    await _tapKey(tester, 'measure-exit');
     expect(_k('pcd-measure-window'), findsNothing);
+    expect(_k('pcd-measure-overlay'), findsNothing);
+    expect(_k('measure-confirm'), findsNothing);
     expect(_k('viewer-focus-toggle'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
+
   testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
     tester,
   ) async {
@@ -538,11 +649,26 @@ void main() {
     await tester.pump();
     expect(c.isInteracting, isTrue);
     expect(c.isRenderLodActive, isTrue);
-    expect(
-      c.submittedPointCount,
-      lessThanOrEqualTo(kViewerInteractionPointLimit),
-    );
+    expect(c.submittedPointCount, kViewerInteractionPointLimit);
     expect(c.submittedPointCount, lessThan(c.displayPointCount));
+    // v0.32: interaction thinning is uniform (evenly spaced in candidate
+    // order), not P2.7 hash-random. Selected indices stay in arrival order
+    // (hash quotas scramble them) and fill exactly the 25k budget.
+    final plan = c.debugRenderPlan;
+    final selected = plan.submittedDisplayIndices
+        .sublist(0, plan.submittedIndexCount)
+        .toList();
+    expect(selected.length, kViewerInteractionPointLimit);
+    var increasingPairs = 0;
+    for (var i = 1; i < selected.length; i++) {
+      if (selected[i] > selected[i - 1]) increasingPairs++;
+    }
+    expect(
+      increasingPairs,
+      greaterThan(selected.length * 3 ~/ 4),
+      reason:
+          'uniform selection preserves arrival order; hash quota scrambles it',
+    );
     // Colour buffer still frozen during the gesture.
     expect(List<int>.of(c.debugDynamicColorBuffer!), before);
 

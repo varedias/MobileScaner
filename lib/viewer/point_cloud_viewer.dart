@@ -2223,6 +2223,10 @@ class PointCloudViewerController extends ChangeNotifier {
           ? kViewerLiveChunkVisibilityHoldFrames
           : 0,
       frontierWeight: kViewerLiveFrontierWeight,
+      // v0.32 post-result viewer: while gesturing use evenly spaced (uniform)
+      // thinning rather than P2.7's stable-hash quota (which reads as random
+      // sparse points while orbiting). Live (postViewMode=false) is unchanged.
+      uniformInteraction: _postViewMode,
     );
   }
 

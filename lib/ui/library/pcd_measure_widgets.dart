@@ -315,9 +315,10 @@ class _MeasureOverlayPainter extends CustomPainter {
     );
     canvas.drawCircle(center, 1.4, Paint()..color = crossColor);
 
-    // Magnifier loupe (left of the crosshair): real candidates enlarged ~3.2×.
-    const r = 43.0;
-    final lc = Offset(math.max(r + 8, center.dx - 92), center.dy);
+    // 雷达/放大镜：固定在画布左上角（用户 2026-12-27：选点雷达图放左上角）。
+    // 显示准星附近真实候选点，3.2× 放大；不再贴着准星左侧。
+    const r = 38.0;
+    const lc = Offset(r + 10, r + 10);
     if (lc.dx - r >= 0 && lc.dx + r <= size.width && lc.dy - r >= 0) {
       canvas.drawCircle(lc, r + 2, Paint()..color = const Color(0xCC0B1220));
       canvas.drawCircle(
@@ -386,444 +387,457 @@ class _MeasureOverlayPainter extends CustomPainter {
   bool shouldRepaint(covariant _MeasureOverlayPainter oldDelegate) => true;
 }
 
-/// Content of the right-docked 「测量」 floating window (`OverlayPanel` supplies
-/// header/close). Only two-point 长度 is active; other tool chips are disabled
-/// placeholders for later phases.
+/// v0.32 compact content of the floating 「测量」 window (window itself is a
+/// small floating card toggled from the top-right pill; hidden by default).
+/// Core only: current length tool, snap, camera mode, latest detail, undo/clear/
+/// exit and records. No explanatory paragraphs, no disabled placeholder tools.
 class PcdMeasurePanel extends StatelessWidget {
   const PcdMeasurePanel({
     super.key,
     required this.flyMode,
     required this.draft,
     required this.records,
-    required this.candidates,
-    required this.candidateIndex,
     required this.snapRadius,
-    required this.hint,
-    required this.previewLabel,
     required this.onCameraMode,
-    required this.onConfirm,
-    required this.onCycle,
     required this.onUndo,
     required this.onClear,
     required this.onSnapCycle,
     required this.onDeleteRecord,
+    required this.onExit,
   });
 
   final bool flyMode;
   final List<vm.Vector3> draft;
   final List<LengthRecord> records;
-  final List<ViewerPickCandidate> candidates;
-  final int candidateIndex;
   final int snapRadius;
-  final String? hint;
-  final String? previewLabel;
   final ValueChanged<bool> onCameraMode;
-  final VoidCallback onConfirm;
-  final VoidCallback onCycle;
   final VoidCallback onUndo;
   final VoidCallback onClear;
   final VoidCallback onSnapCycle;
   final ValueChanged<int> onDeleteRecord;
-
-  String _snapLabel(int r) => switch (r) {
-    8 => '精确 8px',
-    26 => '宽松 26px',
-    _ => '标准 16px',
-  };
+  final VoidCallback onExit;
 
   @override
   Widget build(BuildContext context) {
-    final hasCand = candidates.isNotEmpty;
-    final idx = candidates.isEmpty
-        ? 0
-        : candidateIndex.clamp(0, candidates.length - 1);
-    final cand = hasCand ? candidates[idx] : null;
-    final candidateText = cand == null
-        ? '未对准点 · 请靠近或转向'
-        : '候选 ${idx + 1}/${candidates.length} · 距准星 ${cand.screenDistance.toStringAsFixed(1)} px';
-    final stepText = draft.isEmpty ? '第 1 点 / 共 2 点' : '第 2 点 / 共 2 点';
     final latest = records.isEmpty ? null : records.last;
+    final canUndo = draft.isNotEmpty || records.isNotEmpty;
     return SingleChildScrollView(
       key: const ValueKey<String>('pcd-measure-panel'),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const Wrap(
-            spacing: 6,
-            runSpacing: 6,
+          Row(
             children: <Widget>[
-              _ToolChip(
-                key: ValueKey<String>('measure-tool-length'),
-                label: '长度',
-                icon: Icons.straighten_rounded,
-                selected: true,
+              Container(
+                key: const ValueKey<String>('measure-tool-length'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: PtColors.accentSurface,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.straighten_rounded,
+                      size: 15,
+                      color: PtColors.accent,
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      '长度',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: PtColors.accent,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              _ToolChip(
-                key: ValueKey<String>('measure-tool-angle'),
-                label: '角度',
-                icon: Icons.architecture_rounded,
+              const Spacer(),
+              TextButton(
+                key: const ValueKey<String>('measure-snap'),
+                onPressed: onSnapCycle,
+                style: TextButton.styleFrom(
+                  foregroundColor: PtColors.textSoft,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  '吸附 ${snapRadius}px',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
-              _ToolChip(
-                key: ValueKey<String>('measure-tool-area'),
-                label: '面积',
-                icon: Icons.crop_square_rounded,
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _ModeButton(
+                  key: const ValueKey<String>('measure-camera-orbit'),
+                  label: '环绕',
+                  icon: Icons.threed_rotation_rounded,
+                  selected: !flyMode,
+                  onTap: () => onCameraMode(false),
+                ),
               ),
-              _ToolChip(
-                key: ValueKey<String>('measure-tool-volume'),
-                label: '体积',
-                icon: Icons.view_in_ar_rounded,
-              ),
-              _ToolChip(
-                key: ValueKey<String>('measure-tool-section'),
-                label: '截面',
-                icon: Icons.content_cut_rounded,
+              const SizedBox(width: 6),
+              Expanded(
+                child: _ModeButton(
+                  key: const ValueKey<String>('measure-camera-fly'),
+                  label: '漫游',
+                  icon: Icons.flight_takeoff_rounded,
+                  selected: flyMode,
+                  onTap: () => onCameraMode(true),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: PtColors.surfaceRaised,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PtColors.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: _ModeButton(
-                        key: const ValueKey<String>('measure-camera-orbit'),
-                        label: '环绕准星',
-                        icon: Icons.threed_rotation_rounded,
-                        selected: !flyMode,
-                        onTap: () => onCameraMode(false),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _ModeButton(
-                        key: const ValueKey<String>('measure-camera-fly'),
-                        label: '漫游飞行',
-                        icon: Icons.flight_takeoff_rounded,
-                        selected: flyMode,
-                        onTap: () => onCameraMode(true),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  flyMode
-                      ? '左下方向键移动 · 拖动画面转向 · ▲▼ 升降 · 可开「精调」'
-                      : '拖动旋转 · 双指缩放/平移 · 准星对准真实点后按「选点」',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    height: 1.35,
-                    color: PtColors.muted,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: <Widget>[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: PtColors.accentSurface,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        stepText,
-                        key: const ValueKey<String>('measure-step'),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: PtColors.accent,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        candidateText,
-                        key: const ValueKey<String>('measure-candidate'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: hasCand ? PtColors.accent : PtColors.muted,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (hint != null) ...<Widget>[
-                  const SizedBox(height: 5),
-                  Text(
-                    hint!,
-                    key: const ValueKey<String>('measure-hint'),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      height: 1.3,
-                      color: PtColors.warningBright,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                if (latest != null) ...<Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: <Widget>[
-                      Text(
-                        latest.name,
-                        key: const ValueKey<String>('measure-result-name'),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: PtColors.muted,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        latest.result.label,
-                        key: const ValueKey<String>('measure-result-value'),
-                        style: const TextStyle(
-                          fontSize: 23,
-                          fontWeight: FontWeight.w800,
-                          height: 1.1,
-                          color: PtColors.accent,
-                          fontFeatures: <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    latest.result.detailLabel,
-                    key: const ValueKey<String>('measure-result-detail'),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      height: 1.3,
-                      color: PtColors.textSoft,
-                    ),
-                  ),
-                ] else if (previewLabel != null) ...<Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: <Widget>[
-                      const Text(
-                        '长度预览',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: PtColors.muted,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        previewLabel!,
-                        key: const ValueKey<String>('measure-result-value'),
-                        style: const TextStyle(
-                          fontSize: 23,
-                          fontWeight: FontWeight.w800,
-                          height: 1.1,
-                          color: PtColors.accent,
-                          fontFeatures: <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  const Text(
-                    '再选第 2 点后完成测量',
-                    style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                  ),
-                ] else
-                  Text(
-                    draft.isEmpty ? '尚未选点：准星对准目标后按「选点」' : '继续选第 2 点，完成后显示长度',
-                    key: const ValueKey<String>('measure-empty'),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      height: 1.35,
-                      color: PtColors.muted,
-                    ),
-                  ),
-                const SizedBox(height: 9),
-                CapturePillButton(
-                  key: const ValueKey<String>('measure-confirm'),
-                  label: '选点',
-                  icon: Icons.gps_fixed_rounded,
-                  expand: true,
-                  height: 44,
-                  onPressed: onConfirm,
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: <Widget>[
-                    CapturePillButton(
-                      key: const ValueKey<String>('measure-cycle'),
-                      label: '换一个',
-                      icon: Icons.swap_horiz_rounded,
-                      tone: CaptureButtonTone.surface,
-                      height: 36,
-                      fontSize: 12.5,
-                      onPressed: candidates.length > 1 ? onCycle : null,
-                    ),
-                    CapturePillButton(
-                      key: const ValueKey<String>('measure-undo'),
-                      label: '撤销',
-                      icon: Icons.undo_rounded,
-                      tone: CaptureButtonTone.surface,
-                      height: 36,
-                      fontSize: 12.5,
-                      onPressed: (draft.isNotEmpty || records.isNotEmpty)
-                          ? onUndo
-                          : null,
-                    ),
-                    CapturePillButton(
-                      key: const ValueKey<String>('measure-clear'),
-                      label: '清空',
-                      icon: Icons.delete_sweep_rounded,
-                      tone: CaptureButtonTone.surface,
-                      height: 36,
-                      fontSize: 12.5,
-                      onPressed: (draft.isNotEmpty || records.isNotEmpty)
-                          ? onClear
-                          : null,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    key: const ValueKey<String>('measure-snap'),
-                    onPressed: onSnapCycle,
-                    style: TextButton.styleFrom(
-                      foregroundColor: PtColors.textSoft,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      minimumSize: const Size(0, 28),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    icon: const Icon(
-                      Icons.center_focus_strong_rounded,
-                      size: 15,
-                    ),
-                    label: Text(
-                      '吸附：${_snapLabel(snapRadius)}',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (records.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 10),
+          if (latest != null) ...<Widget>[
             Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
-                const Text(
-                  '测量记录',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: PtColors.text,
-                  ),
-                ),
-                const SizedBox(width: 5),
                 Text(
-                  '${records.length}',
+                  latest.name,
+                  key: const ValueKey<String>('measure-result-name'),
                   style: const TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                     color: PtColors.muted,
                   ),
                 ),
+                const Spacer(),
+                Text(
+                  latest.result.label,
+                  key: const ValueKey<String>('measure-result-value'),
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                    height: 1.1,
+                    color: PtColors.accent,
+                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 2),
+            Text(
+              latest.result.detailLabel,
+              key: const ValueKey<String>('measure-result-detail'),
+              style: const TextStyle(
+                fontSize: 11.5,
+                height: 1.3,
+                color: PtColors.textSoft,
+              ),
+            ),
+          ] else
+            Text(
+              draft.isEmpty ? '未选点' : '已选第 1 点',
+              key: const ValueKey<String>('measure-empty'),
+              style: const TextStyle(fontSize: 11.5, color: PtColors.muted),
+            ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              CapturePillButton(
+                key: const ValueKey<String>('measure-undo'),
+                label: '撤销',
+                icon: Icons.undo_rounded,
+                tone: CaptureButtonTone.surface,
+                height: 32,
+                fontSize: 11.5,
+                radius: 10,
+                onPressed: canUndo ? onUndo : null,
+              ),
+              CapturePillButton(
+                key: const ValueKey<String>('measure-clear'),
+                label: '清空',
+                icon: Icons.delete_sweep_rounded,
+                tone: CaptureButtonTone.surface,
+                height: 32,
+                fontSize: 11.5,
+                radius: 10,
+                onPressed: canUndo ? onClear : null,
+              ),
+              CapturePillButton(
+                key: const ValueKey<String>('measure-exit'),
+                label: '退出',
+                icon: Icons.close_rounded,
+                tone: CaptureButtonTone.surface,
+                height: 32,
+                fontSize: 11.5,
+                radius: 10,
+                onPressed: onExit,
+              ),
+            ],
+          ),
+          if (records.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
             for (final r in records.reversed.take(20))
               _RecordRow(record: r, onDelete: () => onDeleteRecord(r.id)),
           ],
-          const SizedBox(height: 8),
-          const Text(
-            '长度 = 两点间直线距离（源坐标，米）；两点可同时查看水平/高差/坡度。点云估算，非计量级。',
-            style: TextStyle(
-              fontSize: 10.5,
-              height: 1.35,
-              color: PtColors.faint,
-            ),
-          ),
         ],
       ),
     );
   }
 }
 
-class _ToolChip extends StatelessWidget {
-  const _ToolChip({
+/// v0.32 top-center floating status pill (always visible while measuring):
+/// step + candidate, plus a short one-line hint only when needed.
+class PcdMeasureStatusPill extends StatelessWidget {
+  const PcdMeasureStatusPill({
     super.key,
-    required this.label,
-    required this.icon,
-    this.selected = false,
+    required this.stepText,
+    required this.candidateText,
+    required this.hasCandidate,
+    this.hint,
   });
 
-  final String label;
-  final IconData icon;
-  final bool selected;
+  final String stepText;
+  final String candidateText;
+  final bool hasCandidate;
+  final String? hint;
 
   @override
   Widget build(BuildContext context) {
-    final fg = selected ? Colors.white : PtColors.faint;
-    return Semantics(
-      button: true,
-      enabled: selected,
-      label: selected ? '$label（当前）' : '$label（后续功能）',
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? PtColors.accent : PtColors.surface,
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(
-            color: selected ? PtColors.accent : PtColors.border,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xC70B1220),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                stepText,
+                key: const ValueKey<String>('measure-step'),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: kMeasureAccent,
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 11,
+                margin: const EdgeInsets.symmetric(horizontal: 7),
+                color: Colors.white.withValues(alpha: 0.22),
+              ),
+              Flexible(
+                child: Text(
+                  candidateText,
+                  key: const ValueKey<String>('measure-candidate'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: hasCandidate ? Colors.white : Colors.white70,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(icon, size: 14, color: fg),
-            const SizedBox(width: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                height: 1.1,
-                color: fg,
+        if (hint != null) ...<Widget>[
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: const Color(0xCC0B1220),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              hint!,
+              key: const ValueKey<String>('measure-hint'),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFFFFD166),
               ),
             ),
-          ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// v0.32 top-right floating pill: opens the compact measurement window; shows
+/// the latest result inline (`长度 1 · 5.000 m`) so the window can stay hidden.
+class PcdMeasureWindowToggle extends StatelessWidget {
+  const PcdMeasureWindowToggle({
+    super.key,
+    required this.resultName,
+    required this.resultValue,
+    required this.onTap,
+  });
+
+  final String? resultName;
+  final String? resultValue;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '打开测量窗口',
+      child: Material(
+        color: const Color(0xF2FFFFFF),
+        borderRadius: BorderRadius.circular(18),
+        elevation: 1,
+        shadowColor: Colors.black.withValues(alpha: 0.35),
+        child: InkWell(
+          key: const ValueKey<String>('measure-window-toggle'),
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Container(
+            height: 38,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Icon(
+                  Icons.straighten_rounded,
+                  size: 16,
+                  color: CaptureColors.primary,
+                ),
+                const SizedBox(width: 5),
+                if (resultValue == null)
+                  const Text(
+                    '测量',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: CaptureColors.primary,
+                    ),
+                  )
+                else ...<Widget>[
+                  Text(
+                    resultName ?? '长度',
+                    key: const ValueKey<String>('measure-result-name'),
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: CaptureColors.muted,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    resultValue!,
+                    key: const ValueKey<String>('measure-result-value'),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: CaptureColors.primary,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// v0.32 separate floating 「选点」 FAB (bottom-right, always visible while
+/// measuring). Big 68×68 hit target, cyan icon/label on primary blue.
+class PcdMeasureConfirmFab extends StatelessWidget {
+  const PcdMeasureConfirmFab({super.key, required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '选点',
+      child: Material(
+        color: CaptureColors.primary,
+        shape: const CircleBorder(),
+        elevation: 2,
+        shadowColor: Colors.black.withValues(alpha: 0.4),
+        child: InkWell(
+          key: const ValueKey<String>('measure-confirm'),
+          onTap: onPressed,
+          customBorder: const CircleBorder(),
+          child: const SizedBox(
+            width: 68,
+            height: 68,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(Icons.gps_fixed_rounded, size: 24, color: Colors.white),
+                SizedBox(height: 2),
+                Text(
+                  '选点',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// v0.32 small floating 「换一个」 button (left of 选点) shown only when the
+/// crosshair has more than one candidate.
+class PcdMeasureCycleButton extends StatelessWidget {
+  const PcdMeasureCycleButton({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '换一个候选点',
+      child: Material(
+        color: const Color(0xF2FFFFFF),
+        shape: const CircleBorder(),
+        elevation: 1,
+        shadowColor: Colors.black.withValues(alpha: 0.35),
+        child: InkWell(
+          key: const ValueKey<String>('measure-cycle'),
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: const SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(
+              Icons.swap_horiz_rounded,
+              size: 21,
+              color: CaptureColors.primary,
+            ),
+          ),
         ),
       ),
     );
@@ -957,9 +971,10 @@ class _RecordRow extends StatelessWidget {
 /// Free-fly movement intents from the touch pad.
 enum PcdFlyDirection { forward, back, left, right, up, down }
 
-/// Touch pad over the canvas while 「漫游飞行」 is active: bottom-left D-pad
-/// (前/后/左/右) + 升/降 + 精调; a reset pill at top-left. Hold to keep moving;
-/// a single tap is a small nudge. Right-side panel holds 选点/换一个/撤销.
+/// v0.32 touch pad over the canvas while 「漫游飞行」 is active: D-pad
+/// (前/后/左/右) + 升/降 + 精调 + 速度档位; positioned left of the top-left
+/// radar. Hold to keep moving; a single tap is a small nudge. The reset pill is
+/// placed by the page above the 选点 FAB.
 class PcdMeasureFlyControls extends StatelessWidget {
   const PcdMeasureFlyControls({
     super.key,
@@ -967,14 +982,16 @@ class PcdMeasureFlyControls extends StatelessWidget {
     required this.onHoldStart,
     required this.onHoldEnd,
     required this.onToggleFine,
-    required this.onReset,
+    required this.onSpeedTap,
+    required this.speedLabel,
   });
 
   final bool fine;
   final ValueChanged<PcdFlyDirection> onHoldStart;
   final VoidCallback onHoldEnd;
   final VoidCallback onToggleFine;
-  final VoidCallback onReset;
+  final VoidCallback onSpeedTap;
+  final String speedLabel;
 
   Widget _move(
     String key,
@@ -998,22 +1015,8 @@ class PcdMeasureFlyControls extends StatelessWidget {
     return Stack(
       children: <Widget>[
         Positioned(
-          left: 8,
-          top: 8,
-          child: CapturePillButton(
-            key: const ValueKey<String>('measure-fly-reset'),
-            label: '复位视角',
-            icon: Icons.my_location_rounded,
-            tone: CaptureButtonTone.surface,
-            height: 34,
-            fontSize: 11.5,
-            radius: 11,
-            onPressed: onReset,
-          ),
-        ),
-        Positioned(
-          left: 10,
-          bottom: 10,
+          left: 100,
+          bottom: 8,
           child: Container(
             padding: const EdgeInsets.all(5),
             decoration: BoxDecoration(
@@ -1026,8 +1029,8 @@ class PcdMeasureFlyControls extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
                 SizedBox(
-                  width: 126,
-                  height: 138,
+                  width: 120,
+                  height: 128,
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
@@ -1036,7 +1039,7 @@ class PcdMeasureFlyControls extends StatelessWidget {
                         PcdFlyDirection.forward,
                         Icons.keyboard_arrow_up_rounded,
                         '前进',
-                        size: 46,
+                        size: 40,
                       ),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1046,12 +1049,14 @@ class PcdMeasureFlyControls extends StatelessWidget {
                             PcdFlyDirection.left,
                             Icons.keyboard_arrow_left_rounded,
                             '左移',
+                            size: 40,
                           ),
                           _move(
                             'measure-fly-right',
                             PcdFlyDirection.right,
                             Icons.keyboard_arrow_right_rounded,
                             '右移',
+                            size: 40,
                           ),
                         ],
                       ),
@@ -1060,7 +1065,7 @@ class PcdMeasureFlyControls extends StatelessWidget {
                         PcdFlyDirection.back,
                         Icons.keyboard_arrow_down_rounded,
                         '后退',
-                        size: 46,
+                        size: 40,
                       ),
                     ],
                   ),
@@ -1074,6 +1079,7 @@ class PcdMeasureFlyControls extends StatelessWidget {
                       PcdFlyDirection.up,
                       Icons.arrow_upward_rounded,
                       '上升',
+                      size: 40,
                     ),
                     const SizedBox(height: 4),
                     _move(
@@ -1081,12 +1087,19 @@ class PcdMeasureFlyControls extends StatelessWidget {
                       PcdFlyDirection.down,
                       Icons.arrow_downward_rounded,
                       '下降',
+                      size: 40,
                     ),
                     const SizedBox(height: 4),
                     _FlyFineButton(
                       key: const ValueKey<String>('measure-fly-fine'),
                       fine: fine,
                       onTap: onToggleFine,
+                    ),
+                    const SizedBox(height: 4),
+                    _FlySpeedButton(
+                      key: const ValueKey<String>('measure-fly-speed'),
+                      label: speedLabel,
+                      onTap: onSpeedTap,
                     ),
                   ],
                 ),
@@ -1095,6 +1108,59 @@ class PcdMeasureFlyControls extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _FlySpeedButton extends StatelessWidget {
+  const _FlySpeedButton({super.key, required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '飞行速度 $label，点按切换',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          width: 52,
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.13),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              const Text(
+                '速度',
+                style: TextStyle(
+                  fontSize: 8.5,
+                  height: 1.0,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white70,
+                ),
+              ),
+              Text(
+                label,
+                key: const ValueKey<String>('measure-fly-speed-value'),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  height: 1.15,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

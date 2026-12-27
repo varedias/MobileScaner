@@ -131,6 +131,13 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   bool _measuring = false;
   bool _measureFly = false;
   bool _flyFine = false;
+  // v0.32 compact measurement HUD: the big panel is hidden by default and
+  // opens as a small floating window from the top-right result pill.
+  bool _measureWindowOpen = false;
+  // v0.32 fly speed presets (multiplier on the 0.11 m coarse step per 55 ms):
+  // 1× ≈ 2.0 m/s, 2× ≈ 4.0 m/s (default; old speed was 1.64 m/s), 4×, 8×.
+  int _flySpeedIndex = 1;
+  static const List<double> _flySpeedMultipliers = <double>[1, 2, 4, 8];
   int _measureSnapRadius = 16;
   int _nextMeasureId = 1;
   final List<vm.Vector3> _measureDraft = <vm.Vector3>[];
@@ -229,8 +236,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     setState(() {
       _panel = null;
       _measuring = true;
+      _measureWindowOpen = false;
       _measureFly = false;
       _flyFine = false;
+      _flySpeedIndex = 1;
       _measureHint = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
@@ -247,8 +256,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (_viewer.freeFlyActive) _viewer.endFreeFly();
     setState(() {
       _measuring = false;
+      _measureWindowOpen = false;
       _measureFly = false;
       _flyFine = false;
+      _flySpeedIndex = 1;
       _measureHint = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
@@ -259,6 +270,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _showMeasureHint(String text) {
     if (!mounted) return;
     setState(() => _measureHint = text);
+  }
+
+  String get _measureStepLabel => _measureDraft.isEmpty ? '第 1 点' : '第 2 点';
+
+  String get _measureCandidateLabel {
+    if (_measureCandidates.isEmpty) return '未对准';
+    final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
+    return '候选 ${i + 1}/${_measureCandidates.length}';
   }
 
   void _cycleMeasureCandidate() {
@@ -291,7 +310,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }) {
     if (_measureDraft.isNotEmpty &&
         (_measureDraft.first - source).length < 1e-6) {
-      _showMeasureHint('两点重合，请选另一个点');
+      _showMeasureHint('两点重合');
       return;
     }
     var completed = false;
@@ -325,7 +344,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (!_measuring) return;
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) {
-      _showMeasureHint('画布尚未就绪，请稍后重试');
+      _showMeasureHint('画布未就绪');
       return;
     }
     final fresh = _viewer.pickCandidatesAt(
@@ -337,7 +356,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       setState(() {
         _measureCandidates = const <ViewerPickCandidate>[];
         _measureCandidateIndex = 0;
-        _measureHint = '准星附近没有点，请靠近或转向后再选';
+        _measureHint = '无候选点';
       });
       return;
     }
@@ -360,7 +379,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       maxCandidates: 1,
     );
     if (hits.isEmpty) {
-      _showMeasureHint('轻点处没有点，请用准星对准后按「选点」');
+      _showMeasureHint('此处无点');
       return;
     }
     _addMeasurePoint(hits.first.sourcePosition);
@@ -404,12 +423,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (fly) {
       final ok = _viewer.beginFreeFly();
       if (!ok) {
-        _showMeasureHint('当前无法进入漫游（点云/画布未就绪）');
+        _showMeasureHint('无法进入漫游');
         return;
       }
       setState(() {
         _measureFly = true;
         _flyFine = false;
+        _flySpeedIndex = 1;
+        _measureWindowOpen = false;
         _measureHint = null;
         _measureCandidates = const <ViewerPickCandidate>[];
         _measureCandidateIndex = 0;
@@ -419,6 +440,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       setState(() {
         _measureFly = false;
         _flyFine = false;
+        _measureWindowOpen = false;
         _measureHint = null;
         _measureCandidates = const <ViewerPickCandidate>[];
         _measureCandidateIndex = 0;
@@ -435,7 +457,13 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   void _stepFly(PcdFlyDirection dir) {
     if (!_measureFly) return;
-    final step = _flyFine ? 0.015 : 0.09;
+    final speed =
+        _flySpeedMultipliers[_flySpeedIndex.clamp(
+          0,
+          _flySpeedMultipliers.length - 1,
+        )];
+    // 0.11 m per 55 ms ≈ 2.0 m/s at 1×; default 2× ≈ 4.0 m/s (old 1.64 m/s).
+    final step = (_flyFine ? 0.11 * 0.15 : 0.11) * speed;
     switch (dir) {
       case PcdFlyDirection.forward:
         _viewer.freeFlyMoveBy(forward: step);
@@ -477,11 +505,28 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     setState(() => _flyFine = !_flyFine);
   }
 
+  void _cycleFlySpeed() {
+    if (!_measureFly) return;
+    setState(() {
+      _flySpeedIndex = (_flySpeedIndex + 1) % _flySpeedMultipliers.length;
+    });
+  }
+
   void _resetFlyView() {
     if (!_measureFly) return;
     _stopMeasureFlyHold();
     _viewer.freeFlyResetView();
     _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _toggleMeasureWindow() {
+    if (!_measuring) return;
+    setState(() => _measureWindowOpen = !_measureWindowOpen);
+  }
+
+  void _closeMeasureWindow() {
+    if (!_measuring || !_measureWindowOpen) return;
+    setState(() => _measureWindowOpen = false);
   }
 
   // ---------------------------------------------------------------------------
@@ -844,8 +889,76 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 onHoldStart: _startMeasureFlyHold,
                                 onHoldEnd: _stopMeasureFlyHold,
                                 onToggleFine: _toggleFlyFine,
-                                onReset: _resetFlyView,
+                                onSpeedTap: _cycleFlySpeed,
+                                speedLabel:
+                                    '${_flySpeedMultipliers[_flySpeedIndex].toStringAsFixed(0)}×',
                               ),
+                            // v0.32 compact measurement HUD (no big side panel):
+                            // radar at top-left (overlay), small status pill, result/
+                            // window pill, separate 选点 FAB, optional 换一个, and a
+                            // reset pill in fly mode. The measurement window is a
+                            // small floating card hidden by default.
+                            if (_measuring) ...<Widget>[
+                              Positioned(
+                                top: 8,
+                                left: 100,
+                                right: 100,
+                                child: Center(
+                                  child: PcdMeasureStatusPill(
+                                    stepText: _measureStepLabel,
+                                    candidateText: _measureCandidateLabel,
+                                    hasCandidate: _measureCandidates.isNotEmpty,
+                                    hint: _measureHint,
+                                  ),
+                                ),
+                              ),
+                              if (!_measureWindowOpen)
+                                Positioned(
+                                  right: 10,
+                                  top: 8,
+                                  child: PcdMeasureWindowToggle(
+                                    resultName: _measureRecords.isEmpty
+                                        ? null
+                                        : _measureRecords.last.name,
+                                    resultValue: _measureRecords.isEmpty
+                                        ? null
+                                        : _measureRecords.last.result.label,
+                                    onTap: _toggleMeasureWindow,
+                                  ),
+                                ),
+                              Positioned(
+                                right: 12,
+                                bottom: 10,
+                                child: PcdMeasureConfirmFab(
+                                  onPressed: _confirmMeasurePoint,
+                                ),
+                              ),
+                              if (_measureCandidates.length > 1)
+                                Positioned(
+                                  right: 90,
+                                  bottom: 22,
+                                  child: PcdMeasureCycleButton(
+                                    onTap: _cycleMeasureCandidate,
+                                  ),
+                                ),
+                              if (_measureFly && !_measureWindowOpen)
+                                Positioned(
+                                  right: 10,
+                                  bottom: 88,
+                                  child: CapturePillButton(
+                                    key: const ValueKey<String>(
+                                      'measure-fly-reset',
+                                    ),
+                                    label: '复位',
+                                    icon: Icons.my_location_rounded,
+                                    tone: CaptureButtonTone.surface,
+                                    height: 34,
+                                    fontSize: 11.5,
+                                    radius: 11,
+                                    onPressed: _resetFlyView,
+                                  ),
+                                ),
+                            ],
                           ],
                         ),
                       ),
@@ -857,12 +970,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                       isSide: isSide,
                       insets: insets,
                     ),
-                  if (_measuring)
-                    _buildMeasureWindow(
-                      size: screen,
-                      isSide: isSide,
-                      insets: insets,
-                    ),
+                  if (_measuring && _measureWindowOpen)
+                    _buildMeasureWindow(size: screen, insets: insets),
                 ],
               );
             },
@@ -1008,75 +1117,85 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     );
   }
 
-  /// v0.30 测量浮窗：右侧停靠（与显示/工具浮窗同款 OverlayPanel 外壳）；
-  /// 非模态——画布仍可拖动/准星选点。测量模式隐藏原工具簇与 Focus 条。
-  Widget _buildMeasureWindow({
-    required Size size,
-    required bool isSide,
-    required EdgeInsets insets,
-  }) {
-    ViewerPickCandidate? activeCandidate() {
-      if (_measureCandidates.isEmpty) return null;
-      final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
-      return _measureCandidates[i];
-    }
-
-    String? previewLabel;
-    if (_measureDraft.isNotEmpty) {
-      final c = activeCandidate();
-      if (c != null) {
-        previewLabel = measurePointPair(
-          _measureDraft.first,
-          c.sourcePosition,
-          up: _viewer.upSource,
-        ).label;
-      }
-    }
-    final panel = OverlayPanel(
-      key: const ValueKey<String>('pcd-measure-window'),
-      title: '测量',
-      onBack: _exitMeasureMode,
-      onClose: _exitMeasureMode,
-      side: isSide,
-      child: PcdMeasurePanel(
-        flyMode: _measureFly,
-        draft: _measureDraft,
-        records: _measureRecords,
-        candidates: _measureCandidates,
-        candidateIndex: _measureCandidateIndex,
-        snapRadius: _measureSnapRadius,
-        hint: _measureHint,
-        previewLabel: previewLabel,
-        onCameraMode: _onMeasureCameraMode,
-        onConfirm: _confirmMeasurePoint,
-        onCycle: _cycleMeasureCandidate,
-        onUndo: _undoMeasure,
-        onClear: _clearMeasure,
-        onSnapCycle: _cycleMeasureSnap,
-        onDeleteRecord: _deleteMeasureRecord,
-      ),
-    );
-    if (isSide) {
-      final width = (size.width * 0.45).clamp(300.0, 370.0).toDouble();
-      return Positioned(
-        top: 6 + insets.top,
-        bottom: 8 + insets.bottom,
-        right: 8 + insets.right,
-        width: width,
-        child: panel,
-      );
-    }
-    final maxHeight = math.min(
-      size.height * 0.72,
-      math.max(240.0, size.height - 24),
-    );
+  /// v0.32 测量悬浮窗：小型浮动卡片（默认隐藏，右上结果胶囊点开）；非模态，
+  /// 不挡准星/雷达/选点 FAB。只保留核心：长度、吸附、相机、撤销/清空/退出、记录。
+  Widget _buildMeasureWindow({required Size size, required EdgeInsets insets}) {
+    final width = math.min(270.0, math.max(200.0, size.width - 32));
+    final maxHeight = math.min(232.0, math.max(120.0, size.height - 150));
     return Positioned(
-      left: 10 + insets.left,
-      right: 10 + insets.right,
-      bottom: 10 + insets.bottom,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: panel,
+      right: 8 + insets.right,
+      top: 52 + insets.top,
+      width: width,
+      child: Material(
+        key: const ValueKey<String>('pcd-measure-window'),
+        color: const Color(0xFFFCFDFE),
+        elevation: 6,
+        shadowColor: const Color(0x55000000),
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 4, 4),
+                child: Row(
+                  children: <Widget>[
+                    const Icon(
+                      Icons.straighten_rounded,
+                      size: 16,
+                      color: CaptureColors.primary,
+                    ),
+                    const SizedBox(width: 5),
+                    const Text(
+                      '测量',
+                      key: ValueKey<String>('measure-window-title'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: CaptureColors.text,
+                      ),
+                    ),
+                    const Spacer(),
+                    Semantics(
+                      button: true,
+                      label: '收起测量窗口',
+                      child: InkWell(
+                        key: const ValueKey<String>('measure-window-close'),
+                        onTap: _closeMeasureWindow,
+                        borderRadius: BorderRadius.circular(16),
+                        child: const SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 19,
+                            color: CaptureColors.muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: PcdMeasurePanel(
+                  flyMode: _measureFly,
+                  draft: _measureDraft,
+                  records: _measureRecords,
+                  snapRadius: _measureSnapRadius,
+                  onCameraMode: _onMeasureCameraMode,
+                  onUndo: _undoMeasure,
+                  onClear: _clearMeasure,
+                  onSnapCycle: _cycleMeasureSnap,
+                  onDeleteRecord: _deleteMeasureRecord,
+                  onExit: _exitMeasureMode,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
