@@ -259,10 +259,12 @@ void main() {
       // --- Open the small floating window on demand -------------------------
       await _openMeasureWindow(tester);
       expect(_k('measure-tool-length'), findsOneWidget);
-      expect(_k('measure-tool-angle'), findsNothing);
-      expect(_k('measure-tool-area'), findsNothing);
-      expect(_k('measure-tool-volume'), findsNothing);
-      expect(_k('measure-tool-section'), findsNothing);
+      // v0.36 G1: all five tool chips are available in the compact window.
+      expect(_k('measure-tool-angle'), findsOneWidget);
+      expect(_k('measure-tool-area'), findsOneWidget);
+      expect(_k('measure-tool-volume'), findsOneWidget);
+      expect(_k('measure-tool-section'), findsOneWidget);
+      expect(_k('measure-tool-length'), findsOneWidget);
       expect(_k('measure-camera-orbit'), findsOneWidget);
       expect(_k('measure-camera-fly'), findsOneWidget);
       expect(_k('measure-snap'), findsOneWidget);
@@ -851,6 +853,227 @@ void main() {
       expect(_k('measure-confirm'), findsNothing);
       expect(_k('measure-region'), findsNothing);
       expect(_k('viewer-focus-toggle'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _flushSnackBars(tester);
+    },
+  );
+
+  testWidgets(
+    'v0.36 G1 角度 + 面积：3 点角度 45°（补角 135°）；4 点矩形 3D/水平 12.000 m²、周长 14.000m；完成按钮闭合',
+    (tester) async {
+      final h = await _pumpViewer(tester, <List<double>>[
+        <double>[0, 0, 0],
+        <double>[1, 0, 0],
+        <double>[0, 1, 0],
+        <double>[4, 0, 0],
+        <double>[4, 3, 0],
+        <double>[0, 3, 0],
+      ]);
+      final controller = h.controller;
+      await _openMeasure(tester);
+      await tester.pump(const Duration(milliseconds: 160));
+      await _openMeasureWindow(tester);
+
+      // —— 角度：A(0,0,0) - B(1,0,0) - C(0,1,0) → 顶点 B 的夹角 45° ——
+      await _tapKey(tester, 'measure-tool-angle');
+      expect(_text(tester, 'measure-empty'), contains('未选点'));
+      await _closeMeasureWindow(tester);
+      await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-step'), '角度 2/3');
+      await _pivotTo(tester, controller, vm.Vector3(1, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-step'), '角度 3/3');
+      await _pivotTo(tester, controller, vm.Vector3(0, 1, 0));
+      await _tapKey(tester, 'measure-confirm');
+      // 完整自动完成；记录/结果在窗口内。
+      await _openMeasureWindow(tester);
+      expect(_k('measure-record-1'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '角度 1');
+      expect(_text(tester, 'measure-result-value'), '45.0°');
+      expect(_text(tester, 'measure-result-detail'), contains('补角 135.0°'));
+      expect(
+        _text(tester, 'measure-step'),
+        '角度 1/3',
+        reason: 'draft cleared after completion',
+      );
+
+      // —— 面积：4×3 矩形 A(0,0,0) B(4,0,0) C(4,3,0) D(0,3,0) ——
+      await _tapKey(tester, 'measure-tool-area');
+      await _closeMeasureWindow(tester);
+      await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      await _pivotTo(tester, controller, vm.Vector3(4, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      await _pivotTo(tester, controller, vm.Vector3(4, 3, 0));
+      await _tapKey(tester, 'measure-confirm');
+      expect(
+        _k('measure-finish'),
+        findsOneWidget,
+        reason: '≥3 points enables 完成',
+      );
+      expect(_k('measure-record-2'), findsNothing);
+      await _pivotTo(tester, controller, vm.Vector3(0, 3, 0));
+      await _tapKey(tester, 'measure-confirm');
+      await _tapKey(tester, 'measure-finish');
+      expect(
+        _k('measure-finish'),
+        findsNothing,
+        reason: 'draft cleared after 完成',
+      );
+      await _openMeasureWindow(tester);
+      expect(_k('measure-record-1'), findsOneWidget);
+      expect(_k('measure-record-2'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '面积 1');
+      expect(_text(tester, 'measure-result-value'), '12.000 m²');
+      final detail = _text(tester, 'measure-result-detail');
+      expect(detail, contains('3D 12.000 m²'));
+      expect(detail, contains('水平 12.000 m²'));
+      expect(detail, contains('周长 14.000 m'));
+      expect(_k('pcd-measure-overlay'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _flushSnackBars(tester);
+    },
+  );
+
+  testWidgets(
+    'v0.36 G1 体积：OBB≈1m³ + 高度场≈1m³（8cm/90%/覆盖）→ 选区作为范围 → 截面 X 中段≈0.5m²；内存记录',
+    (tester) async {
+      // 2m × 1m × 0.5m box: bottom grid (z=0, 0.1m) + top grid (z=0.5, 0.05m).
+      final pts = <List<double>>[];
+      for (var iy = 0; iy <= 10; iy++) {
+        for (var ix = 0; ix <= 20; ix++) {
+          pts.add(<double>[ix * 0.1, iy * 0.1, 0]);
+        }
+      }
+      for (var iy = 0; iy <= 20; iy++) {
+        for (var ix = 0; ix <= 40; ix++) {
+          pts.add(<double>[ix * 0.05, iy * 0.05, 0.5]);
+        }
+      }
+      final h = await _pumpViewer(tester, pts);
+      final controller = h.controller;
+      await _openMeasure(tester);
+      await tester.pump(const Duration(milliseconds: 160));
+      await _openMeasureWindow(tester);
+
+      double parseValue(String s) =>
+          double.parse(RegExp(r'-?[0-9]+\.[0-9]+').firstMatch(s)!.group(0)!);
+
+      // —— OBB（默认方法）————
+      await _tapKey(tester, 'measure-tool-volume');
+      expect(_k('measure-volume-obb'), findsOneWidget);
+      expect(_k('measure-volume-heightfield'), findsOneWidget);
+      expect(_text(tester, 'measure-volume-range'), startsWith('范围 全部'));
+      expect(_text(tester, 'measure-step'), 'OBB');
+      await _tapKey(tester, 'measure-calc');
+      expect(_k('measure-record-1'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '体积 1');
+      expect(
+        parseValue(_text(tester, 'measure-result-value')),
+        closeTo(1.0, 0.06),
+      );
+      expect(_text(tester, 'measure-result-value'), endsWith('m³'));
+      expect(_text(tester, 'measure-result-detail'), contains('OBB'));
+      expect(_text(tester, 'measure-result-detail'), contains('2.000'));
+      expect(_text(tester, 'measure-result-detail'), contains('1.000'));
+      expect(_text(tester, 'measure-result-detail'), contains('0.500'));
+
+      // —— 高度场：8cm / 90% / 自动基准 → ≈1 m³，覆盖 100% ——————
+      await _tapKey(tester, 'measure-volume-heightfield');
+      expect(_text(tester, 'measure-step'), '高度场');
+      expect(_k('measure-height-base-horizontal'), findsOneWidget);
+      expect(_k('measure-height-base-3pt'), findsOneWidget);
+      expect(_k('measure-height-grid-8'), findsOneWidget);
+      expect(_k('measure-height-top-90'), findsOneWidget);
+      expect(_text(tester, 'measure-height-base-value'), '自动');
+      await _tapKey(tester, 'measure-calc');
+      expect(_k('measure-record-2'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '体积 2');
+      expect(
+        parseValue(_text(tester, 'measure-result-value')),
+        closeTo(1.0, 0.08),
+      );
+      final hfDetail = _text(tester, 'measure-result-detail');
+      expect(hfDetail, contains('高度场'));
+      expect(hfDetail, contains('覆盖'));
+      expect(hfDetail, contains('8 cm'));
+      expect(hfDetail, contains('90%'));
+
+      // —— 高度场三点基准：选 3 个地面点 (0,0,0)/(2,0,0)/(0,1,0) → 同一 1m³ ——
+      await _tapKey(tester, 'measure-height-base-3pt');
+      expect(_text(tester, 'measure-step'), '基准 1/3');
+      await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-step'), '基准 2/3');
+      await _pivotTo(tester, controller, vm.Vector3(2, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-step'), '基准 3/3');
+      await _pivotTo(tester, controller, vm.Vector3(0, 1, 0));
+      await _tapKey(tester, 'measure-confirm');
+      // 三个基准点齐 → 选点 FAB 换成计算 FAB。
+      expect(_k('measure-confirm'), findsNothing);
+      expect(_k('measure-calc-fab'), findsOneWidget);
+      expect(_text(tester, 'measure-step'), '基准 3/3');
+      await _tapKey(tester, 'measure-calc-fab');
+      expect(_k('measure-record-3'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '体积 3');
+      expect(
+        parseValue(_text(tester, 'measure-result-value')),
+        closeTo(1.0, 0.08),
+      );
+      final tptDetail = _text(tester, 'measure-result-detail');
+      expect(tptDetail, contains('高度场'));
+      expect(tptDetail, contains('基准 三点'));
+      expect(tptDetail, contains('覆盖'));
+      // 切回水平基准继续（避免影响后续选区范围测试的状态）。
+      await _tapKey(tester, 'measure-height-base-horizontal');
+
+      // —— 选区作为范围：关闭窗口 → 选区 → 重开窗口 → 范围=选区 → 计算 ——
+      await _closeMeasureWindow(tester);
+      await _tapKey(tester, 'measure-region');
+      await tester.pump(const Duration(milliseconds: 120));
+      await _drawMeasureSelection(tester, halfW: 120, halfH: 90);
+      await _pumpUntil(
+        tester,
+        () => controller.hasSelection && !controller.selectionModeEnabled,
+      );
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(controller.selectedCount, greaterThan(0));
+      await _openMeasureWindow(tester);
+      final rangeText = _text(tester, 'measure-volume-range');
+      expect(rangeText, contains('选区 ${controller.selectedCount} 点'));
+      await _tapKey(tester, 'measure-volume-obb');
+      await _tapKey(tester, 'measure-calc');
+      expect(_k('measure-record-4'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '体积 4');
+      expect(_text(tester, 'measure-result-detail'), contains('OBB'));
+      // 清除选区（窗口打开时选区组隐藏 → 关窗清除）。
+      await _closeMeasureWindow(tester);
+      await _tapKey(tester, 'measure-region-clear');
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.hasSelection, isFalse);
+
+      // —— 截面：X 中段（X=1.00m），厚 10cm → 约 0.5 m²（宽1 × 高0.5）——
+      await _openMeasureWindow(tester);
+      await _tapKey(tester, 'measure-tool-section');
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(_text(tester, 'measure-step'), '截面 X');
+      expect(_text(tester, 'measure-section-position'), contains('X 1.00 m'));
+      expect(_k('measure-section-count'), findsOneWidget);
+      expect(_text(tester, 'measure-section-count'), isNot('0 点'));
+      await _tapKey(tester, 'measure-section-thickness-10');
+      await _tapKey(tester, 'measure-calc');
+      expect(_k('measure-record-5'), findsOneWidget);
+      expect(_text(tester, 'measure-result-name'), '截面 1');
+      expect(
+        parseValue(_text(tester, 'measure-result-value')),
+        closeTo(0.5, 0.06),
+      );
+      final secDetail = _text(tester, 'measure-result-detail');
+      expect(secDetail, contains('X 1.00'));
+      expect(secDetail, contains('宽 1.00'));
+      expect(secDetail, contains('高 0.50'));
       expect(tester.takeException(), isNull);
       await _flushSnackBars(tester);
     },

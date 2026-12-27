@@ -742,6 +742,27 @@ class PointCloudViewerController extends ChangeNotifier {
   List<Point3D> get debugDisplayPoints =>
       List<Point3D>.unmodifiable(_displayPoints);
 
+  /// v0.36 G1 measurement data source: complete display points in **source
+  /// world coordinates** (metres). Never uses the 25k render LOD / submitted
+  /// set. When [selectedOnly] is true and a selection filter is active, only
+  /// points inside the final selection mask are returned (range = selection);
+  /// otherwise all display points are returned. Read-only copy; callers must
+  /// not mutate. Off-main-isolate heavy math is left to the caller.
+  List<vm.Vector3> measurementSourcePoints({bool selectedOnly = true}) {
+    final mask = selectedOnly ? _selectedMask : null;
+    if (mask == null) {
+      return <vm.Vector3>[
+        for (final p in _displayPoints) viewerToSource(p.position),
+      ];
+    }
+    final out = <vm.Vector3>[];
+    final n = math.min(mask.length, _displayPoints.length);
+    for (var i = 0; i < n; i++) {
+      if (mask[i] != 0) out.add(viewerToSource(_displayPoints[i].position));
+    }
+    return out;
+  }
+
   /// P0/P2.7 stability diagnostics — chunks & current plan (read-only views).
   List<ViewerChunk> get debugChunks =>
       List<ViewerChunk>.unmodifiable(_chunkManager.chunks);

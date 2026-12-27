@@ -7,7 +7,9 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../../core/formatters.dart';
 import '../../files/recorded_file.dart' show fileNameOf;
+import '../../measure/g1_geometry.dart';
 import '../../measure/measure_geometry.dart';
+import '../../measure/measurement_models.dart';
 import '../../viewer/first_person_camera.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
@@ -146,8 +148,22 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   double? _fovBeforeFly;
   int _measureSnapRadius = 16;
   int _nextMeasureId = 1;
+  MeasureTool _activeTool = MeasureTool.length;
   final List<vm.Vector3> _measureDraft = <vm.Vector3>[];
-  final List<LengthRecord> _measureRecords = <LengthRecord>[];
+  final List<MeasureRecord> _measureRecords = <MeasureRecord>[];
+  // v0.36 G1 volume (OBB / heightfield) state.
+  VolumeMethod _volumeMethod = VolumeMethod.obb;
+  HeightBaseMode _heightBaseMode = HeightBaseMode.horizontal;
+  double? _heightBaseOverride; // null = auto 5th percentile
+  double _heightGridMeters = 0.08;
+  double _heightTopPercentile = 0.90;
+  // v0.36 G1 section state (all display points, source axes X/Y/Z).
+  String _sectionAxis = 'X';
+  double _sectionPosition = 0;
+  double _sectionThickness = 0.05;
+  double _sectionAxisMin = 0;
+  double _sectionAxisMax = 1;
+  SectionMeasurement? _sectionPreview;
   List<ViewerPickCandidate> _measureCandidates = const <ViewerPickCandidate>[];
   int _measureCandidateIndex = 0;
   String? _measureHint;
@@ -257,6 +273,15 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _flyFine = false;
       _flySpeedIndex = 1;
       _measureHint = null;
+      _activeTool = MeasureTool.length;
+      _volumeMethod = VolumeMethod.obb;
+      _heightBaseMode = HeightBaseMode.horizontal;
+      _heightBaseOverride = null;
+      _heightGridMeters = 0.08;
+      _heightTopPercentile = 0.90;
+      _sectionPreview = null;
+      _sectionAxis = 'X';
+      _sectionThickness = 0.05;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -286,6 +311,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _flyFine = false;
       _flySpeedIndex = 1;
       _measureHint = null;
+      _activeTool = MeasureTool.length;
+      _sectionPreview = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -300,7 +327,36 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   bool get _measureSelecting =>
       _measuring && (_viewer.selectionModeEnabled || _viewer.isSelectingRegion);
 
-  String get _measureStepLabel => _measureDraft.isEmpty ? '第 1 点' : '第 2 点';
+  /// True when the active tool consumes 选点 taps (length/angle/area, or the
+  /// heightfield three-point base picking until 3 base points are selected).
+  bool get _measurePickerActive =>
+      _activeTool == MeasureTool.length ||
+      _activeTool == MeasureTool.angle ||
+      _activeTool == MeasureTool.area ||
+      (_activeTool == MeasureTool.volume &&
+          _volumeMethod == VolumeMethod.heightfield &&
+          _heightBaseMode == HeightBaseMode.threePoint &&
+          _measureDraft.length < 3);
+
+  String get _measureStepLabel {
+    switch (_activeTool) {
+      case MeasureTool.length:
+        return _measureDraft.isEmpty ? '第 1 点' : '第 2 点';
+      case MeasureTool.angle:
+        return '角度 ${_measureDraft.length + 1}/3';
+      case MeasureTool.area:
+        return '面积 ${_measureDraft.length + 1}';
+      case MeasureTool.volume:
+        if (_volumeMethod == VolumeMethod.obb) return 'OBB';
+        if (_heightBaseMode == HeightBaseMode.threePoint) {
+          final n = _measureDraft.length >= 3 ? 3 : _measureDraft.length + 1;
+          return '基准 $n/3';
+        }
+        return '高度场';
+      case MeasureTool.section:
+        return '截面 $_sectionAxis';
+    }
+  }
 
   String get _measureCandidateLabel {
     if (_measureCandidates.isEmpty) return '未对准';
@@ -329,19 +385,36 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _scheduleMeasureCandidates(immediate: true);
   }
 
-  /// Adds one picked source point. Second point completes a length record and
-  /// resets the draft for the next measurement. Rejects a duplicated point.
+  /// Next display name for a tool, counted per tool type (`长度 1`, `角度 1`,
+  /// `面积 1`, `体积 1`, `截面 1`, ...).
+  String _nextMeasureName(MeasureTool tool) {
+    final n = _measureRecords.where((r) => r.tool == tool).length + 1;
+    return '${tool.recordPrefix} $n';
+  }
+
+  /// Adds one picked source point for the active point-picking tool.
+  /// length: 2nd point completes; angle: 3rd completes; area: waits for 完成;
+  /// heightfield three-point base: collects 3 base points, then 计算.
   void _addMeasurePoint(
     vm.Vector3 source, {
     List<ViewerPickCandidate>? candidates,
     int candidateIndex = 0,
   }) {
-    if (_measureDraft.isNotEmpty &&
-        (_measureDraft.first - source).length < 1e-6) {
-      _showMeasureHint('两点重合');
+    final tool = _activeTool;
+    bool duplicate = false;
+    if (tool == MeasureTool.length) {
+      duplicate =
+          _measureDraft.isNotEmpty &&
+          (_measureDraft.first - source).length < 1e-6;
+    } else {
+      duplicate = _measureDraft.any((p) => (p - source).length < 1e-6);
+    }
+    if (duplicate) {
+      _showMeasureHint(tool == MeasureTool.length ? '两点重合' : '点重合');
       return;
     }
     var completed = false;
+    var completedAngle = false;
     setState(() {
       _measureHint = null;
       if (candidates != null) {
@@ -351,25 +424,406 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
             : candidateIndex.clamp(0, candidates.length - 1);
       }
       _measureDraft.add(vm.Vector3.copy(source));
-      if (_measureDraft.length == 2) {
+      if (tool == MeasureTool.length && _measureDraft.length == 2) {
         final result = measurePointPair(
           _measureDraft[0],
           _measureDraft[1],
           up: _viewer.upSource,
         );
-        _measureRecords.add(LengthRecord(id: _nextMeasureId++, result: result));
+        _measureRecords.add(
+          MeasureRecord(
+            id: _nextMeasureId++,
+            tool: MeasureTool.length,
+            name: _nextMeasureName(MeasureTool.length),
+            value: result.label,
+            detail: result.detailLabel,
+            data: result,
+          ),
+        );
         _measureDraft.clear();
+        completed = true;
+      } else if (tool == MeasureTool.angle && _measureDraft.length == 3) {
+        final result = measureAngle(
+          _measureDraft[0],
+          _measureDraft[1],
+          _measureDraft[2],
+        );
+        if (!result.isDegenerate) {
+          _measureRecords.add(
+            MeasureRecord(
+              id: _nextMeasureId++,
+              tool: MeasureTool.angle,
+              name: _nextMeasureName(MeasureTool.angle),
+              value: result.label,
+              detail: result.detailLabel,
+              data: result,
+            ),
+          );
+          completedAngle = true;
+        }
+        _measureDraft.clear();
+        completed = true;
+      } else if (tool == MeasureTool.area && _measureDraft.length >= 3) {
+        // Still collecting; 完成 is enabled by the FAB.
+      } else if (tool == MeasureTool.volume &&
+          _measureDraft.length == 3 &&
+          _volumeMethod == VolumeMethod.heightfield &&
+          _heightBaseMode == HeightBaseMode.threePoint) {
+        // Base points complete; now 计算 is available (no auto compute).
         completed = true;
       }
     });
     if (completed) _scheduleMeasureCandidates(immediate: true);
+    if (completedAngle && mounted) {
+      // degenerate angle: short hint only, draft cleared
+      final last = _measureRecords.isNotEmpty ? _measureRecords.last : null;
+      if (last == null) _showMeasureHint('角度无效');
+    }
+  }
+
+  /// Completes an area polygon from the current draft (≥3 points).
+  void _finishAreaMeasurement() {
+    if (!_measuring ||
+        _activeTool != MeasureTool.area ||
+        _measureDraft.length < 3) {
+      return;
+    }
+    final result = measurePolygonArea(
+      List<vm.Vector3>.of(_measureDraft),
+      up: _viewer.upSource,
+    );
+    if (result.isDegenerate) {
+      _showMeasureHint('面积无效');
+      return;
+    }
+    if (result.selfIntersecting) {
+      _showMeasureHint('选区自交');
+      return;
+    }
+    setState(() {
+      _measureRecords.add(
+        MeasureRecord(
+          id: _nextMeasureId++,
+          tool: MeasureTool.area,
+          name: _nextMeasureName(MeasureTool.area),
+          value: result.label,
+          detail: result.detailLabel,
+          data: result,
+        ),
+      );
+      _measureDraft.clear();
+      _measureHint = result.isPlanar ? null : '非平面，面积为近似';
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _setMeasureTool(MeasureTool tool) {
+    if (!_measuring || tool == _activeTool) return;
+    _measurePickTimer?.cancel();
+    _stopMeasureFlyHold();
+    setState(() {
+      _activeTool = tool;
+      _measureDraft.clear();
+      _measureHint = null;
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+      _sectionPreview = null;
+    });
+    if (tool == MeasureTool.section) {
+      _prepareSectionPreview();
+    } else {
+      _scheduleMeasureCandidates(immediate: true);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.36 G1 volume: OBB / heightfield (range = current selection or all display)
+  // ---------------------------------------------------------------------------
+
+  List<vm.Vector3> _volumeRangePoints() =>
+      _viewer.measurementSourcePoints(selectedOnly: _viewer.hasSelection);
+
+  void _setVolumeMethod(VolumeMethod method) {
+    if (!_measuring || method == _volumeMethod) return;
+    _measurePickTimer?.cancel();
+    setState(() {
+      _volumeMethod = method;
+      _measureDraft.clear();
+      _measureHint = null;
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _setHeightBaseMode(HeightBaseMode mode) {
+    if (!_measuring || mode == _heightBaseMode) return;
+    setState(() {
+      _heightBaseMode = mode;
+      _measureDraft.clear();
+      _measureHint = null;
+      if (mode == HeightBaseMode.horizontal) _heightBaseOverride = null;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  void _adjustHeightBase(double delta) {
+    if (!_measuring || _volumeMethod != VolumeMethod.heightfield) return;
+    var base = _heightBaseOverride;
+    if (base == null) {
+      final pts = _volumeRangePoints();
+      base = autoHorizontalBase(pts, up: _viewer.upSource) ?? 0.0;
+    }
+    setState(() {
+      _heightBaseOverride = base! + delta;
+      _measureHint = null;
+    });
+  }
+
+  void _autoHeightBase() {
+    if (!_measuring) return;
+    setState(() {
+      _heightBaseOverride = null;
+      _measureHint = null;
+    });
+  }
+
+  void _setHeightGrid(double meters) {
+    if (!_measuring) return;
+    setState(() {
+      _heightGridMeters = meters;
+      _measureHint = null;
+    });
+  }
+
+  void _setHeightTopPercentile(double p) {
+    if (!_measuring) return;
+    setState(() {
+      _heightTopPercentile = p;
+      _measureHint = null;
+    });
+  }
+
+  /// Calculates the active volume method over the current range and appends an
+  /// in-memory 体积 record. OBB / heightfield are labelled separately.
+  void _computeVolume() {
+    if (!_measuring || _activeTool != MeasureTool.volume) return;
+    final pts = _volumeRangePoints();
+    if (pts.isEmpty) {
+      _showMeasureHint('无点');
+      return;
+    }
+    final up = _viewer.upSource;
+    if (_volumeMethod == VolumeMethod.obb) {
+      final result = measureObbVolume(pts, up: up);
+      if (result == null) {
+        _showMeasureHint('点数不足');
+        return;
+      }
+      setState(() {
+        _measureRecords.add(
+          MeasureRecord(
+            id: _nextMeasureId++,
+            tool: MeasureTool.volume,
+            name: _nextMeasureName(MeasureTool.volume),
+            value: result.label,
+            detail: 'OBB · ${result.detailLabel}',
+            data: result,
+          ),
+        );
+        _measureHint = null;
+      });
+      return;
+    }
+    HeightfieldResult? result;
+    if (_heightBaseMode == HeightBaseMode.threePoint) {
+      if (_measureDraft.length != 3) {
+        _showMeasureHint('先选 3 个基准点');
+        return;
+      }
+      result = measureHeightfieldVolume(
+        pts,
+        up: up,
+        gridMeters: _heightGridMeters,
+        topPercentile: _heightTopPercentile,
+        threePointBase: List<vm.Vector3>.of(_measureDraft),
+      );
+    } else {
+      result = measureHeightfieldVolume(
+        pts,
+        up: up,
+        gridMeters: _heightGridMeters,
+        topPercentile: _heightTopPercentile,
+        horizontalBase: _heightBaseOverride,
+      );
+    }
+    if (result == null) {
+      _showMeasureHint('采样不足');
+      return;
+    }
+    final warning = result.lowCoverage
+        ? '采样不足（覆盖 ${(result.coverage * 100).round()}%）'
+        : null;
+    setState(() {
+      _measureRecords.add(
+        MeasureRecord(
+          id: _nextMeasureId++,
+          tool: MeasureTool.volume,
+          name: _nextMeasureName(MeasureTool.volume),
+          value: result!.label,
+          detail: result.detailLabel,
+          data: result,
+        ),
+      );
+      _measureHint = warning;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.36 G1 section: X/Y/Z slab over all display points + live preview
+  // ---------------------------------------------------------------------------
+
+  static const double _sectionStepMeters = 0.05;
+
+  void _prepareSectionPreview() {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    final pts = _viewer.measurementSourcePoints(selectedOnly: false);
+    if (pts.isEmpty) {
+      setState(() => _sectionPreview = null);
+      return;
+    }
+    final axis = _sectionAxis;
+    var minV = double.infinity, maxV = -double.infinity;
+    for (final p in pts) {
+      final v = axis == 'X' ? p.x : (axis == 'Y' ? p.y : p.z);
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    _sectionAxisMin = minV;
+    _sectionAxisMax = maxV;
+    // Default slice at the middle of the cloud's extent on the chosen axis.
+    _sectionPosition = (minV + maxV) / 2;
+    final preview = measureSection(
+      pts,
+      axis: axis,
+      position: _sectionPosition,
+      thickness: _sectionThickness,
+    );
+    setState(() => _sectionPreview = preview);
+  }
+
+  void _recomputeSectionPreview() {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    final pts = _viewer.measurementSourcePoints(selectedOnly: false);
+    if (pts.isEmpty) {
+      setState(() => _sectionPreview = null);
+      return;
+    }
+    final preview = measureSection(
+      pts,
+      axis: _sectionAxis,
+      position: _sectionPosition,
+      thickness: _sectionThickness,
+    );
+    setState(() => _sectionPreview = preview);
+  }
+
+  void _setSectionAxis(String axis) {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    if (axis == _sectionAxis) return;
+    final pts = _viewer.measurementSourcePoints(selectedOnly: false);
+    var minV = double.infinity, maxV = -double.infinity;
+    for (final p in pts) {
+      final v = axis == 'X' ? p.x : (axis == 'Y' ? p.y : p.z);
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    _sectionAxisMin = minV;
+    _sectionAxisMax = maxV;
+    setState(() {
+      _sectionAxis = axis;
+      _sectionPosition = minV.isFinite && maxV.isFinite
+          ? (minV + maxV) / 2
+          : 0.0;
+      _sectionPreview = null;
+      _measureHint = null;
+    });
+    _recomputeSectionPreview();
+  }
+
+  void _nudgeSectionPosition(double delta) {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    if (_sectionAxisMin.isFinite && _sectionAxisMax.isFinite) {
+      _sectionPosition = (_sectionPosition + delta)
+          .clamp(_sectionAxisMin, _sectionAxisMax)
+          .toDouble();
+    } else {
+      _sectionPosition += delta;
+    }
+    setState(() => _measureHint = null);
+    _recomputeSectionPreview();
+  }
+
+  void _setSectionThickness(double meters) {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    setState(() {
+      _sectionThickness = meters;
+      _measureHint = null;
+    });
+    _recomputeSectionPreview();
+  }
+
+  /// Saves the current section preview (recomputed fresh) as an in-memory
+  /// 截面 record. If the slab has no points, shows a short hint.
+  void _computeSection() {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    final pts = _viewer.measurementSourcePoints(selectedOnly: false);
+    if (pts.isEmpty) {
+      _showMeasureHint('无点');
+      return;
+    }
+    final result = measureSection(
+      pts,
+      axis: _sectionAxis,
+      position: _sectionPosition,
+      thickness: _sectionThickness,
+    );
+    if (result == null) {
+      setState(() {
+        _sectionPreview = null;
+        _measureHint = '截面无点';
+      });
+      return;
+    }
+    setState(() {
+      _sectionPreview = result;
+      _measureRecords.add(
+        MeasureRecord(
+          id: _nextMeasureId++,
+          tool: MeasureTool.section,
+          name: _nextMeasureName(MeasureTool.section),
+          value: result.label,
+          detail: result.detailLabel,
+          data: result,
+        ),
+      );
+      _measureHint = null;
+    });
+  }
+
+  void _calculateActiveTool() {
+    if (_activeTool == MeasureTool.volume) {
+      _computeVolume();
+    } else if (_activeTool == MeasureTool.section) {
+      _computeSection();
+    }
   }
 
   /// 「选点」: always re-runs the exact full-display candidate query at the
   /// crosshair centre (never trusts a stale preview). No candidate → hint and
   /// no point is added.
   void _confirmMeasurePoint() {
-    if (!_measuring) return;
+    if (!_measuring || !_measurePickerActive) return;
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) {
       _showMeasureHint('画布未就绪');
@@ -400,7 +854,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// full-display point within 28 px of the tap. Fly mode uses the crosshair +
   /// 选点 button only (the look layer swallows taps).
   void _onMeasureTapAt(Offset localPosition) {
-    if (!_measuring || _measureFly) return;
+    if (!_measuring || _measureFly || !_measurePickerActive) return;
     final hits = _viewer.pickCandidatesAt(
       localPosition,
       radius: 28.0,
@@ -1011,11 +1465,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                             if (_measuring && !_measureSelecting)
                               PcdMeasureOverlay(
                                 controller: c,
+                                tool: _activeTool,
                                 draft: _measureDraft,
                                 records: _measureRecords,
                                 candidates: _measureCandidates,
                                 candidateIndex: _measureCandidateIndex,
                                 flyMode: _measureFly,
+                                showPicker: _measurePickerActive,
+                                sectionPreview: _sectionPreview,
                               ),
                             if (_measuring && _measureFly && !_measureSelecting)
                               PcdMeasureFlyControls(
@@ -1055,8 +1512,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     children: <Widget>[
                                       PcdMeasureStatusPill(
                                         stepText: _measureStepLabel,
-                                        candidateText: _measureCandidateLabel,
+                                        candidateText: _measurePickerActive
+                                            ? _measureCandidateLabel
+                                            : '',
                                         hasCandidate:
+                                            _measurePickerActive &&
                                             _measureCandidates.isNotEmpty,
                                         hint: _measureHint,
                                       ),
@@ -1085,18 +1545,59 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                         : _measureRecords.last.name,
                                     resultValue: _measureRecords.isEmpty
                                         ? null
-                                        : _measureRecords.last.result.label,
+                                        : _measureRecords.last.value,
                                     onTap: _toggleMeasureWindow,
                                   ),
                                 ),
-                              Positioned(
-                                right: 12,
-                                bottom: 10,
-                                child: PcdMeasureConfirmFab(
-                                  onPressed: _confirmMeasurePoint,
+                              if (_measurePickerActive)
+                                Positioned(
+                                  right: 12,
+                                  bottom: 10,
+                                  child: PcdMeasureConfirmFab(
+                                    onPressed: _confirmMeasurePoint,
+                                  ),
+                                )
+                              else if (_activeTool == MeasureTool.volume ||
+                                  _activeTool == MeasureTool.section)
+                                Positioned(
+                                  right: 12,
+                                  bottom: 10,
+                                  child: PcdMeasureConfirmFab(
+                                    buttonKey: const ValueKey<String>(
+                                      'measure-calc-fab',
+                                    ),
+                                    label: '计算',
+                                    icon: Icons.functions_rounded,
+                                    semanticLabel: '计算',
+                                    onPressed: _calculateActiveTool,
+                                  ),
                                 ),
-                              ),
-                              if (_measureCandidates.length > 1)
+                              // v0.36 完成: bottom-center so it never collides with
+                              // the right-middle selection group / 选点 FAB / D-pad.
+                              if (_measurePickerActive &&
+                                  _activeTool == MeasureTool.area &&
+                                  _measureDraft.length >= 3)
+                                Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 10,
+                                  child: Center(
+                                    child: CapturePillButton(
+                                      key: const ValueKey<String>(
+                                        'measure-finish',
+                                      ),
+                                      label: '完成',
+                                      icon: Icons.check_rounded,
+                                      tone: CaptureButtonTone.surface,
+                                      height: 38,
+                                      fontSize: 12,
+                                      radius: 12,
+                                      onPressed: _finishAreaMeasurement,
+                                    ),
+                                  ),
+                                ),
+                              if (_measurePickerActive &&
+                                  _measureCandidates.length > 1)
                                 Positioned(
                                   right: 90,
                                   bottom: 22,
@@ -1387,16 +1888,44 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
               ),
               Flexible(
                 child: PcdMeasurePanel(
+                  activeTool: _activeTool,
                   flyMode: _measureFly,
                   draft: _measureDraft,
                   records: _measureRecords,
                   snapRadius: _measureSnapRadius,
+                  hasSelection: _viewer.hasSelection,
+                  selectedPointCount: _viewer.selectedCount,
+                  allPointCount: _viewer.displayPointCount,
+                  volumeMethod: _volumeMethod,
+                  heightBaseMode: _heightBaseMode,
+                  heightBaseOverride: _heightBaseOverride,
+                  heightGridMeters: _heightGridMeters,
+                  heightTopPercentile: _heightTopPercentile,
+                  sectionAxis: _sectionAxis,
+                  sectionPosition: _sectionPosition,
+                  sectionThickness: _sectionThickness,
+                  sectionPreviewPointCount: _sectionPreview?.pointCount ?? 0,
+                  onTool: _setMeasureTool,
                   onCameraMode: _onMeasureCameraMode,
                   onUndo: _undoMeasure,
                   onClear: _clearMeasure,
                   onSnapCycle: _cycleMeasureSnap,
                   onDeleteRecord: _deleteMeasureRecord,
                   onExit: _exitMeasureMode,
+                  onVolumeMethod: _setVolumeMethod,
+                  onHeightBaseMode: _setHeightBaseMode,
+                  onHeightBaseDec: () => _adjustHeightBase(-0.05),
+                  onHeightBaseInc: () => _adjustHeightBase(0.05),
+                  onHeightBaseAuto: _autoHeightBase,
+                  onHeightGrid: _setHeightGrid,
+                  onHeightTopPercentile: _setHeightTopPercentile,
+                  onSectionAxis: _setSectionAxis,
+                  onSectionPosDec: () =>
+                      _nudgeSectionPosition(-_sectionStepMeters),
+                  onSectionPosInc: () =>
+                      _nudgeSectionPosition(_sectionStepMeters),
+                  onSectionThickness: _setSectionThickness,
+                  onCalculate: _calculateActiveTool,
                 ),
               ),
             ],
