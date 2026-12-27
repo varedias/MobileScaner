@@ -1,0 +1,588 @@
+# PCD 选点逻辑说明（当前实现）
+
+> 适用版本：本地 **v0.38**（commit `bf2ecce`，工作树含本文件；远端当时尚未推送）。
+> 范围：**PCD 事后查看器 → 测量模式** 里所有“从点云选一个点”的逻辑。  
+> 不包含：live 采集页（没有测量选点）、G1 各几何算法的数学细节（见 [PCD 测量与数据利用功能方案](../MD/PCD测量与数据利用功能方案（审计稿）.md) 与 `lib/measure/g1_geometry.dart`）、选区绘制内部实现（见点云查看器选区部分）。
+>
+> 文中路径相对仓库根 `PointTrail-Flutter/`。行号为当前工作树参考值，改代码后请以函数名为准。
+
+---
+
+## 0. 一句话总览
+
+选点只有一条主干：**主 3D 画面中心的十字准星（或环绕模式的快速点击）→ `PointCloudViewerController.pickCandidatesAt` 在全量 display 点中按屏幕距离/深度取候选（≤12）→ 状态胶囊显示 `候选 i/N` → 用户看主屏雷达 + 两个局部俯/侧小屏（±0.8m）判断 → `换一个` 切候选、`选点` 用最新候选确认 → 坐标进入当前工具的草稿（长度/角度/面积/三点基准）**。
+
+在此之上有两层辅助：
+
+1. **P2 特征候选**（最高/最低、OBB 8 角点、2D 凸包顶点）：按 `特征` 进入，人工确认，不自动吸附；
+2. **两个局部俯/侧小屏**：只读显示当前候选 ±0.8m 的局部俯视/侧视，主 3D 画面与所有手势/HUD 保持不变。
+
+v0.37 的**全屏三视图模式已经移除**（`PcdThreeViewPicker` 删除）；当前没有 `三视图` 入口、没有整屏覆盖选点。
+
+---
+
+## 1. 术语与坐标
+
+| 名词 | 含义 |
+|---|---|
+| **display 点** | 控制器 `_displayPoints`：完整显示点集（体素化/均匀稀疏之后的全量显示集），不是渲染时的 25k LOD / submitted 预算，也不是 120k 最近点采样的 `_findNearestPoint` 路径 |
+| **源坐标 / source** | 用户世界坐标（米）；候选、草稿、测量、辅助小屏统一用源坐标；候选由 `viewerToSource(display 点)` 得到 |
+| **viewer 坐标** | 渲染内部坐标（`PointCloudViewer` 的相机/显示坐标）；仅 `pickCandidatesAt` 投影时用，输出已转源坐标 |
+| **候选 candidate** | 当前准星（或点击位置）附近、通过 `pickCandidatesAt` 得到的 `ViewerPickCandidate` 列表元素；带 `displayIndex/sourcePosition/screenPosition/screenDistance/depth` |
+| **活动候选** | `_measureCandidates[_measureCandidateIndex]`；雷达/主屏磁吸环/辅助小屏中心都以它为准 |
+| **特征 feature** | P2 的 `PickFeature`：最高、最低、OBB 1..8、俯视/正视/侧视轮廓；实际点或合成 OBB 角点 |
+| **特征选择** | `_featurePick != null` 的状态：用单元素合成候选替代准星候选；`选点` 直接用特征坐标；`回准星` 恢复普通候选 |
+| **范围 range** | 辅助小屏与特征生成用的点集 = 当前选区点（`hasSelection`）否则全部 display 点；**候选/快速点击**则由 `_selectedMask` 直接过滤 display 点（有选区只在选区内找） |
+| **吸附半径** | `_measureSnapRadius`：8 / 16 / 26 px，默认 **16**；小窗 `吸附 16px` 可循环 |
+| **上方向 up** | `controller.upSource`：重力轨迹优先，回退 +Z；辅助小屏轴、特征 OBB、G1 高度都用它 |
+
+`ViewerPickCandidate`（`lib/viewer/point_cloud_viewer.dart:4168`）字段：
+
+```dart
+class ViewerPickCandidate {
+  final int displayIndex;          // 在 _displayPoints 的下标；合成特征为 -1
+  final vm.Vector3 sourcePosition; // 源世界坐标（米）
+  final Offset screenPosition;     // 生成时的屏幕坐标（辅助参考/回退）
+  final double screenDistance;     // 与查询中心的屏幕像素距离
+  final double depth;              // 投影深度；同一内圈里越小越近（优先可见表面）
+}
+```
+
+---
+
+## 2. 源码地图
+
+| 文件 | 关键位置 | 职责 |
+|---|---|---|
+| `lib/viewer/point_cloud_viewer.dart` | `pickCandidatesAt`（约 L3974）、`ViewerPickCandidate`（L4168）、`measurementSourcePoints`（L751）、`_selectedMask` | 全量 display 候选搜索与排序；选区内过滤；选区 mask；范围点源坐标导出 |
+| `lib/ui/library/pcd_viewer_page.dart` | 状态字段（L135–182）、`_onViewerChanged`（L231）、`_refreshMeasureCandidates`（L253）、`_enterMeasureMode`（L272）、`_measurePickerActive`（L351）、`_measureStepLabel` / `_measureCandidateLabel`（L360/380）、`_cycleMeasureCandidate`（L387）、`_cycleMeasureSnap`（L400）、`_addMeasurePoint`（L422）、`_confirmMeasurePoint`（L853）、`_onMeasureTapAt`（L893）、`_undoMeasure` / `_clearMeasure`（L909/923）、`_resetFeatureState` / `_getAuxRange` / `_ensurePickFeatures` / `_applyFeaturePick` / `_toggleFeaturePick` / `_cycleFeaturePick`（L1054–1140）、`_measureRegionAction` / `_clearMeasureRegion` / `_cancelMeasureRegionSelection`（L1146–1190）、`_onMeasureCameraMode`（L943） | 测量模式状态机、候选刷新、选点/换一个/特征/选区接线、HUD 与辅助小屏数据 |
+| `lib/ui/library/pcd_measure_widgets.dart` | `PcdMeasureOverlay`（L22）、`_MeasureOverlayPainter`（磁吸环/十字/雷达 L478–605）、`PcdMeasureStatusPill`（L1331 起）、`PcdMeasureCycleButton`（L1541） | 主屏覆盖绘制（候选环、十字、雷达、草稿、记录、截面预览）；状态胶囊/换一个按钮 |
+| `lib/ui/library/pcd_pick_aux_views.dart` | `PcdPickAuxViews`（L71） | 底部中央俯视/侧视两个只读局部小屏；`ThreeViewTransform` 为同文件保留的工具类（当前小屏不依赖它） |
+| `lib/measure/pick_features.dart` | `buildPickFeatures`（L26） | P2 特征候选生成（极值 / OBB 角 / 2D 凸包） |
+| `lib/measure/measurement_models.dart` | `MeasureTool` / `MeasureRecord` | 工具类型与内存记录 |
+| `lib/measure/g1_geometry.dart` | `measureObbVolume` 等 | OBB 角点来源（特征 OBB 用） |
+
+---
+
+## 3. 整体数据流
+
+```text
+[PointCloudViewer 主 3D 画面]
+   │  相机/数据通知 → _onViewerChanged() → Timer 90ms → _refreshMeasureCandidates()
+   │  环绕模式点击画布 → onTapPosition → _onMeasureTapAt(local)
+   │  十字准星 = controller.viewerSize.center
+   ▼
+pickCandidatesAt(center, radius: 8/16/26(默认16), maxCandidates: 12)
+   │  · 全量 _displayPoints（非 LOD）
+   │  · 有选区：跳过 _selectedMask==0
+   │  · 共享投影：跳过相机后/近远裁剪外点
+   │  · 取屏幕距离 ≤ radius 的点
+   │  · 内圈(≤min(6, 0.4r)) 先按深度升序；外圈按屏幕距离升序→深度
+   │  · 截断到 12
+   ▼
+_measureCandidates / _measureCandidateIndex
+   ├─ 状态胶囊：`候选 i/N` / `未对准`（或特征激活时 `特征 · 最高`）
+   ├─ 主屏 overlay：当前候选磁吸环 + 连到准星的线；雷达显示所有候选（×3.2 放大）
+   ├─ 底部中央小屏 PcdPickAuxViews：当前候选 ±0.8m 俯视/侧视；其它候选橙环
+   ├─ 换一个：循环 _measureCandidateIndex（或循环特征）
+   └─ 选点 FAB：_confirmMeasurePoint()
+         ├─ 有 _featurePick → 直接 _addMeasurePoint(feature.source)
+         └─ 否则重新 pickCandidatesAt(中心, 当前半径, 12)（不信旧预览）
+               空 → 提示「无候选点」；否则按当前 index（越界回 0）取 fresh[i]
+               → _addMeasurePoint(source, candidates: fresh, candidateIndex: i)
+                     → 草稿/自动完成/记录
+```
+
+点选工具最终把源坐标写入 `_measureDraft`（`_addMeasurePoint`）；辅助小屏与特征只影响“选哪个点”，不改测量算法。
+
+---
+
+## 4. 进入/退出测量与选点范围
+
+### 4.1 进入测量 `_enterMeasureMode()`（L272）
+- 需要 `hasData && !_measuring`。
+- 关闭 Focus：`if (_viewer.focusModeEnabled) _viewer.setFocusMode(false)`。
+- 清掉已有选区 / 退出选区绘制：`clearSelection()`（若 `hasSelection`、`selectionModeEnabled`、`isSelectingRegion`）。
+- 重置：工具=长度；体积=OBB；高度场=水平/自动/8cm/90%；截面 X/5cm；清草稿、清候选与 index、清特征与辅助缓存；窗口关闭、飞行关闭、`_measureFly=false`。
+- `_scheduleMeasureCandidates(immediate: true)` 立即在准星刷新候选（长度模式、无选区）。
+
+### 4.2 退出测量 `_exitMeasureMode()`（L308）
+- 取消计时器、停飞行长按、清选区/退出选区、恢复飞行前 FOV、退出 freeFly；
+- 清草稿/候选/index/特征/辅助缓存/预览；`_measuring=false`；记录仍留内存（v0.36 口径）。
+- 页面销毁时 `dispose` 取消 `_measurePickTimer` 等。
+
+### 4.3 选点范围：完整 display，不是渲染 LOD
+- `pickCandidatesAt` 遍历 `_displayPoints` 全量，**不使用** 25k 提交预算、Focus、渲染采样；进入测量时 Focus 已关。
+- `measurementSourcePoints({selectedOnly})` 也基于 `_displayPoints` 全量 → `viewerToSource`；辅助小屏/特征/体积/高度场/截面都用它或选区 mask 的全量子集，不用 25k LOD。
+- **选区存在时**：`pickCandidatesAt` 仅考虑 `_selectedMask[i] != 0` 的点；辅助小屏与特征生成用 `selectedOnly: true` 的范围快照；无选区则全部 display。
+
+### 4.4 选区（`选区` / `继续选` / `清除`）
+- 测量 HUD **右侧中部**：`measure-region`（`选区`，有选区时 `继续选`）+ 有选区时的 `measure-region-clear`（`清除`）；小窗打开或正在画选区时隐藏该组。
+- `_measureRegionAction()`：
+  - 若特征激活先 `_resetFeatureState()`；
+  - 取消候选计时器、停飞行长按；`startSelectionMode(refine: _viewer.hasSelection)`；
+  - 清空候选/index、关小窗、清 hint。
+  - 首次 `选区` = 画一个屏幕多边形过滤；已有选区时 `继续选` = 在旧选区内继续画新多边形，**交集缩小**（v0.35 语义，旧选区保持可见）；`清除` 恢复全量。
+- 绘制期间 `_measureSelecting=true`：主屏十字/雷达/雷达层不参与（overlay `showPicker` 仍传 `_measurePickerActive`，但候选空；HUD 选区组/FAB 等按 `!_measureSelecting` 隐藏/让位）；`onTapPosition` 也不接快速选点，避免与画选区冲突。
+- 选区完成/取消/清除后：由控制器通知触发 `_onViewerChanged → 90ms` 刷新（`_clearMeasureRegion`/`_cancelMeasureRegionSelection` 还显式 `_scheduleMeasureCandidates(immediate: true)`）；`_measureRegionAction`/`_clearMeasureRegion`/`_cancelMeasureRegionSelection` 都会先清特征。
+- 选点提示（`_onViewerMessage`）：`选区完成`/`闭环选区内没有点` → `已选 N 点`；`选区内没有新点` → `未选中新点`；`绘制点过少`/`范围过小` → `选区太小`；其他带“选区/选中/旋转中心”的消息不弹 SnackBar。
+- 选区状态变化时 `_getAuxRange()` 的 key（`hasSelection|selectedCount|displayPointCount`）变化 → 重新取范围快照并清特征缓存；`_pickFeatures` 随之失效。
+
+---
+
+## 5. 候选生成算法：`pickCandidatesAt`
+
+位置：`lib/viewer/point_cloud_viewer.dart:3974`。纯查询，不改控制器状态/选区/相机。
+
+### 5.1 输入与前置
+```dart
+List<ViewerPickCandidate> pickCandidatesAt(
+  Offset center, {
+  double radius = 16.0,
+  int maxCandidates = 12,
+})
+```
+- 无 display 点、`_viewerSize` 宽高 ≤ 0、投影矩阵为空 → 返回空列表。
+- `radius`：有限值则 clamp 到 `[1, 200]`，否则 16；`r2=radius²`。
+- `maxCandidates`：clamp 到 `[1, 24]`，默认 12。
+- `inner = min(6.0, r * 0.4)`。
+- 共享投影 `_projectToScreenFast`：
+  - 普通环绕/后视：`_buildProjectionMatrix()` 投影；
+  - 第一人称/飞行 `poseActive`：按 `firstPersonCameraPose.forward` 与 near/far 裁剪；相机后/近远裁剪外的点跳过。
+- 有选区：`mask = _selectedMask`，`if (mask != null && mask[i] == 0) continue`；无选区不过滤。
+- **不检查** Focus 模式、渲染 LOD、提交预算、`_findNearestPoint` 的 120k 采样。
+
+### 5.2 收集
+对每个 display 点 `i`：
+1. 投影到屏幕得到 `(_projScreenX, _projScreenY)` 与 `depth = _projDepth`（失败跳过）；
+2. `dx,dy` 到 `center`；`d2 = dx²+dy²`；
+3. `d2` 非有限或 `> r²` 跳过；
+4. 加入 scratch：`displayIndex=i`、屏幕坐标、`screenDistance=sqrt(d2)`、`depth`、`inner = d2 <= inner²`、`viewerPosition`。
+
+因此半径是**屏幕像素圆**（不是世界距离）；候选数量完全取决于屏幕投影密度/遮挡/吸附半径。
+
+### 5.3 排序（关键）
+```dart
+out.sort((a, b) {
+  if (a.inner != b.inner) return a.inner ? -1 : 1; // 内圈全部优先
+  if (a.inner) {                                    // 内圈：先深度近，再屏幕距离
+    final d = a.depth.compareTo(b.depth);
+    if (d != 0) return d;
+    return a.screenDistance.compareTo(b.screenDistance);
+  }
+  final sd = a.screenDistance.compareTo(b.screenDistance); // 外圈：先屏幕距离近
+  if (sd != 0) return sd;
+  return a.depth.compareTo(b.depth);                       // 同距再深度近
+});
+```
+- **内圈**（离准星 ≤ `min(6, 0.4r)` px）：优先“近的可见表面”——先比深度升序（数值小=近），再比屏幕距离。  
+  例：r=16 时内圈=6px；一个在 1px 但更远的点，会排在一个在 5px 但更近的点之后（同为内圈）。
+- **外圈**：先比屏幕距离，再比深度。
+- 两种圈层的相对顺序：内圈全部在外圈之前。
+- 同分时没有额外稳定键（依赖 Dart `List.sort` 的实现稳定性）；实际排序键为 `(inner, depth/screenDistance, …)`。
+- 返回前截断 `min(cap, out.length)`。
+
+### 5.4 调用参数（当前）
+| 调用 | center | radius | maxCandidates | 说明 |
+|---|---|---|---|---|
+| 准星刷新 `_refreshMeasureCandidates` | `viewerSize.center(Offset.zero)` | `_measureSnapRadius`（8/16/26，默认 16） | 12 | 相机/数据通知后 90ms；选区、工具、吸附近动作立即 |
+| `_confirmMeasurePoint`（非特征） | 同上 | 同上 | 12 | **确认时重算**，不用旧列表；以当前 `_measureCandidateIndex` 取 fresh[i]（越界回 0） |
+| `_onMeasureTapAt` 快速点击 | 点击的 `localPosition` | 28.0 | 1 | 仅环绕模式；取排序后第一个（内圈优先深度→屏幕距离），直接加点；不显示候选切换 |
+| 特征 OBB 角点来源 | — | — | — | `buildPickFeatures` 内 `measureObbVolume`；不走 `pickCandidatesAt` |
+
+### 5.5 候选 index 的保留
+- 刷新到新列表时：`if (_measureCandidateIndex >= list.length) _measureCandidateIndex = 0;`，**否则保留原 index**。  
+  含义：切到 `候选 2/N` 后转动相机，如果新列表仍 ≥2 个候选，仍停留在 2 号（即使点已经不同）；候选数变少则回 0。
+- 明确重置为 0 的时机：进入测量、切换工具、点 `选区` 动作、`清除`/`取消选区`、`回准星`、特征应用、以及 `_addMeasurePoint` 传入 `candidates` 时按传入 `candidateIndex`。
+- 快速点击不传 `candidates`，但随后立即刷新；候选 index 可能保持旧值并按新列表截断/保留。
+
+---
+
+## 6. 候选刷新生命周期
+
+### 6.1 定时器
+- `_onViewerChanged()`（L231）：监听控制器通知（相机/数据/投影等）；测量中则取消旧 timer，设 **90ms** timer → `_refreshMeasureCandidates()`。用于相机移动停下后再做全量投影，不阻塞手势。
+- `_scheduleMeasureCandidates({immediate=false})`：取消旧 timer，`immediate ? Duration.zero : 90ms` → `_refreshMeasureCandidates()`。
+- `_refreshMeasureCandidates()`：
+  - `if (!mounted || !_measuring) return;`
+  - **`if (_featurePick != null) return;`**（特征激活时不被准星候选覆盖；主屏环/小屏由源坐标实时投影/居中）
+  - 取 `viewerSize`；空返回；
+  - 调 `pickCandidatesAt(center, radius: _measureSnapRadius, maxCandidates: 12)`；
+  - `setState` 写 `_measureCandidates`，并保留/修正 index（5.5）。
+
+### 6.2 触发时机一览
+| 动作 | 候选刷新 |
+|---|---|
+| 进入测量 | `immediate` |
+| 相机移动/缩放/旋转/飞行/数据通知 | 90ms 防抖 |
+| 切换工具 `_setMeasureTool` | 清空候选 + `immediate`（除非切到截面，只准备预览） |
+| 吸附近循环 `_cycleMeasureSnap` | 改半径 + `immediate` |
+| 选区动作开始 | 清候选；绘制期间不刷新 |
+| 选区完成/取消/清除 | 控制器通知 → 90ms；清除/取消另有 `immediate` |
+| 环绕快速点击成功 | 加点后 `immediate` |
+| `选点`（非特征） | 当场 fresh 查询；`_addMeasurePoint` 把它写回候选；完成时 `immediate`，未完成不额外定时 |
+| 特征激活 / `换一个`（特征） | 不查准星；`_applyFeaturePick` 直接设单元素合成候选 |
+| `回准星` | 清特征 + 清候选 + `immediate` |
+| `撤销` / `清空` / `删除记录` | 清特征 + `immediate` |
+| 进入/退出飞行 `_onMeasureCameraMode` | 置空候选 + `immediate`（见 §14 的特征边界） |
+| 退出测量/销毁 | 取消 timer；`mounted`/`_measuring` 守卫 |
+
+### 6.3 防抖与确认的语义
+- 画面上的候选/小屏/磁吸环可能比相机**晚 ≤90ms**；快速连拖时旧候选会短暂存在，停下后才更新。
+- `选点` 不信旧预览：非特征时永远重新 `pickCandidatesAt`（同一半径/中心/上限），用 fresh 列表 + 当前 index；所以按下时以最新投影为准，且可能因点数变化导致同 index 对应不同点。
+- 无候选时不会“勉强选最近点”：`fresh.isEmpty` → hint `无候选点`，不产生草稿点。
+- 特征激活时确认不重算，直接使用 `_featurePick.source`（可能是合成的 OBB 角点）。
+
+---
+
+## 7. 主屏与 HUD 交互
+
+### 7.1 覆盖层与雷达（`PcdMeasureOverlay`）
+- `PcdMeasureOverlay` 是 `IgnorePointer`，只画不拦截手势；`AnimatedBuilder` 监听 `controller / camera / sceneRepaint`，每次重绘用 `controller.projectSourceToScreen(source)` 实时投影候选/草稿/记录（所以候选环的位置随相机更新，尽管候选列表本身 90ms 才刷新）。
+- `showPicker = _measurePickerActive`：**只有点选类工具**画十字/雷达/磁吸/候选；OBB、高度场（水平基准）、截面不画。
+- 十字准星在画布中心：gap 5、arm 13；有候选时青色 `kMeasureAccent`，无候选时环绕=浅灰、飞行=白，带黑色描边；中心点。
+- 当前候选磁吸环（L480–511）：位于候选源坐标的实时投影 `cp`；若与准星距离 >2.2px 画连线到中心；同心圆：r9.5 淡青填充、r9.5 1.6px 描边、r5 2px 青色环。
+- 雷达（L560–605）：固定左上角，圆心 `(r+10, r+10)`，`r=38`，深色底+描边+十字网格；把每个候选的屏幕偏移相对准星中心 **×3.2** 画点，超出圆内 `r-5` 则压回边缘；活动候选大点（5px 青色）+ 外环（7.5px），其它候选 3.2px 白点。雷达只显示**当前候选列表**（≤12 个），不含全部特征/全量点。
+- 主屏**不**绘制全部特征菱形；特征标记在辅助小屏里显示；特征激活时主屏只把该特征作为唯一候选（磁吸环落在特征投影处）。
+
+### 7.2 HUD 按钮与位置（800×360 窗口参考）
+| 控件 | key | 位置 | 显示条件/行为 |
+|---|---|---|---|
+| 选点 FAB | `measure-confirm` | 右下（`right:12,bottom:10`） | 点选工具；调用 `_confirmMeasurePoint`；`选点` 标签 |
+| 换一个 | `measure-cycle` | 右下 FAB 左侧（`right:90,bottom:22`） | `_measurePickerActive && (候选数>1 或 特征激活)`；普通→循环候选；特征→循环特征 |
+| 特征 / 回准星 | `measure-feature` | 左下（环绕 bottom:10；飞行 bottom:52） | 点选工具且小窗关闭；`_featurePick==null` 显示 `特征`，激活显示 `回准星` |
+| 完成（面积） | `measure-finish` | 左下（环绕 bottom:52；飞行 bottom:94） | 仅面积草稿 ≥3 点；把底部中央让给辅助小屏 |
+| 选区 / 继续选 | `measure-region` | 右侧中部 | 小窗关闭且未在画选区 |
+| 清除选区 | `measure-region-clear` | 右侧中部、选区下方 | 有选区且小窗关闭/未画选区 |
+| 选区绘制中的取消 | `measure-selection-cancel`（顶部「绘制选区」条） | 顶部中央（画选区时） | 取消本次绘制，保留已有选区 |
+| 状态胶囊 | `measure-step` / `measure-candidate` (+ `measure-hint` 在下方) | 顶部中央 | 步骤/候选标签/短提示；`candidateText` 为空时不显示分隔与候选 |
+| 吸附 | `measure-snap` | 小悬浮窗内（点选工具） | 显示 `吸附 16px`；点击 8→16→26→8 并立即刷新 |
+| 辅助小屏 | `pick-aux-views`（含 `pick-aux-top` / `pick-aux-side`） | 底部中央（D-pad 右侧、FAB 左侧） | 点选工具且候选非空；只读；见 §11 |
+| 小窗开关 / 关闭 | `measure-window-toggle` / `measure-window-close` | 右上结果胶囊 / 窗头 | 打开时隐藏候选胶囊与特征/选区组（候选/小屏仍按条件显示） |
+
+> 说明：小窗打开时 `measure-feature` 隐藏，但特征状态可保留；`measure-cycle`、`measure-confirm`、辅助小屏仍可显示。v0.38 起没有 `measure-three-view` / `measure-three-view-window` / 全屏 picker。
+
+### 7.3 选点确认流程（`选点` FAB）
+1. `_measurePickerActive` 必须为真（见 §8.1）；否则 `_confirmMeasurePoint` 直接 return。
+2. **特征分支**：`_featurePick != null` → `_addMeasurePoint(feature.source)`；成功后 `_resetFeatureState()`（清特征、特征列表、cursor）；`_scheduleMeasureCandidates(immediate: true)`；返回。即使重复点被拒也清特征并刷新。
+3. **普通分支**：取 `viewerSize`；空 → `画布未就绪`；重跑 `pickCandidatesAt(center, currentRadius, 12)`；空 → 清候选/index + hint `无候选点`；否则 `i = index.clamp(0, fresh.length-1)`，`_addMeasurePoint(fresh[i].sourcePosition, candidates: fresh, candidateIndex: i)`。
+4. `_addMeasurePoint` 内：重复检测 → 加点 → 按工具自动完成/等完成 → 必要时立即刷新（见 §8）。
+
+### 7.4 环绕快速点击（orbit tap-to-pick）
+- `PointCloudViewer(onTapPosition: ...)` 只在 `_measuring && !_measureFly && !_measureSelecting` 时接 `_onMeasureTapAt`；其它时候恢复普通查看器点击（如关面板）。
+- `_onMeasureTapAt(local)`：
+  - `_measurePickerActive` 必须为真；飞行模式不接（look 层 `measure-look-area` 覆盖主屏，飞行用准星+`选点`；点击用于转头）。
+  - 若特征激活：先 `_resetFeatureState()`（见 §14 空白点击边界）。
+  - `pickCandidatesAt(local, radius: 28.0, maxCandidates: 1)`；空 → hint `此处无点`；有 → `_addMeasurePoint(hits.first.sourcePosition)`；随后 `_scheduleMeasureCandidates(immediate: true)`。
+  - 快速点击不选候选列表/不弹雷达；直接取这 28px 内排序第一的点；周围多点时仍受内圈深度优先影响。
+- 画选区时 `onTapPosition` 为 null（正在画多边形），不触发快速选点。
+
+### 7.5 飞行（漫游）
+- 进入飞行：`beginFreeFly`、FOV 保存并设 65°；`_measureFly=true`、清候选/index、`_scheduleMeasureCandidates(immediate:true)`；HUD 换 D-pad/复位/FOV/速度；look 层在 overlay 之下、HUD 之上；点击画布用于转头，不触发 `_onMeasureTapAt`。
+- 飞行选点只走 **准星 + `选点`**（及 `换一个` / `特征`）。
+- FOV 35–85°，速度 0.5/1/2/4×（默认 1×≈2.0m/s），reset 只复位视角/位置并立即刷新候选；相机变化照常 90ms 防抖。
+- 退出飞行：恢复 FOV、endFreeFly、清候选/index、immediate 刷新（特征边界见 §14）。
+
+### 7.6 撤销 / 清空 / 删除记录
+- `_undoMeasure`：`_resetFeatureState()`；草稿非空→删最后一点，否则删最后一条记录；`immediate` 刷新候选。
+- `_clearMeasure`：`_resetFeatureState()`；清草稿+记录；`immediate` 刷新。
+- `_deleteMeasureRecord`：`_resetFeatureState()` + 删除指定记录；不额外刷新（候选保持；特征清除后 `measure-candidate` 可能仍显示旧候选直到下次刷新——见 §14）。
+- 退出/重进测量会清空草稿，但**记录仍在内存**（v0.36）。
+
+---
+
+## 8. 点选工具、草稿与完成规则
+
+### 8.1 哪些工具会选点（`_measurePickerActive`，L351）
+```dart
+_activeTool == MeasureTool.length ||
+_activeTool == MeasureTool.angle ||
+_activeTool == MeasureTool.area ||
+(_activeTool == MeasureTool.volume &&
+ _volumeMethod == VolumeMethod.heightfield &&
+ _heightBaseMode == HeightBaseMode.threePoint &&
+ _measureDraft.length < 3)
+```
+- 长度、角度、面积：始终点选。
+- 体积→高度场→三点基准：前 3 个基准点由选点获得；选满 3 个后 `_measurePickerActive=false`（十字/雷达/小屏/特征/选点 FAB/换一个均不再显示），改由 `计算` 执行。
+- OBB、高度场水平基准、截面：不选点（无 `measure-confirm`、无小屏/特征；这些工具的按钮在各自面板/计算 FAB）。
+- 切换工具 `_setMeasureTool`：草稿清空、清候选/index/次要预览、重算/清特征与辅助缓存、`_scheduleMeasureCandidates(immediate:true)`（切到截面时只准备截面预览）；`_activeTool` 相同则无操作。
+
+### 8.2 步骤标签（`_measureStepLabel`）
+| 工具 | 文案 |
+|---|---|
+| 长度 | `第 1 点`（草稿空）/ `第 2 点` |
+| 角度 | `角度 1/3`、`角度 2/3`、`角度 3/3`（选完第 3 点自动完成并清草稿，回 `角度 1/3`） |
+| 面积 | `面积 1`、`面积 2`…（≥3 点可 `完成`；完成后回 `面积 1`） |
+| 体积 三点基准 | `基准 1/3`、`基准 2/3`、`基准 3/3`（选满 3 个基准后停在校准，不再选点；`计算` 可用） |
+| 体积 OBB | `OBB`（无选点） |
+| 体积 高度场水平 | `高度场`（无选点） |
+| 截面 | `截面 X/Y/Z`（无选点） |
+
+候选标签（`_measureCandidateLabel`）：特征激活 → `特征 · ${label}`；候选空 → `未对准`；否则 `候选 ${i+1}/${N}`。
+
+### 8.3 `_addMeasurePoint`（L422）：重复、完成、记录
+对传入源坐标 `source`：
+1. **重复检测**（阈值 1e-6 m）：
+   - 长度：仅与 `草稿.first` 比较（第 2 点不能与第 1 点重合）；重合 → hint `两点重合`，返回 false；
+   - 其它工具：与草稿中任一点比较；重合 → hint `点重合`，返回 false。
+2. **写入草稿**：`_measureDraft.add(source.copy)`；若传入 `candidates`（来自 `选点` 的 fresh 列表）则同时覆盖 `_measureCandidates/_measureCandidateIndex`。
+3. **按工具完成**：
+   - **长度**：草稿长度到 2 → `measurePointPair` → 追加 `长度 N` 记录 → 清草稿 → `completed=true`。第 1 点只入草稿。
+   - **角度**：草稿到 3 → `measureAngle`（第 2 点为顶点）；非退化 → 追加 `角度 N` 记录并 `completedAngle=true`；无论是否退化都清草稿、`completed=true`；退化时若没有记录则 hint `角度无效`。
+   - **面积**：草稿 ≥3 仍只收集，**不自动完成**；`完成` FAB（`_finishAreaMeasurement`）才计算/记录/清草稿。
+   - **体积三点基准**：草稿到 3 → `completed=true`（仅表示基准点选完；不计算、不记录）；之后 `_measurePickerActive=false`，`计算` 才执行。
+   - OBB/水平高度场/截面/其它工具不会走选点入口（`_measurePickerActive` 门控）。
+4. **返回 `completed`**（是否结束本轮点选）。`completed` 时 `_scheduleMeasureCandidates(immediate:true)`；未完成时保留候选（普通选点用 fresh 写回；快速点击随后外部 immediate 刷新）。
+5. 记录 id 全局递增；名称按工具分别计数（`长度 1`、`角度 1`、`面积 1`、`体积 1`、`截面 1`…）；**仅内存**。
+
+### 8.4 源坐标进入记录
+- 长度：`measurePointPair`（3D 距离、水平/高差等 detail；见 `measure_geometry.dart`）。
+- 角度：`measureAngle(a, vertex, c)`；面积：`measurePolygonArea(draft)`；高度场三点基准：`draft` 三点作为 `threePointBase` 传给 `measureHeightfieldVolume`；OBB/高度场水平/截面范围 = `_volumeRangePoints()`/`measurementSourcePoints`（选区否则全部 display），不依赖选点草稿。
+- 具体数值口径/公式/警告见 G1 文档与 `g1_geometry.dart`，本文件不重复。
+
+---
+
+## 9. 提示与常见反馈（选点相关）
+
+| 触发 | hint / 行为 |
+|---|---|
+| 进入测量后准星附近无点 | 候选空 → `未对准`；`选点` → `无候选点`；不产生点 |
+| 环绕快速点空白 | `此处无点` |
+| 长度第 2 点与第 1 点重合 | `两点重合`，不加点 |
+| 角度/面积/三点基准重复草稿点 | `点重合`，不加点 |
+| 角度退化（第 2 点与相邻点重合/光线过短） | `角度无效`（且不加角度记录），草稿仍清空 |
+| 面积自交 | `选区自交`（在 `_finishAreaMeasurement`；不记录） |
+| 面积非平面 | 记录后 hint `非平面，面积为近似` |
+| 选区完成 | `已选 N 点`；继续选无新点 `未选中新点`；过小 `选区太小` |
+| 特征列表为空 | `无特征点` |
+| 无点云/画布未就绪 | `无点` / `画布未就绪` |
+
+全局 `_measureHint` 显示在状态胶囊下方（`measure-hint`），下次成功动作/切换通常清空；`_showMeasureHint` 只 `setState(_measureHint=text)`。
+
+---
+
+## 10. P2 特征候选（`buildPickFeatures`）
+
+### 10.1 生成（`lib/measure/pick_features.dart:26`）
+输入：`points`（**完整范围**源坐标：当前选区否则全部 display，经 `_getAuxRange()`），`up = _viewer.upSource`。
+- 归一化 up（无效/零向量回退 +Z）；`e1` = +X 投影到水平面（退化依次回退 +Y、+Z 再归一化）；`e2 = up × e1`。
+- `h(p)=p·up`。按顺序加入，`maxFeatures=48` 截断：
+  1. **最高**：`h` 最大的 display 点（实际点；取最先遇到的索引）；
+  2. **最低**：`h` 最小的 display 点（若与最高同索引则不加）；
+  3. **OBB 1..8**：`measureObbVolume(points, up: u)` 非空时，`obb.corners[0..7]`（合成精确角点；顺序 bottom 4 + top 4）；`isObb=true`；不参与后续 0.01m 去重；
+  4. **俯视 / 正视 / 侧视 轮廓**：对点云按 `stride=max(1, n~/12000)` 抽样（≤12001 个）；每视图 2D 凸包（Andrew）：
+     - 俯视 `(u,v)`；正视 `(u,h)`；侧视 `(v,h)`；
+     - 每视图从凸包均匀取最多 `min(8, hull.length)` 个顶点（`idx = hull[(k*hull.length/take).floor()]`），映射回抽样点 → 原范围实际点；
+     - 与已加入特征（含最高/最低/OBB）按源坐标 **0.01m 网格** round 去重；重复跳过；
+  5. 返回不可变 `List<PickFeature>`。
+- `PickFeature{source, label, isObb}`；label：`最高`、`最低`、`OBB 1`…`OBB 8`、`俯视轮廓`/`正视轮廓`/`侧视轮廓`。
+- 名称注意：辅助小屏的“侧视”画的是 **e1–up (u,h)**，而特征列表里 `(u,h)` 命名为 **正视轮廓**、`(v,h)` 命名为 **侧视轮廓**（三视图命名按 `俯视/正视/侧视`）；二者“侧视”不是同一个投影平面。实际以坐标轴写进 UI 说明为准。
+- 前端不自动应用特征；只作为可选候选。
+
+### 10.2 加载与缓存
+- `_ensurePickFeatures()`：`_pickRangeKey = '${hasSelection}|${selectedCount}|${displayPointCount}'`；相同 key 且 `_pickFeatures` 非空 → 复用；否则 `buildPickFeatures(_getAuxRange(), up)` 并记 key。
+- 首次点 `特征` 才惰性计算（同步，UI isolate）；含 `measureObbVolume`（凸包/排序）与抽样凸包，范围大时首次可能耗几十~数百 ms（未真机/大点云基准）。
+- `_getAuxRange()` 在 key 变化时重取范围快照并清 `_pickFeatures/_pickFeaturesKey`；`_resetFeatureState()` 也清空特征列表、key、cursor、`_featurePick`。
+- `_getAuxRange()` 的缓存 key 不含 up/数据修订；点云重载/相机变化不会触发（范围 key 不变时复用快照）；重进/换工具会清 `_auxRange*`。
+
+### 10.3 特征选择状态机
+```text
+_featurePick == null
+   │ 点 measure-feature（特征）
+   ▼
+_ensurePickFeatures(); 空 → hint 无特征点
+   │ _featureCursor=0 → _applyFeaturePick(0) → 最高
+   ▼
+_featurePick = 最高
+   · _measureCandidates = [合成候选{displayIndex:-1, sourcePosition:最高}]
+   · _measureCandidateIndex=0
+   · 状态胶囊：`特征 · 最高`；主屏磁吸环落在特征投影
+   · 小屏中心=特征；小屏内局部 ±0.8m 的所有特征画菱形（当前特征青色大菱形）
+   · measure-cycle 可见（条件含 _featurePick != null）：循环 _featureCursor+1 → 最低 → OBB1..8 → 轮廓…（wrap）
+   · 相机移动/90ms 刷新被 _refreshMeasureCandidates 早退跳过（特征保持）
+   │ 点 measure-feature（此时显示 回准星）→ _resetFeatureState() + 清候选/index + immediate 刷新
+   ▼
+_featurePick == null（普通准星候选，小屏中心=当前候选）
+```
+- `_applyFeaturePick(i)`：设置 `_featureCursor=i`、`_featurePick=f`、`_measureCandidates=[合成 ViewerPickCandidate]`、index=0、清 hint。不查准星、不触发 `pickCandidatesAt`。
+- `_toggleFeaturePick()`：特征激活→清特征+候选/index+hint → immediate 刷新；未激活→`_ensurePickFeatures()`；空提示 `无特征点`；否则 `_applyFeaturePick(0)`（最高）。
+- `_cycleFeaturePick()`：`_featureCursor = (_featureCursor + 1) % features.length` → `_applyFeaturePick`。
+- `_cycleMeasureCandidate()`：`_featurePick != null` → `_cycleFeaturePick()`；否则循环普通候选 index。
+- `_confirmMeasurePoint()`：`_featurePick != null` → 直接用 `feature.source`（见 §7.3）；随后 `_resetFeatureState()`；`immediate` 刷新准星候选。
+- 特征激活时 `_refreshMeasureCandidates()` **直接 return**：相机移动不会用准星候选覆盖合成候选；主屏磁吸环每帧按源坐标投影跟随，辅助小屏中心跟随特征；`_measureCandidateIndex` 保持 0。
+- 合成候选的 `screenPosition=Offset.zero`、`screenDistance=0`、`depth=0`、`displayIndex=-1` 仅占位；overlay/小屏都用 `sourcePosition` 实时投影，不依赖这些占位值。
+
+### 10.4 特征选择被清除的时机（当前）
+| 时机 | 位置 | 结果 |
+|---|---|---|
+| 再次点 `measure-feature`（回准星） | `_toggleFeaturePick` | 清特征+候选→立即准星刷新 |
+| `选点` 确认特征 | `_confirmMeasurePoint` | 用特征坐标入草稿→清特征→立即刷新 |
+| 环绕快速点击 | `_onMeasureTapAt` | 先清特征，再按点击选点（见 §14 空白点击边界） |
+| 撤销 / 清空 / 删除记录 | `_undoMeasure`/`_clearMeasure`/`_deleteMeasureRecord` | 清特征（后两者不立即刷新见 §14） |
+| 切换工具 | `_setMeasureTool` | 清特征+候选→immediate |
+| 点 `选区`/`清除选区`/取消选区 | `_measureRegionAction`/`_clearMeasureRegion`/`_cancelMeasureRegionSelection` | 清特征 |
+| 范围 key 变化（选区变化） | `_getAuxRange` | 清特征列表/缓存；若 `_featurePick` 未清则见 §14 风险 |
+| 进入/退出测量、退出页面 | `_enterMeasureMode`/`_exitMeasureMode` | 清特征+缓存 |
+| 切换体积方法 / 基准模式 / 进出飞行 | `_setVolumeMethod`/`_setHeightBaseMode`/`_onMeasureCameraMode` | **未调用 `_resetFeatureState`**，见 §14 |
+
+### 10.5 OBB 角点是合成点
+- `OBB 1..8` 是 `measureObbVolume` 的最外接盒角点，**不一定在原始点云里**；确认后会作为精确源坐标进入草稿（例如作为长度端点/角度点/面积顶点/三点基准点），后续测量完全按该坐标计算。UI 上通过 `特征 · OBB n`/小屏青色菱形表明是特征选择，不是普通点云点。
+- 只有 OBB 有效（2D 凸包可形成矩形/存在最小外接矩形）时才有 OBB 特征；退化点云可能没有。
+- 2D 凸包顶点是抽样后的实际点，不保证包含所有极端/内凹角；最多每视图 8 个、总 48 个。
+
+---
+
+## 11. 辅助小屏：`PcdPickAuxViews`
+
+位置：`lib/ui/library/pcd_pick_aux_views.dart:71`；页面在 HUD 内以底部中央 `Center` 放置（`Positioned(left:0,right:0,bottom:10)`）。
+
+### 11.1 显示条件与布局
+- 条件：`_measurePickerActive && _measureCandidates.isNotEmpty`（点选工具且有候选/特征）。
+- 位置：底部中央；800×360 窗口模式下两屏各固定 **104×84**、间距 6（总宽 214，居中 x≈293–507，y≈143–227）：
+  - D-pad 在飞行时占 left:100..≈288，小屏从 ≈293 起，留 ~5px；
+  - 选点 FAB 在右（≈720 起）、换一个在 ≈666–710；
+  - 主准星中心在画布中心（x=400,y≈118），小屏在其下方，不遮准星；
+  - 雷达在左上、选区在右中、窗口在右上，不重叠。
+- 只读：整个 widget 包 `IgnorePointer`，不接收点击/拖动，主屏手势照常穿透到查看器/HUD。
+- 候选为空（未对准）→ 小屏隐藏（HUD 短提示/主屏十字显示未对准）；特征激活时始终有合成候选，故小屏显示。
+
+### 11.2 数据与坐标
+- `points`：`_getAuxRange()`（当前选区否则全部 display 的源坐标快照，缓存）。
+- `center`：当前候选 `_measureCandidates[activeIdx].sourcePosition`（普通=点云实际点；特征=特征源坐标，可为合成 OBB 角）。
+- `otherCandidates`：当前候选列表中除 active 外的所有候选源坐标（特征激活时为空）。
+- `features`：`_pickFeatures`（只有点过 `特征`/特征激活后才非空；未加载时为空 → 小屏不画特征菱形）。
+- `activeFeature`：`_featurePick`（高亮当前特征；其它特征仍画琥珀菱形）。
+- `halfExtent = 0.8`（米，固定；页面传入）。
+- 基：up 归一化（无效回退 +Z）；`e1` = +X 投影到水平面（退化→+Y→+Z）；`e2 = up×e1`；`u=p·e1`、`v=p·e2`、`h=p·up`；`uc,vc,hc` = center 的对应分量。
+- **俯视**：横轴 u、纵轴 v；局部点条件 `|u-uc|≤0.8 && |v-vc|≤0.8`；屏幕 y 向上为正（大 v 在上）。
+- **侧视**：横轴 u、纵轴 h；局部点条件 `|u-uc|≤0.8 && |h-hc|≤0.8`；屏幕 y 向上为正（大 h 在上）。
+  - 注意：当前侧视是 **e1–up**（不是 e2–up）；与特征 `正视轮廓` 同平面。
+- 每屏映射：`scale = min((w-8)/(2×0.8), (h-8)/(2×0.8))`；`screen = (w/2 + dx×scale, h/2 − dy×scale)`；即 center 永远在屏幕中心（画淡十字线）。
+- 扫描：`_rebuild()` 遍历全部 `points`，分别收集俯视/侧视局部点；其它候选偏移；特征偏移（只画在 ±0.8m 窗口内的，窗口外不画，但 `换一个` 仍可切到并居中）。
+
+### 11.3 绘制（只读）
+- 面板：深色半透明底 `0xF2101A2B`、圆角 9、边框白 16%；左上角小标签 `俯视` / `侧视`。
+- 局部点：白色 α0.62、1.6px 圆点，`drawPoints`。
+- 其它候选：橙色环（半径 5 底 + 3.8 描边）——用于在局部俯/侧视里对比“其它候选在哪”。
+- 当前候选：屏幕中心固定画氰色环（r7 淡填充、r6 2px 环、r2.2 实心点）。
+- 特征：琥珀菱形（半径 4.2）；当前 `activeFeature` 青色大菱形（6.0；按 label 相等匹配；`最高/最低/OBB n` 唯一，但同一视图的多个轮廓顶点共享 `俯视轮廓` 等 label → 激活轮廓特征时同视图轮廓菱形会一起变青，属当前小瑕疵）；在窗口外跳过。
+- 面板尺寸固定 104×84；小屏不可缩放/平移/点选。
+- 缓存：`didUpdateWidget` 比较 key（points 身份、center 坐标、halfExtent、otherCandidates 身份、features 身份）；变化才 `_rebuild()` 重新扫描范围点；否则复用上次局部点集（painter 每帧只重画缓存）。
+
+---
+
+## 12. 主屏/小屏/特征三者关系
+
+| 状态 | `_measureCandidates` | 主屏 overlay | 小屏中心 | 小屏特征菱形 | `measure-feature` 标签 | `measure-cycle` |
+|---|---|---|---|---|---|---|
+| 普通、有候选 | `pickCandidatesAt` 列表（≤12） | 当前候选环+雷达全部候选 | 当前候选 | `_pickFeatures` 当前值（点过特征后非空，否则空） | `特征` | 候选>1 时显示，循环候选 |
+| 普通、无候选 | 空 | 十字（无色/灰/白），无环/雷达 | 小屏隐藏 | — | `特征`（仍可点，进入特征） | 隐藏 |
+| 特征激活 | 单元素合成候选（`特征 · label`） | 环落在特征投影；无雷达（只有 1 个候选） | 特征源坐标 | 显示（`_pickFeatures` 已加载）；当前特征青色大菱形 | `回准星` | 显示，循环特征 |
+| 选区绘制中 | 空 | `showPicker` 但无候选（选区层另行绘制） | 小屏隐藏 | — | 隐藏（HUD 隐藏组） | 隐藏 |
+| 非点选工具 | 空 | 无十字/环/雷达 | 隐藏 | — | 隐藏（`_measurePickerActive=false`） | 隐藏 |
+
+- 特征激活时 `_refreshMeasureCandidates()` 早退；相机/数据通知只触发 90ms 定时器后空转，不会改 `_measureCandidates`。
+- `_featurePick` 与 `_pickFeatures` 独立：`回准星` 清两者；`特征` 重新加载列表（若缓存 key 未变则复用）。
+- `选点` 是唯一把当前候选/特征写入草稿的入口（环绕快速点击是“点击位置直接取第一候选”的另一入口）。
+
+---
+
+## 13. 状态字段速查（`pcd_viewer_page.dart`）
+
+| 字段 | 初始/含义 |
+|---|---|
+| `_measuring` | 是否在 PCD 测量模式 |
+| `_measureSelecting`（getter） | `_measuring && (selectionModeEnabled || isSelectingRegion)`；选区绘制中 |
+| `_measurePickerActive`（getter） | 当前工具是否需要选点（§8.1） |
+| `_measureSnapRadius` | `16`；8/16/26 循环 |
+| `_measureCandidates` | `List<ViewerPickCandidate>`；当前候选（可能为空/单元素合成特征） |
+| `_measureCandidateIndex` | 当前活动候选下标；普通刷新保留（越界回 0） |
+| `_measureDraft` | 源坐标草稿；长度/角度/面积/三点基准 |
+| `_measureRecords` | 内存记录（不持久化） |
+| `_measureHint` | 状态胶囊下方短提示 |
+| `_measurePickTimer` | 90ms 防抖 / immediate 刷新定时器 |
+| `_measureFly` | 漫游模式（选点只走准星+选点） |
+| `_featurePick` | 当前特征选择（null=普通候选） |
+| `_pickFeatures` / `_pickFeaturesKey` | 特征列表缓存 / 范围 key |
+| `_featureCursor` | 特征循环游标（-1=未进入） |
+| `_auxRangePoints` / `_auxRangeKey` | 辅助小屏/特征的范围快照与 key（`hasSelection|selectedCount|displayPointCount`） |
+| `_measureWindowOpen` | 小悬浮窗打开；影响 `measure-feature`/选区组/小窗显示 |
+| `_activeTool` | `length/angle/area/volume/section` |
+| `_volumeMethod` / `_heightBaseMode` | OBB/高度场；水平/三点基准（决定三点基准是否选点） |
+
+---
+
+## 14. 当前边界、已发现风险与限制
+
+### 14.1 特征选择与模式切换的状态边界（代码审查发现，建议后续修复）
+以下路径会改变“是否可选点/候选列表”，但**没有**调用 `_resetFeatureState()`；可能与 `_featurePick` 组合出短暂不一致：
+
+1. **切换体积方法** `_setVolumeMethod`（L574）：
+   - 三点基准下选中特征（`_featurePick=最高`，候选=合成单元素）→ 切到 `OBB`：清空草稿与候选，但 `_featurePick` 残留；此时非点选工具，小屏/特征胶囊隐藏。
+   - 再切回 `高度场`（基准仍为三点）：`_measurePickerActive=true`，但 `_measureCandidates` 为空且 `_refreshMeasureCandidates()` 因 `_featurePick != null` 早退 → 准星无候选、小屏隐藏，状态却显示 `特征 · 最高`；可按 `回准星` 或 `换一个` 恢复。
+2. **切换高度场基准** `_setHeightBaseMode`（L587）：三点↔水平切换不清特征；三点→水平→三点 时特征仍激活（候选合成保留，小屏显示特征），属“意外继承”。
+3. **进出飞行** `_onMeasureCameraMode`（L943）：进入/退出飞行都会 `_measureCandidates = []`、立即刷新；但 `_featurePick != null` 时刷新早退 → 合成候选丢失；小屏隐藏、状态仍 `特征 · xx`；可按 `换一个`/`回准星` 恢复。
+4. **环绕快速点击空白** `_onMeasureTapAt`（L893）：先 `_resetFeatureState()`，若 `hits.isEmpty()` 直接 hint `此处无点` return；没有清 `_measureCandidates` 也没有刷新 → 残留合成候选/小屏（显示 `候选 1/1`），直到下一次相机/工具/选点刷新。  
+   - 建议统一：凡进入/离开选点工具或清候选的地方都 `_resetFeatureState()` 并在清完后 `immediate` 刷新；或 `_resetFeatureState` 始终伴随清合成候选。
+5. `_deleteMeasureRecord` 清特征后不刷新候选；状态可能短时仍显示旧候选列表（无大碍，下次刷新恢复）。
+6. `_finishAreaMeasurement` 不清特征：面积 `完成` 后若特征仍激活，会继续保留特征选择（小屏/胶囊仍显示 `回准星`）。
+
+> 这些是当前代码事实，不影响主流程（特征→选点/换一个/回准星正常）；修复时建议补对应 widget 用例。
+
+### 14.2 选点本身的固有限制
+- **单视角透视歧义仍在**：候选来自屏幕投影，`inner` 内“深度近优先”只保证优先可见表面，同一像素附近多个点仍可能不是用户想要的那个；辅助小屏 ±0.8m + 其它候选橙环 + 雷达用于人工判断，但没有真正的遮挡/法线/角点识别。
+- **候选 ≤12、吸附半径 8/16/26**：密集区域可能截断；远距离/稀疏点需在面板里加吸附半径或飞近；没有“点云距离吸附”，只有屏幕像素半径。
+- **90ms 防抖**：相机停下后候选/小屏才更新；拖动中旧候选可能可被 `选点` 按下（`选点` 会 fresh 重算，故以按下时为准）。
+- **index 保留语义**：刷新保留 index（越界回 0）可能让“候选 2/N”在移动后对应另一个点；特征/切换工具/选区会重置。
+- **同分无稳定排序键**：`List.sort` 未 tie-break index；极端同距/同深时顺序依赖实现。
+- **小屏固定 ±0.8m、只读、无缩放/平移/屏内点选**：局部窗口外点不可见；特征标记只显示窗口内的特征；点很稀疏时小屏可能点少；切候选靠 `换一个`/`特征`。
+- **小屏“侧视”是 e1–up**，与特征命名 `正视轮廓` 同平面；`侧视轮廓` 是另一个平面（v,h）——命名需注意（§10.1）。
+- **特征不是自动拐角识别**：最高/最低为全局极值；OBB 角是包围盒合成角（非盒体可能不在表面）；2D 凸包只覆盖外轮廓、且抽样/每视图最多 8、总上限 48；内凹角/斜角不一定有标记；没有轮廓角点检测/P3。
+- **性能**：`pickCandidatesAt` 每次扫描全量 display（11 万级通常可接受，1M 未测）；90ms 防抖降低频率；`_ensurePickFeatures` 首次同步执行 OBB（凸包排序）+ 抽样凸包；辅助小屏每次候选变化扫描全范围建局部点集（O(n)）；大点云/低端机可能卡顿，未真机基准；无 isolate。
+- **记录仅内存**：选点产生的测量记录不写 sidecar/不导出；离开 PCD 页丢失（同 v0.36）。
+- **未真机手势验证**：主屏环绕拖动/双指、飞行 look/D-pad、小屏位置仅在 800×360 widget 测试及 1.3× 既有布局下验证；真机手感/遮挡/性能未测。
+
+### 14.3 已移除/不再存在
+- v0.37 全屏 `PcdThreeViewPicker`（`lib/ui/library/pcd_three_view_picker.dart` 已删）、`measure-three-view` / `measure-three-view-window`、`_threeViewOpen/_threeViewPoints/_threeViewToken`、`_openThreeView/_closeThreeView/_onThreeViewConfirm`、小窗 `onThreeView` 按钮、全屏返回分支均已移除。
+- 旧的“近看 1m” `freeFlyJumpNearSources` 已在 v0.34 前移除，不属于当前选点。
+- 实时（live）查看器没有测量选点；只有 PCD 事后查看器。
+
+---
+
+## 15. 测试覆盖
+
+| 文件 | 与选点相关的覆盖 |
+|---|---|
+| `test/measure/viewer_measure_candidates_test.dart` | `pickCandidatesAt`：半径内全 display 点/源坐标/displayIndex 唯一；半径 clamp、cap、无候选、无采样 stride（全 display 都参与）、`sourcePosition` 与投影一致；**未直接断言内圈深度/外圈距离排序**（该规则目前靠实现与本说明，建议后续补单测） |
+| `test/files/pcd_measure_test.dart`（测量 widget 共 11 项） | 无候选：准星空白 `未对准`/选点不产生点/提示；多候选：候选 1/N、换一个 2/N、选点采用切换后的候选、吸附 8/16/26；v0.38 辅助小屏：主屏/HUD 仍在、无全屏 picker、`pick-aux-views`/top/side、center=当前候选、otherCandidates=len-1、换一个跟随、确认进草稿；v0.38 特征：最高→换一个→最低→回准星→OBB1（center=OBB corners[0]）→确认→普通 3D 完成长度；G1 角度/面积/OBB/高度场三点/选区范围/截面等共用选点流程 |
+| `test/measure/g1_geometry_test.dart` | 特征 OBB 角点/几何口径的底层真值（71 项） |
+
+v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests all pass**；`flutter analyze --no-pub` → No issues；`dart format` → 121 files 0 changed。  
+证据：[p2-20-main-aux-pick-views](../docs/evidence/phase2/p2-20-main-aux-pick-views/README.md)、[p2-19-three-view-picking](../docs/evidence/phase2/p2-19-three-view-picking/README.md)（历史）。
+
+---
+
+## 16. 版本演进（与选点相关）
+
+| 版本 | 选点相关变化 |
+|---|---|
+| v0.30 | 测量模式引入：全量 display `pickCandidatesAt`、准星磁吸环、左上雷达、候选循环、`选点` FAB、环绕快速点击、飞行 look + 准星选点、吸附 8/16/26 |
+| v0.32 | 紧凑测量 HUD / 小悬浮窗；选点相关按钮位置/状态胶囊整理 |
+| v0.33 | 自由选区过滤候选与快速点击（`_selectedMask`）；选区提示短 hint；`继续选` 前置 |
+| v0.34 | 选区可多次叠加/移除近看 1m/飞行视野可调 |
+| v0.35 | `继续选` 改为交集缩小；漫游灵敏度/速度/复位调整 |
+| v0.36 | G1 五项；`measurementSourcePoints(selectedOnly)` 全 display 源坐标 API（选区范围）；`选点` FAB 支持高度场三点基准；候选/记录复用 |
+| v0.37 | 全屏三视图 `PcdThreeViewPicker` + 特征候选（最高/最低/OBB角/2D凸包）；**已被 v0.38 取代** |
+| v0.38 | **移除全屏三视图**；主 3D 不变 + 底部中央两个局部俯/侧小屏（±0.8m，只读）；特征候选并入主 HUD `特征`/`回准星` 胶囊 + `换一个` 循环；`完成` 移左列；当前实现 |
+
+---
+
+## 17. 后续改动检查清单（建议）
+
+- 改候选算法/排序：同时更新 `viewer_measure_candidates_test.dart` 的排序/内圈/cap 断言与 widget 测试（多候选换一个/小屏中心）。
+- 改特征生成：确认 `buildPickFeatures` 的顺序/上限/去重、OBB 合成角语义、辅助小屏特征可见窗口、`_ensurePickFeatures` 缓存 key。
+- 改工具/模式切换：按 §14.1 先清理 `_featurePick` 与候选再切换；补对应 widget 用例（三点基准特征→OBB→高度场；飞行切换；空白快速点击）。
+- 改选区：保持“候选/快速点击受 `_selectedMask` 限制，范围=选区否则全部 display”；范围 key 变化使辅助小屏/特征缓存失效。
+- 改小屏：保持 `IgnorePointer`、不遮主准星/雷达/选区/FAB/D-pad；窗口模式 800×360 + 1.3× 不溢出。
+- 任何选点变更都先过：`dart format` → `flutter analyze --no-pub` → 相关测试 → 全量 `flutter test --no-pub` → 更新本文件与证据。
