@@ -21,6 +21,7 @@ import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
 import 'pcd_measure_widgets.dart';
+import 'pcd_three_view_picker.dart';
 
 /// 回看页可打开的浮窗：`显示`（显示设置）与 `工具`（地图工具）。
 /// 同一时间只开一个；两者都非模态、右侧停靠。
@@ -164,6 +165,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   double _sectionAxisMin = 0;
   double _sectionAxisMax = 1;
   SectionMeasurement? _sectionPreview;
+  // v0.37 P1+P2: dedicated three-view point picker overlay.
+  bool _threeViewOpen = false;
+  List<vm.Vector3> _threeViewPoints = const <vm.Vector3>[];
+  int _threeViewToken = 0;
   List<ViewerPickCandidate> _measureCandidates = const <ViewerPickCandidate>[];
   int _measureCandidateIndex = 0;
   String? _measureHint;
@@ -282,6 +287,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _sectionPreview = null;
       _sectionAxis = 'X';
       _sectionThickness = 0.05;
+      _threeViewOpen = false;
+      _threeViewPoints = const <vm.Vector3>[];
+      _threeViewToken++;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -313,6 +321,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _measureHint = null;
       _activeTool = MeasureTool.length;
       _sectionPreview = null;
+      _threeViewOpen = false;
+      _threeViewPoints = const <vm.Vector3>[];
+      _threeViewToken++;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -395,7 +406,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// Adds one picked source point for the active point-picking tool.
   /// length: 2nd point completes; angle: 3rd completes; area: waits for 完成;
   /// heightfield three-point base: collects 3 base points, then 计算.
-  void _addMeasurePoint(
+  bool _addMeasurePoint(
     vm.Vector3 source, {
     List<ViewerPickCandidate>? candidates,
     int candidateIndex = 0,
@@ -411,7 +422,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
     if (duplicate) {
       _showMeasureHint(tool == MeasureTool.length ? '两点重合' : '点重合');
-      return;
+      return false;
     }
     var completed = false;
     var completedAngle = false;
@@ -479,6 +490,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       final last = _measureRecords.isNotEmpty ? _measureRecords.last : null;
       if (last == null) _showMeasureHint('角度无效');
     }
+    return completed;
   }
 
   /// Completes an area polygon from the current draft (≥3 points).
@@ -1006,6 +1018,66 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // v0.37 P1+P2: three-view point picker
+  // ---------------------------------------------------------------------------
+
+  /// Opens the dedicated three-view picker over the whole page for point tools.
+  /// Range = current selection (if any) else all display points (source coords).
+  void _openThreeView() {
+    if (!_measuring || !_measurePickerActive || _measureSelecting) return;
+    final pts = _viewer.measurementSourcePoints(
+      selectedOnly: _viewer.hasSelection,
+    );
+    if (pts.isEmpty) {
+      _showMeasureHint('无点');
+      return;
+    }
+    _measurePickTimer?.cancel();
+    _stopMeasureFlyHold();
+    setState(() {
+      _threeViewPoints = pts;
+      _threeViewToken++;
+      _threeViewOpen = true;
+      _measureWindowOpen = false;
+      _measureHint = null;
+      _measureCandidates = const <ViewerPickCandidate>[];
+      _measureCandidateIndex = 0;
+    });
+  }
+
+  void _closeThreeView() {
+    if (!_threeViewOpen) return;
+    setState(() {
+      _threeViewOpen = false;
+      _threeViewPoints = const <vm.Vector3>[];
+      _threeViewToken++;
+    });
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
+  /// A point confirmed in three-view mode is fed through the exact same draft /
+  /// completion logic as a 3D 选点. Length / angle / three-point base close the
+  /// overlay when completed; area stays in three-view until 返回 (then 完成 in 3D).
+  void _onThreeViewConfirm(vm.Vector3 source) {
+    if (!_measuring || !_threeViewOpen) return;
+    final completed = _addMeasurePoint(source);
+    if (completed) {
+      setState(() {
+        _threeViewOpen = false;
+        _threeViewPoints = const <vm.Vector3>[];
+        _threeViewToken++;
+      });
+    } else {
+      setState(() {
+        _threeViewToken++;
+        _measureCandidates = const <ViewerPickCandidate>[];
+        _measureCandidateIndex = 0;
+      });
+    }
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
   /// v0.35 measurement selection refine: `选区` draws a first region. When a
   /// selection exists, `继续选` keeps showing the current selection and draws a
   /// further loop that NARROWS it (previous selected ∩ new loop); the previous
@@ -1281,6 +1353,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// 返回语义：先关设置面板 → 再退出全屏 → 最后才离开页面。
   /// 窗口模式下顶栏返回箭头使用它；全屏下顶栏隐藏，由系统返回键触发。
   void _handleBack() {
+    if (_threeViewOpen) {
+      _closeThreeView();
+      return;
+    }
     if (_measuring) {
       if (_measureSelecting) {
         _cancelMeasureRegionSelection();
@@ -1326,7 +1402,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       canPop: !_overlayOpen && !_isFullscreen && !_measuring,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_measuring) {
+        if (_threeViewOpen) {
+          _closeThreeView();
+        } else if (_measuring) {
           if (_measureSelecting) {
             _cancelMeasureRegionSelection();
           } else if (_measureWindowOpen) {
@@ -1605,6 +1683,23 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onTap: _cycleMeasureCandidate,
                                   ),
                                 ),
+                              if (_measurePickerActive && !_measureWindowOpen)
+                                Positioned(
+                                  left: 12,
+                                  bottom: _measureFly ? 52 : 10,
+                                  child: CapturePillButton(
+                                    key: const ValueKey<String>(
+                                      'measure-three-view',
+                                    ),
+                                    label: '三视图',
+                                    icon: Icons.view_quilt_rounded,
+                                    tone: CaptureButtonTone.surface,
+                                    height: 36,
+                                    fontSize: 12,
+                                    radius: 12,
+                                    onPressed: _openThreeView,
+                                  ),
+                                ),
                               // v0.34: 选区按钮在屏幕右侧中部（竖排：选区/继续选 +
                               // 清除）；窗口打开时让位。v0.33 的「近看 1m」已按
                               // 用户反馈移除；飞行复位移到左下（雷达下方、D-pad 左侧）。
@@ -1679,6 +1774,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                     ),
                   if (_measuring && _measureWindowOpen && !_measureSelecting)
                     _buildMeasureWindow(size: screen, insets: insets),
+                  if (_measuring && _threeViewOpen)
+                    Positioned.fill(
+                      child: PcdThreeViewPicker(
+                        points: _threeViewPoints,
+                        up: _viewer.upSource,
+                        stepLabel: _measureStepLabel,
+                        token: _threeViewToken,
+                        onConfirm: _onThreeViewConfirm,
+                        onClose: _closeThreeView,
+                      ),
+                    ),
                 ],
               );
             },
@@ -1926,6 +2032,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                       _nudgeSectionPosition(_sectionStepMeters),
                   onSectionThickness: _setSectionThickness,
                   onCalculate: _calculateActiveTool,
+                  onThreeView: _openThreeView,
                 ),
               ),
             ],

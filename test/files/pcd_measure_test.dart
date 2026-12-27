@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pointtrail_flutter/measure/g1_geometry.dart';
 import 'package:pointtrail_flutter/measure/measure_geometry.dart';
 import 'package:pointtrail_flutter/theme.dart';
+import 'package:pointtrail_flutter/ui/library/pcd_three_view_picker.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
@@ -1078,6 +1080,167 @@ void main() {
       await _flushSnackBars(tester);
     },
   );
+
+  testWidgets(
+    'v0.37 P1 三视图选点：俯视重叠的 A/B 两候选可换一个；正视点候选切换为 B；确认后长度 = 1.118m（不是 A 的 1.000m）',
+    (tester) async {
+      final h = await _pumpViewer(tester, <List<double>>[
+        <double>[0, 0, 0], // A: bottom of the overlap
+        <double>[0, 0, 0.5], // B: same top-view projection, higher
+        <double>[1, 0, 0], // C
+      ]);
+      final controller = h.controller;
+      await _openMeasure(tester);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(_k('measure-three-view'), findsOneWidget);
+      await _tapKey(tester, 'measure-three-view');
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(_k('pcd-three-view-picker'), findsOneWidget);
+      expect(_k('three-view-top'), findsOneWidget);
+      expect(_k('three-view-front'), findsOneWidget);
+      expect(_k('three-view-side'), findsOneWidget);
+      expect(_text(tester, 'three-view-step'), '三视图选点 · 第 1 点');
+      expect(_text(tester, 'three-view-candidate'), '点选');
+
+      // Exact same initial-fit math as the picker: up=+Z → e1=X, e2=Y;
+      // top=(u,v), front=(u,h), side=(v,h); bounds top u/v 0..1/0..0,
+      // front u/h 0..1/0..0.5.
+      final topRect = tester.getRect(_k('three-view-top'));
+      final frontRect = tester.getRect(_k('three-view-front'));
+      final topT = ThreeViewTransform.fit(
+        minX: 0,
+        maxX: 1,
+        minY: 0,
+        maxY: 0,
+        size: topRect.size,
+      );
+      final frontT = ThreeViewTransform.fit(
+        minX: 0,
+        maxX: 1,
+        minY: 0,
+        maxY: 0.5,
+        size: frontRect.size,
+      );
+
+      // Tap ~16px beside the shared top-view projection of A/B: outside the
+      // 12px feature-marker hit radius (B is 最高), inside the 22px candidate
+      // radius → both A and B become overlapping candidates.
+      await tester.tapAt(
+        topRect.topLeft +
+            topT.toScreen(0, 0, topRect.size) +
+            const Offset(16, 0),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(_text(tester, 'three-view-candidate'), '候选 1/2');
+      final firstCoords = _text(tester, 'three-view-coords');
+      expect(
+        firstCoords == 'X 0.00  Y 0.00  Z 0.00 m' ||
+            firstCoords == 'X 0.00  Y 0.00  Z 0.50 m',
+        isTrue,
+        reason: 'two candidates overlap in top view: $firstCoords',
+      );
+      await _tapKey(tester, 'three-view-next');
+      final secondCoords = _text(tester, 'three-view-coords');
+      expect(secondCoords, isNot(firstCoords));
+      expect(
+        secondCoords == 'X 0.00  Y 0.00  Z 0.00 m' ||
+            secondCoords == 'X 0.00  Y 0.00  Z 0.50 m',
+        isTrue,
+      );
+
+      // Cross-view candidate picking: tap B's marker in the FRONT view.
+      // Front separates the two by height (Z=0.50 vs 0.00).
+      await tester.tapAt(
+        frontRect.topLeft + frontT.toScreen(0, 0.5, frontRect.size),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(_text(tester, 'three-view-coords'), 'X 0.00  Y 0.00  Z 0.50 m');
+      await _tapKey(tester, 'three-view-confirm');
+      await tester.pump(const Duration(milliseconds: 120));
+      // length still needs its 2nd point → picker stays open, candidates reset.
+      expect(_k('pcd-three-view-picker'), findsOneWidget);
+      expect(_text(tester, 'three-view-step'), '三视图选点 · 第 2 点');
+      expect(_text(tester, 'three-view-candidate'), '点选');
+      await _tapKey(tester, 'three-view-close');
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(_k('pcd-three-view-picker'), findsNothing);
+
+      // Complete the length in 3D with C(1,0,0): B→C = sqrt(1.25) = 1.118 m.
+      await _pivotTo(tester, controller, vm.Vector3(1, 0, 0));
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-result-value'), '1.118 m');
+      await _openMeasureWindow(tester);
+      expect(_text(tester, 'measure-result-detail'), contains('高差 -0.500 m'));
+      expect(tester.takeException(), isNull);
+      await _flushSnackBars(tester);
+    },
+  );
+
+  testWidgets('v0.37 P2 特征候选：最高→最低→OBB 角点循环，标记可选中；确认 OBB 角点进入草稿（实际点/合成角点均支持）', (
+    tester,
+  ) async {
+    final points = <List<double>>[
+      <double>[0, 0, 0],
+      <double>[2, 0, 0],
+      <double>[2, 1, 0],
+      <double>[0, 1, 0],
+      <double>[0, 0, 0.5],
+      <double>[2, 0, 0.5],
+      <double>[2, 1, 0.5],
+      <double>[0, 1, 0.5],
+    ];
+    final h = await _pumpViewer(tester, points);
+    final controller = h.controller;
+    final obb = measureObbVolume(<vm.Vector3>[
+      for (final p in points) vm.Vector3(p[0], p[1], p[2]),
+    ], up: vm.Vector3(0, 0, 1));
+    expect(obb, isNotNull);
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 160));
+    await _tapKey(tester, 'measure-three-view');
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(_k('pcd-three-view-picker'), findsOneWidget);
+
+    // 1) highest feature (actual point)
+    await _tapKey(tester, 'three-view-feature');
+    expect(_text(tester, 'three-view-candidate'), '特征 · 最高');
+    expect(_text(tester, 'three-view-coords'), 'X 0.00  Y 0.00  Z 0.50 m');
+    // 2) lowest feature
+    await _tapKey(tester, 'three-view-feature');
+    expect(_text(tester, 'three-view-candidate'), '特征 · 最低');
+    expect(_text(tester, 'three-view-coords'), 'X 0.00  Y 0.00  Z 0.00 m');
+    // 3) OBB corner 1 (synthetic exact corner)
+    await _tapKey(tester, 'three-view-feature');
+    expect(_text(tester, 'three-view-candidate'), '特征 · OBB 1');
+    final c0 = obb!.corners[0];
+    expect(
+      _text(tester, 'three-view-coords'),
+      'X ${c0.x.toStringAsFixed(2)}  Y ${c0.y.toStringAsFixed(2)}  Z ${c0.z.toStringAsFixed(2)} m',
+    );
+    // Confirm the OBB corner as the first length point; picker stays for point 2.
+    await _tapKey(tester, 'three-view-confirm');
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(_k('pcd-three-view-picker'), findsOneWidget);
+    expect(_text(tester, 'three-view-step'), '三视图选点 · 第 2 点');
+    expect(_text(tester, 'three-view-candidate'), '点选');
+    await _tapKey(tester, 'three-view-close');
+    await tester.pump(const Duration(milliseconds: 120));
+    // Finish with a normal 3D pick: from OBB corner c0 to (2,1,0.5) corner.
+    await _pivotTo(tester, controller, vm.Vector3(2, 1, 0.5));
+    await _tapKey(tester, 'measure-confirm');
+    expect(
+      _k('measure-record-1'),
+      findsNothing,
+    ); // window hidden; record in memory
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    final expected = (c0 - vm.Vector3(2, 1, 0.5)).length;
+    expect(
+      _text(tester, 'measure-result-value'),
+      '${expected.toStringAsFixed(3)} m',
+    );
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
 
   testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
     tester,

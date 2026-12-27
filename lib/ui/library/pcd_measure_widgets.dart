@@ -671,6 +671,7 @@ class PcdMeasurePanel extends StatelessWidget {
     required this.onSectionPosInc,
     required this.onSectionThickness,
     required this.onCalculate,
+    required this.onThreeView,
   });
 
   final MeasureTool activeTool;
@@ -709,6 +710,7 @@ class PcdMeasurePanel extends StatelessWidget {
   final VoidCallback onSectionPosInc;
   final ValueChanged<double> onSectionThickness;
   final VoidCallback onCalculate;
+  final VoidCallback onThreeView;
 
   bool get _isPickerTool =>
       activeTool == MeasureTool.length ||
@@ -1058,6 +1060,22 @@ class PcdMeasurePanel extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
+          ],
+          if (_isPickerTool) ...<Widget>[
+            const SizedBox(height: 5),
+            Align(
+              alignment: Alignment.centerRight,
+              child: CapturePillButton(
+                key: const ValueKey<String>('measure-three-view-window'),
+                label: '三视图',
+                icon: Icons.view_quilt_rounded,
+                tone: CaptureButtonTone.surface,
+                height: 32,
+                fontSize: 11.5,
+                radius: 10,
+                onPressed: onThreeView,
+              ),
             ),
           ],
           const SizedBox(height: 6),

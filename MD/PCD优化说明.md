@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -246,6 +246,13 @@
 - **测试**：全量 **481 pass**（408 + 71 + 2）；analyze clean；format 119 files；证据 `p2-18-g1-angle-area-volume-section/`。
 - **限制**：仅内存记录（无 sidecar/导出）；同步计算未真机/未 1M 基准；截面位置 ±5cm 无滑杆；折线/周长、平面吸附、视图预设、房间/墙面/凸包/体素/多法、持久化、教程未做。
 
+### 3.17 v0.37 — P1 三视图选点模式 + P2 特征候选（极值/凸包/OBB 角点）
+
+- **P1 三视图**：新 `PcdThreeViewPicker`（独立全页覆盖，仅点选工具）；重力对齐 `e1/e2/up`；俯视(u,v)/正视(u,h)/侧视(v,h)；参考点抽样、命中/候选完整范围（选区或全部 display 源坐标）；点击候选（22px，≤12）→ 三视图同点高亮 → 其他视图点候选互证切换 / `换一个` / `确认` 进原草稿；长度/角度/三点基准完成自动关，面积留模式后 `返回`+`完成`；`返回`/系统返回不丢已选；每视图平移/双指缩放；浮动 `measure-three-view` + 小窗 `measure-three-view-window`。
+- **P2 特征候选**：最高/最低（实际点）、OBB 8 角点（合成精确角，OBB 有效时）、每视图 2D 凸包顶点（≤12k 抽样，每视图≤8，实际点）；琥珀菱形三视图同步；`特征` 循环或点菱形；不自动吸附；上限 48；未做 2D 轮廓角点/3D 自动拐角（P3）。
+- **测试**：P1 俯视重合 A/B 消歧→正视选 B→长度 1.118m（非 1.000m）；P2 8 角盒 最高→最低→OBB1 坐标与 `measureObbVolume.corners[0]` 一致→确认→3D 完成；全量 **483 pass**、analyze clean、format 120 files；证据 `p2-19-three-view-picking/`。
+- **限制**：未真机/未 500k–1M 打开耗时；三视图仅点选工具、无 3D 预览；OBB 角点为包围盒角；2D 凸包为抽样外轮廓；未做轮廓角点/3D自动拐角；记录仅内存；教程未做。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -285,7 +292,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **481 tests all pass**（v0.36：408 + G1 geometry 71 + G1 widget 2；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **483 tests all pass**（v0.37：481 + 三视图/特征 widget 2；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -318,6 +325,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **选点 v0.37**：三视图 + 特征候选（最高/最低/OBB角/2D凸包）；未做轮廓角点/3D自动拐角；未真机；记录仍仅内存；教程未做。
 - **G1 测量 v0.36**：仅内存记录/无导出；未真机/未 1M 性能；截面位置 ±5cm 无滑杆；高度场三点无效回退水平；折线/周长/平面吸附/房间/墙体/报告未做；教程未做。
 - **测量/事后查看 v0.35**：继续选=交集缩小（不支持加选）；漫游默认 2.0m/s、0.09m/45ms、0.12°/px，真机手感待确认；教程未做。
 - **测量/事后查看 v0.34**：选区可多次叠加（右侧中部 `继续选`/`清除`）；近看 1m 已移除；漫游视野 65°±5°（35–85°）；未真机；教程未做。
