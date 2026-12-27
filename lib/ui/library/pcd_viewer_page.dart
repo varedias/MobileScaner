@@ -10,6 +10,7 @@ import '../../files/recorded_file.dart' show fileNameOf;
 import '../../measure/g1_geometry.dart';
 import '../../measure/measure_geometry.dart';
 import '../../measure/measurement_models.dart';
+import '../../measure/pick_features.dart';
 import '../../viewer/first_person_camera.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
@@ -21,7 +22,7 @@ import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
 import 'pcd_measure_widgets.dart';
-import 'pcd_three_view_picker.dart';
+import 'pcd_pick_aux_views.dart';
 
 /// 回看页可打开的浮窗：`显示`（显示设置）与 `工具`（地图工具）。
 /// 同一时间只开一个；两者都非模态、右侧停靠。
@@ -165,10 +166,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   double _sectionAxisMin = 0;
   double _sectionAxisMax = 1;
   SectionMeasurement? _sectionPreview;
-  // v0.37 P1+P2: dedicated three-view point picker overlay.
-  bool _threeViewOpen = false;
-  List<vm.Vector3> _threeViewPoints = const <vm.Vector3>[];
-  int _threeViewToken = 0;
+  // v0.38: main 3D stays unchanged; two small local top/side views assist.
+  List<vm.Vector3> _auxRangePoints = const <vm.Vector3>[];
+  String? _auxRangeKey;
+  // P2 feature candidates (人工确认, never auto-applied); lazily built.
+  List<PickFeature> _pickFeatures = const <PickFeature>[];
+  String? _pickFeaturesKey;
+  PickFeature? _featurePick;
+  int _featureCursor = -1;
   List<ViewerPickCandidate> _measureCandidates = const <ViewerPickCandidate>[];
   int _measureCandidateIndex = 0;
   String? _measureHint;
@@ -247,6 +252,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   void _refreshMeasureCandidates() {
     if (!mounted || !_measuring) return;
+    // A confirmed P2 feature pick is kept (projected by source) until the user
+    // returns to the crosshair, confirms it, or changes tool/selection.
+    if (_featurePick != null) return;
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) return;
     final list = _viewer.pickCandidatesAt(
@@ -287,9 +295,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _sectionPreview = null;
       _sectionAxis = 'X';
       _sectionThickness = 0.05;
-      _threeViewOpen = false;
-      _threeViewPoints = const <vm.Vector3>[];
-      _threeViewToken++;
+      _resetFeatureState();
+      _auxRangePoints = const <vm.Vector3>[];
+      _auxRangeKey = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -321,9 +329,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _measureHint = null;
       _activeTool = MeasureTool.length;
       _sectionPreview = null;
-      _threeViewOpen = false;
-      _threeViewPoints = const <vm.Vector3>[];
-      _threeViewToken++;
+      _resetFeatureState();
+      _auxRangePoints = const <vm.Vector3>[];
+      _auxRangeKey = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -370,12 +378,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 
   String get _measureCandidateLabel {
+    if (_featurePick != null) return '特征 · ${_featurePick!.label}';
     if (_measureCandidates.isEmpty) return '未对准';
     final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
     return '候选 ${i + 1}/${_measureCandidates.length}';
   }
 
   void _cycleMeasureCandidate() {
+    if (_featurePick != null) {
+      _cycleFeaturePick();
+      return;
+    }
     if (_measureCandidates.length <= 1) return;
     setState(() {
       _measureCandidateIndex =
@@ -540,6 +553,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
       _sectionPreview = null;
+      _resetFeatureState();
+      _auxRangePoints = const <vm.Vector3>[];
+      _auxRangeKey = null;
     });
     if (tool == MeasureTool.section) {
       _prepareSectionPreview();
@@ -836,6 +852,15 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// no point is added.
   void _confirmMeasurePoint() {
     if (!_measuring || !_measurePickerActive) return;
+    final feature = _featurePick;
+    if (feature != null) {
+      _addMeasurePoint(feature.source);
+      if (mounted) {
+        setState(() => _resetFeatureState());
+      }
+      _scheduleMeasureCandidates(immediate: true);
+      return;
+    }
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) {
       _showMeasureHint('画布未就绪');
@@ -867,6 +892,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// 选点 button only (the look layer swallows taps).
   void _onMeasureTapAt(Offset localPosition) {
     if (!_measuring || _measureFly || !_measurePickerActive) return;
+    if (_featurePick != null) _resetFeatureState();
     final hits = _viewer.pickCandidatesAt(
       localPosition,
       radius: 28.0,
@@ -883,6 +909,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _undoMeasure() {
     if (!_measuring) return;
     setState(() {
+      _resetFeatureState();
       _measureHint = null;
       if (_measureDraft.isNotEmpty) {
         _measureDraft.removeLast();
@@ -896,6 +923,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _clearMeasure() {
     if (!_measuring) return;
     setState(() {
+      _resetFeatureState();
       _measureDraft.clear();
       _measureRecords.clear();
       _measureHint = null;
@@ -906,6 +934,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _deleteMeasureRecord(int id) {
     if (!_measuring) return;
     setState(() {
+      _resetFeatureState();
       _measureRecords.removeWhere((r) => r.id == id);
       _measureHint = null;
     });
@@ -1019,63 +1048,95 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // v0.37 P1+P2: three-view point picker
+  // v0.38 auxiliary local top/side views + P2 feature picks (main 3D unchanged)
   // ---------------------------------------------------------------------------
 
-  /// Opens the dedicated three-view picker over the whole page for point tools.
-  /// Range = current selection (if any) else all display points (source coords).
-  void _openThreeView() {
-    if (!_measuring || !_measurePickerActive || _measureSelecting) return;
-    final pts = _viewer.measurementSourcePoints(
+  void _resetFeatureState() {
+    _featurePick = null;
+    _pickFeatures = const <PickFeature>[];
+    _pickFeaturesKey = null;
+    _featureCursor = -1;
+  }
+
+  String get _pickRangeKey =>
+      '${_viewer.hasSelection}|${_viewer.selectedCount}|${_viewer.displayPointCount}';
+
+  /// Complete source range for auxiliary views / features, cached per selection
+  /// state. This is a list snapshot; aux widget scans it when the candidate
+  /// changes (local ±0.8m window).
+  List<vm.Vector3> _getAuxRange() {
+    final key = _pickRangeKey;
+    if (_auxRangeKey == key && _auxRangePoints.isNotEmpty) {
+      return _auxRangePoints;
+    }
+    _auxRangeKey = key;
+    _auxRangePoints = _viewer.measurementSourcePoints(
       selectedOnly: _viewer.hasSelection,
     );
-    if (pts.isEmpty) {
-      _showMeasureHint('无点');
-      return;
+    _pickFeatures = const <PickFeature>[];
+    _pickFeaturesKey = null;
+    return _auxRangePoints;
+  }
+
+  List<PickFeature> _ensurePickFeatures() {
+    final key = _pickRangeKey;
+    if (_pickFeaturesKey == key && _pickFeatures.isNotEmpty) {
+      return _pickFeatures;
     }
-    _measurePickTimer?.cancel();
-    _stopMeasureFlyHold();
+    _pickFeatures = buildPickFeatures(_getAuxRange(), up: _viewer.upSource);
+    _pickFeaturesKey = key;
+    return _pickFeatures;
+  }
+
+  void _applyFeaturePick(int index) {
+    final features = _pickFeatures;
+    if (features.isEmpty || index < 0 || index >= features.length) return;
+    final f = features[index];
     setState(() {
-      _threeViewPoints = pts;
-      _threeViewToken++;
-      _threeViewOpen = true;
-      _measureWindowOpen = false;
-      _measureHint = null;
-      _measureCandidates = const <ViewerPickCandidate>[];
+      _featureCursor = index;
+      _featurePick = f;
+      _measureCandidates = <ViewerPickCandidate>[
+        ViewerPickCandidate(
+          displayIndex: -1,
+          sourcePosition: f.source,
+          screenPosition: Offset.zero,
+          screenDistance: 0,
+          depth: 0,
+        ),
+      ];
       _measureCandidateIndex = 0;
+      _measureHint = null;
     });
   }
 
-  void _closeThreeView() {
-    if (!_threeViewOpen) return;
-    setState(() {
-      _threeViewOpen = false;
-      _threeViewPoints = const <vm.Vector3>[];
-      _threeViewToken++;
-    });
-    _scheduleMeasureCandidates(immediate: true);
-  }
-
-  /// A point confirmed in three-view mode is fed through the exact same draft /
-  /// completion logic as a 3D 选点. Length / angle / three-point base close the
-  /// overlay when completed; area stays in three-view until 返回 (then 完成 in 3D).
-  void _onThreeViewConfirm(vm.Vector3 source) {
-    if (!_measuring || !_threeViewOpen) return;
-    final completed = _addMeasurePoint(source);
-    if (completed) {
+  /// `特征` pill: first press enters feature picking at the first feature
+  /// (最高); while active the pill reads `回准星` and pressing it returns to the
+  /// crosshair candidates. `换一个` cycles features while active.
+  void _toggleFeaturePick() {
+    if (!_measuring || !_measurePickerActive) return;
+    if (_featurePick != null) {
       setState(() {
-        _threeViewOpen = false;
-        _threeViewPoints = const <vm.Vector3>[];
-        _threeViewToken++;
-      });
-    } else {
-      setState(() {
-        _threeViewToken++;
+        _resetFeatureState();
         _measureCandidates = const <ViewerPickCandidate>[];
         _measureCandidateIndex = 0;
+        _measureHint = null;
       });
+      _scheduleMeasureCandidates(immediate: true);
+      return;
     }
-    _scheduleMeasureCandidates(immediate: true);
+    final features = _ensurePickFeatures();
+    if (features.isEmpty) {
+      _showMeasureHint('无特征点');
+      return;
+    }
+    _applyFeaturePick(0);
+  }
+
+  void _cycleFeaturePick() {
+    final features = _ensurePickFeatures();
+    if (features.isEmpty) return;
+    final next = (_featureCursor + 1) % features.length;
+    _applyFeaturePick(next);
   }
 
   /// v0.35 measurement selection refine: `选区` draws a first region. When a
@@ -1084,6 +1145,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// region stays visible while drawing (no full-cloud reset). `清除` clears all.
   void _measureRegionAction() {
     if (!_measuring) return;
+    if (_featurePick != null) _resetFeatureState();
     if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
       _cancelMeasureRegionSelection();
       return;
@@ -1103,6 +1165,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// Clears every selected region and restores full display.
   void _clearMeasureRegion() {
     if (!_measuring) return;
+    if (_featurePick != null) _resetFeatureState();
     if (_viewer.hasSelection ||
         _viewer.selectionModeEnabled ||
         _viewer.isSelectingRegion) {
@@ -1117,6 +1180,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// kept (additive drawing is aborted, filter restored).
   void _cancelMeasureRegionSelection() {
     if (!_measuring) return;
+    if (_featurePick != null) _resetFeatureState();
     if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
       _viewer.cancelSelectionMode();
     }
@@ -1353,10 +1417,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// 返回语义：先关设置面板 → 再退出全屏 → 最后才离开页面。
   /// 窗口模式下顶栏返回箭头使用它；全屏下顶栏隐藏，由系统返回键触发。
   void _handleBack() {
-    if (_threeViewOpen) {
-      _closeThreeView();
-      return;
-    }
     if (_measuring) {
       if (_measureSelecting) {
         _cancelMeasureRegionSelection();
@@ -1402,9 +1462,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       canPop: !_overlayOpen && !_isFullscreen && !_measuring,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_threeViewOpen) {
-          _closeThreeView();
-        } else if (_measuring) {
+        if (_measuring) {
           if (_measureSelecting) {
             _cancelMeasureRegionSelection();
           } else if (_measureWindowOpen) {
@@ -1650,32 +1708,70 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onPressed: _calculateActiveTool,
                                   ),
                                 ),
-                              // v0.36 完成: bottom-center so it never collides with
-                              // the right-middle selection group / 选点 FAB / D-pad.
+                              // v0.38: 俯/侧 两个小辅助视图放在底部中央（D-pad 右侧、
+                              // 选点 FAB 左侧，不遮挡主 3D 准星/十字）。显示当前候选 ±0.8m
+                              // 局部俯视/侧视；其它候选橙色、特征菱形；只读不拦截手势。
                               if (_measurePickerActive &&
-                                  _activeTool == MeasureTool.area &&
-                                  _measureDraft.length >= 3)
+                                  _measureCandidates.isNotEmpty)
                                 Positioned(
                                   left: 0,
                                   right: 0,
                                   bottom: 10,
                                   child: Center(
-                                    child: CapturePillButton(
-                                      key: const ValueKey<String>(
-                                        'measure-finish',
-                                      ),
-                                      label: '完成',
-                                      icon: Icons.check_rounded,
-                                      tone: CaptureButtonTone.surface,
-                                      height: 38,
-                                      fontSize: 12,
-                                      radius: 12,
-                                      onPressed: _finishAreaMeasurement,
+                                    child: Builder(
+                                      builder: (_) {
+                                        final activeIdx = _measureCandidateIndex
+                                            .clamp(
+                                              0,
+                                              _measureCandidates.length - 1,
+                                            );
+                                        return PcdPickAuxViews(
+                                          points: _getAuxRange(),
+                                          up: _viewer.upSource,
+                                          center: _measureCandidates[activeIdx]
+                                              .sourcePosition,
+                                          otherCandidates: <vm.Vector3>[
+                                            for (
+                                              var i = 0;
+                                              i < _measureCandidates.length;
+                                              i++
+                                            )
+                                              if (i != activeIdx)
+                                                _measureCandidates[i]
+                                                    .sourcePosition,
+                                          ],
+                                          features: _pickFeatures,
+                                          activeFeature: _featurePick,
+                                          halfExtent: 0.8,
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
+                              // v0.38 完成按钮移到左列（主屏底部中央让给俯/侧小视图）；
+                              // 飞行：复位10 / 特征52 / 完成94；环绕：特征10 / 完成52。
                               if (_measurePickerActive &&
-                                  _measureCandidates.length > 1)
+                                  _activeTool == MeasureTool.area &&
+                                  _measureDraft.length >= 3)
+                                Positioned(
+                                  left: 12,
+                                  bottom: _measureFly ? 94 : 52,
+                                  child: CapturePillButton(
+                                    key: const ValueKey<String>(
+                                      'measure-finish',
+                                    ),
+                                    label: '完成',
+                                    icon: Icons.check_rounded,
+                                    tone: CaptureButtonTone.surface,
+                                    height: 36,
+                                    fontSize: 12,
+                                    radius: 12,
+                                    onPressed: _finishAreaMeasurement,
+                                  ),
+                                ),
+                              if (_measurePickerActive &&
+                                  (_measureCandidates.length > 1 ||
+                                      _featurePick != null))
                                 Positioned(
                                   right: 90,
                                   bottom: 22,
@@ -1683,21 +1779,25 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onTap: _cycleMeasureCandidate,
                                   ),
                                 ),
+                              // P2 特征候选：首次点按进入（最高），再点回准星；
+                              // 激活时「换一个」切换下一特征（最高/最低/OBB角点/轮廓）。
                               if (_measurePickerActive && !_measureWindowOpen)
                                 Positioned(
                                   left: 12,
                                   bottom: _measureFly ? 52 : 10,
                                   child: CapturePillButton(
                                     key: const ValueKey<String>(
-                                      'measure-three-view',
+                                      'measure-feature',
                                     ),
-                                    label: '三视图',
-                                    icon: Icons.view_quilt_rounded,
+                                    label: _featurePick == null ? '特征' : '回准星',
+                                    icon: _featurePick == null
+                                        ? Icons.auto_awesome_rounded
+                                        : Icons.gps_fixed_rounded,
                                     tone: CaptureButtonTone.surface,
                                     height: 36,
                                     fontSize: 12,
                                     radius: 12,
-                                    onPressed: _openThreeView,
+                                    onPressed: _toggleFeaturePick,
                                   ),
                                 ),
                               // v0.34: 选区按钮在屏幕右侧中部（竖排：选区/继续选 +
@@ -1774,17 +1874,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                     ),
                   if (_measuring && _measureWindowOpen && !_measureSelecting)
                     _buildMeasureWindow(size: screen, insets: insets),
-                  if (_measuring && _threeViewOpen)
-                    Positioned.fill(
-                      child: PcdThreeViewPicker(
-                        points: _threeViewPoints,
-                        up: _viewer.upSource,
-                        stepLabel: _measureStepLabel,
-                        token: _threeViewToken,
-                        onConfirm: _onThreeViewConfirm,
-                        onClose: _closeThreeView,
-                      ),
-                    ),
                 ],
               );
             },
@@ -2032,7 +2121,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                       _nudgeSectionPosition(_sectionStepMeters),
                   onSectionThickness: _setSectionThickness,
                   onCalculate: _calculateActiveTool,
-                  onThreeView: _openThreeView,
                 ),
               ),
             ],
