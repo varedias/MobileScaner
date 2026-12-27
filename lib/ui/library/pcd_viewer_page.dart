@@ -135,10 +135,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   // v0.32 compact measurement HUD: the big panel is hidden by default and
   // opens as a small floating window from the top-right result pill.
   bool _measureWindowOpen = false;
-  // v0.32 fly speed presets (multiplier on the 0.11 m coarse step per 55 ms):
-  // 1× ≈ 2.0 m/s, 2× ≈ 4.0 m/s (default; old speed was 1.64 m/s), 4×, 8×.
+  // v0.35 fly speed presets: default 1× ≈ 2.0 m/s (0.09 m per 45 ms tick),
+  // slower 0.5× ≈ 1.0 m/s, faster 2× ≈ 4.0 m/s and 4× ≈ 8.0 m/s. The v0.32
+  // default 2× (4.0 m/s) felt too sensitive on device → halved and made the
+  // step finer/smoother (45 ms ticks, smaller single-tap step).
   int _flySpeedIndex = 1;
-  static const List<double> _flySpeedMultipliers = <double>[1, 2, 4, 8];
+  static const List<double> _flySpeedMultipliers = <double>[0.5, 1, 2, 4];
   // v0.34 fly 视野可调：进入漫游时保存原第一人称 FOV（默认 65°），退出/切回
   // 环绕时恢复；飞行中可在 35°–85° 内 −/+ 调节。
   double? _fovBeforeFly;
@@ -484,7 +486,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _onFlyLookDelta(Offset delta) {
     if (!_measuring || !_measureFly) return;
     // Natural FPS drag: drag right → look right; drag up → look up.
-    _viewer.freeFlyLookBy(-delta.dx * 0.16, -delta.dy * 0.16);
+    // v0.35: slightly gentler than 0.16°/px for more controllable aiming.
+    _viewer.freeFlyLookBy(-delta.dx * 0.12, -delta.dy * 0.12);
   }
 
   void _stepFly(PcdFlyDirection dir) {
@@ -494,8 +497,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
           0,
           _flySpeedMultipliers.length - 1,
         )];
-    // 0.11 m per 55 ms ≈ 2.0 m/s at 1×; default 2× ≈ 4.0 m/s (old 1.64 m/s).
-    final step = (_flyFine ? 0.11 * 0.15 : 0.11) * speed;
+    // v0.35: 0.09 m per 45 ms ≈ 2.0 m/s at default 1× (was 4.0 m/s);
+    // 0.5× ≈ 1.0 m/s, 2× ≈ 4.0 m/s, 4× ≈ 8.0 m/s; 精调 = 0.15×.
+    final step = (_flyFine ? 0.09 * 0.15 : 0.09) * speed;
     switch (dir) {
       case PcdFlyDirection.forward:
         _viewer.freeFlyMoveBy(forward: step);
@@ -517,7 +521,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _stopMeasureFlyHold();
     _measureFlyHoldDir = dir;
     _stepFly(dir);
-    _measureFlyHoldTimer = Timer.periodic(const Duration(milliseconds: 55), (
+    _measureFlyHoldTimer = Timer.periodic(const Duration(milliseconds: 45), (
       _,
     ) {
       if (!mounted || !_measureFly) return;
@@ -537,6 +541,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     setState(() => _flyFine = !_flyFine);
   }
 
+  String _formatFlySpeed(double value) => value == value.roundToDouble()
+      ? '${value.toStringAsFixed(0)}×'
+      : '${value.toStringAsFixed(1)}×';
+
   void _cycleFlySpeed() {
     if (!_measureFly) return;
     setState(() {
@@ -544,10 +552,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
-  /// v0.34 measurement free selection (additive): `选区` starts a new region
-  /// on top of the current one (union); while adding, the full cloud is shown
-  /// again so points outside the current filter can be chosen. `继续选` does the
-  /// same when a filter exists; `清除` (measure-region-clear) clears all regions.
+  /// v0.35 measurement selection refine: `选区` draws a first region. When a
+  /// selection exists, `继续选` keeps showing the current selection and draws a
+  /// further loop that NARROWS it (previous selected ∩ new loop); the previous
+  /// region stays visible while drawing (no full-cloud reset). `清除` clears all.
   void _measureRegionAction() {
     if (!_measuring) return;
     if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
@@ -556,7 +564,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
     _measurePickTimer?.cancel();
     _stopMeasureFlyHold();
-    _viewer.startSelectionMode(additive: _viewer.hasSelection);
+    _viewer.startSelectionMode(refine: _viewer.hasSelection);
     if (!mounted) return;
     setState(() {
       _measureWindowOpen = false;
@@ -728,6 +736,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (_measuring) {
       if (text.contains('选区完成') || text.contains('闭环选区内没有点')) {
         setState(() => _measureHint = '已选 ${_viewer.selectedCount} 点');
+        return;
+      }
+      // v0.35 refine selection: empty intersection keeps the previous selection.
+      if (text.contains('选区内没有新点')) {
+        setState(() => _measureHint = '未选中新点');
         return;
       }
       if (text.contains('绘制点过少') || text.contains('范围过小')) {
@@ -1011,8 +1024,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 onHoldEnd: _stopMeasureFlyHold,
                                 onToggleFine: _toggleFlyFine,
                                 onSpeedTap: _cycleFlySpeed,
-                                speedLabel:
-                                    '${_flySpeedMultipliers[_flySpeedIndex].toStringAsFixed(0)}×',
+                                speedLabel: _formatFlySpeed(
+                                  _flySpeedMultipliers[_flySpeedIndex],
+                                ),
                               ),
                             // v0.32 compact measurement HUD (no big side panel):
                             // radar at top-left (overlay), small status pill, result/

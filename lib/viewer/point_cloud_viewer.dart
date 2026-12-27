@@ -441,15 +441,12 @@ class PointCloudViewerController extends ChangeNotifier {
   bool _isSelectingRegion = false;
   bool _selectionNeedsReapply = false;
   List<Offset> _selectionPathPoints = <Offset>[];
-  // v0.34: additive multi-region selection. Each closed loop's screen polygon
-  // is kept so density change / live reload can reapply the union; `_selectedIndices`
-  // is the union of all region hits.
+  // v0.35: repeated selection REFINES the existing selection. Every closed
+  // loop's screen polygon is kept so density change / live reload can reapply
+  // the intersection; `_selectedIndices` is the intersection of all region
+  // hits (first loop = initial region, each further loop narrows it).
   List<List<Offset>> _selectionPolygons = <List<Offset>>[];
-  bool _selectionAdditive = false;
-  // While adding a new region, render the full cloud again so the user can see
-  // and draw around points outside the current selection; the previous selection
-  // is restored (and extended) when the loop completes or is cancelled.
-  bool _selectionFilterSuppressed = false;
+  bool _selectionRefine = false;
   List<int>? _selectedIndices;
 
   double _scaleStartUserScale = 1.0;
@@ -930,10 +927,6 @@ class PointCloudViewerController extends ChangeNotifier {
         _selectedIndices = null;
         _selectionNeedsReapply = true;
       }
-    }
-    if (_selectionFilterSuppressed) {
-      _syncSelectedMask();
-      _refreshActive();
     }
     if (_displayPoints.isEmpty) {
       // An empty snapshot leaves nothing to filter; the next load is a first
@@ -1814,19 +1807,19 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     _selectionModeEnabled = !_selectionModeEnabled;
     _isSelectingRegion = false;
-    _selectionAdditive = false;
-    _selectionFilterSuppressed = false;
+    _selectionRefine = false;
     _selectionPathPoints = <Offset>[];
     _safeNotify();
     _emit(_selectionModeEnabled ? '自由选区已开启：单指绘制闭环后自动筛选' : '已退出选区模式');
   }
 
-  /// v0.34 measurement selection: starts drawing a new closed region.
-  /// [additive] = true keeps the current selection and shows the full cloud
-  /// again while drawing; the completed loop is **added** to the previous
-  /// selection (union). Call [cancelSelectionMode] to abort without touching
-  /// the existing selection.
-  void startSelectionMode({bool additive = false}) {
+  /// v0.35 measurement selection: starts drawing a new closed region.
+  /// [refine] = true (when a selection already exists) keeps showing the
+  /// current selection and **narrows it**: after the loop completes the new
+  /// selection = previous selected ∩ hits(new loop). Cancelling keeps the
+  /// previous selection untouched. First selection (refine=false) replaces any
+  /// old selection with the loop's hits.
+  void startSelectionMode({bool refine = false}) {
     if (!hasData) {
       _emit('暂无点云，无法启用选区');
       return;
@@ -1836,31 +1829,19 @@ class PointCloudViewerController extends ChangeNotifier {
     _selectionModeEnabled = true;
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
-    _selectionAdditive = additive && hasExisting;
-    _selectionFilterSuppressed = _selectionAdditive;
-    if (_selectionAdditive) {
-      // Render full cloud while drawing the additional region (existing
-      // selected indices are retained and merged on completion).
-      _syncSelectedMask();
-      _refreshActive();
-    }
+    _selectionRefine = refine && hasExisting;
     _safeNotify(scene: true);
-    _emit(_selectionAdditive ? '继续选区：绘制闭环后添加到当前选区' : '自由选区已开启：单指绘制闭环后自动筛选');
+    _emit(_selectionRefine ? '继续选区：在已有选区内绘制闭环进一步筛选' : '自由选区已开启：单指绘制闭环后自动筛选');
   }
 
   /// Leaves selection-drawing mode. Keeps any previously completed selection
-  /// (additive drawing cancelled → previous filter restored).
+  /// (refine drawing cancelled → previous filter restored unchanged).
   void cancelSelectionMode() {
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
-    _selectionAdditive = false;
-    final wasSuppressed = _selectionFilterSuppressed;
-    _selectionFilterSuppressed = false;
-    if (wasSuppressed) {
-      _syncSelectedMask();
-      _refreshActive();
-    }
+    _selectionRefine = false;
+    _refreshActive();
     _safeNotify(scene: true);
     _emit('已退出选区模式');
   }
@@ -1995,7 +1976,7 @@ class PointCloudViewerController extends ChangeNotifier {
       _selectionNeedsReapply = false;
       return;
     }
-    final indices = _computeUnionSelectionIndices(polygons);
+    final indices = _computeIntersectionSelectionIndices(polygons);
     if (indices == null) return;
     _selectionNeedsReapply = false;
     _selectedIndices = indices;
@@ -2205,7 +2186,7 @@ class PointCloudViewerController extends ChangeNotifier {
   /// `_displayPoints`; the mask only filters submitted render points.
   void _syncSelectedMask() {
     final indices = _selectedIndices;
-    if (indices == null || _selectionFilterSuppressed) {
+    if (indices == null) {
       _selectedMask = null;
       return;
     }
@@ -3389,8 +3370,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _selectedIndices = null;
     _selectedMask = null;
     _selectionPolygons = <List<Offset>>[];
-    _selectionAdditive = false;
-    _selectionFilterSuppressed = false;
+    _selectionRefine = false;
     _selectionNeedsReapply = false;
   }
 
@@ -3623,18 +3603,13 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _finishSelectionImpl() {
-    // Helper: abort drawing without dropping an existing selection.
+    // Abort drawing without touching any previously completed selection.
     void abort({required String message}) {
       _selectionModeEnabled = false;
       _isSelectingRegion = false;
       _selectionPathPoints = <Offset>[];
-      _selectionAdditive = false;
-      final wasSuppressed = _selectionFilterSuppressed;
-      _selectionFilterSuppressed = false;
-      if (wasSuppressed) {
-        _syncSelectedMask();
-        _refreshActive();
-      }
+      _selectionRefine = false;
+      _refreshActive();
       _safeNotify(scene: true);
       _emit(message);
     }
@@ -3654,33 +3629,46 @@ class PointCloudViewerController extends ChangeNotifier {
       return;
     }
 
-    final additive = _selectionAdditive;
-    final baseIndices = additive
+    final refine = _selectionRefine;
+    final baseIndices = refine
         ? (_selectedIndices ?? const <int>[])
         : const <int>[];
-    final indices = _computeSelectionIndices(polygon);
-    if (indices == null) {
+    final hits = _computeSelectionIndices(polygon);
+    if (hits == null) {
       abort(message: '选区失败，请重试');
       return;
     }
 
-    // v0.34: additive selection = union with the previous selection; first
-    // selection replaces any old one. Store each completed polygon so union
-    // filters survive density changes / reloads.
-    final merged = <int>{...baseIndices, ...indices}.toList()..sort();
-    if (additive) {
-      if (indices.isNotEmpty) {
-        _selectionPolygons = <List<Offset>>[
-          ..._selectionPolygons,
-          List<Offset>.unmodifiable(polygon),
-        ];
+    // v0.35: repeated selection narrows the existing selection:
+    //   first loop  → selected = hits(loop)
+    //   refine loop → selected = previous selected ∩ hits(loop)
+    // While drawing, the previous selection stayed visible; on success only
+    // the intersection is shown. An empty intersection keeps the previous
+    // selection (and reports 未选中新点) instead of wiping the filter.
+    Set<int>? next;
+    if (refine) {
+      final hitSet = hits.toSet();
+      next = baseIndices.where(hitSet.contains).toSet();
+      if (next.isEmpty) {
+        _selectionModeEnabled = false;
+        _selectionRefine = false;
+        _refreshActive();
+        _safeNotify(scene: true);
+        _emit('选区内没有新点');
+        return;
       }
+    }
+    final merged = (next ?? hits.toSet()).toList()..sort();
+    if (refine) {
+      _selectionPolygons = <List<Offset>>[
+        ..._selectionPolygons,
+        List<Offset>.unmodifiable(polygon),
+      ];
     } else {
       _selectionPolygons = <List<Offset>>[List<Offset>.unmodifiable(polygon)];
     }
     _selectedIndices = merged;
-    _selectionAdditive = false;
-    _selectionFilterSuppressed = false;
+    _selectionRefine = false;
     _syncSelectedMask();
     _selectionModeEnabled = false;
     _selectionNeedsReapply = false;
@@ -3790,18 +3778,24 @@ class PointCloudViewerController extends ChangeNotifier {
   /// applies the stored polygon straight away so a live update keeps the
   /// selection without a one-frame flash of the full cloud. Returns `false`
   /// when no projection is possible yet (the viewer's post-frame hook retries).
-  /// Union of all completed region polygons, or null when projection is not
-  /// possible yet (viewer post-frame hook retries via [reapplySelectionIfNeeded]).
-  List<int>? _computeUnionSelectionIndices(List<List<Offset>> polygons) {
-    final union = <int>{};
+  /// Intersection of all completed region polygons, or null when projection
+  /// is not possible yet (viewer post-frame hook retries via
+  /// [reapplySelectionIfNeeded]). First loop → its hits; each further loop
+  /// narrows to points inside ALL loops.
+  List<int>? _computeIntersectionSelectionIndices(List<List<Offset>> polygons) {
+    Set<int>? result;
     for (final polygon in polygons) {
       if (polygon.length < 3) continue;
-      final indices = _computeSelectionIndices(polygon);
-      if (indices == null) return null;
-      union.addAll(indices);
+      final hits = _computeSelectionIndices(polygon);
+      if (hits == null) return null;
+      if (result == null) {
+        result = hits.toSet();
+      } else {
+        final hitSet = hits.toSet();
+        result = result.where(hitSet.contains).toSet();
+      }
     }
-    final list = union.toList()..sort();
-    return list;
+    return (result ?? <int>{}).toList()..sort();
   }
 
   bool _reapplySelectionWithPredictedScale(List<List<Offset>> polygons) {
@@ -3812,7 +3806,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final maxSpread = math.max(spreadX, math.max(spreadY, spreadZ));
     if (maxSpread <= 0) return false;
     _camera.modelScale = 1 / maxSpread;
-    final indices = _computeUnionSelectionIndices(polygons);
+    final indices = _computeIntersectionSelectionIndices(polygons);
     if (indices == null) return false;
     _selectedIndices = indices;
     _syncSelectedMask();

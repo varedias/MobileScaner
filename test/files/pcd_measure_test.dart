@@ -192,19 +192,23 @@ Future<void> _pivotTo(
 }
 
 /// Draws a closed free-selection loop on the canvas around the crosshair
-/// (canvas-centre rectangle). Measurement HUD hides itself while drawing.
+/// (canvas-centre rectangle by default, or around [localCenter] in viewer-local
+/// pixels). Measurement HUD hides itself while drawing.
 Future<void> _drawMeasureSelection(
   WidgetTester tester, {
+  Offset? localCenter,
   double halfW = 42,
   double halfH = 34,
 }) async {
   final canvas = tester.getRect(find.byType(PointCloudViewer));
-  final c = canvas.center;
+  final c = localCenter == null ? canvas.center : canvas.topLeft + localCenter;
+  // Start with a long vertical edge: Flutter's scale gesture only starts after
+  // touch slop, so a thin horizontal first edge would lose the first corners.
   final corners = <Offset>[
     c + Offset(-halfW, -halfH),
-    c + Offset(halfW, -halfH),
-    c + Offset(halfW, halfH),
     c + Offset(-halfW, halfH),
+    c + Offset(halfW, halfH),
+    c + Offset(halfW, -halfH),
     c + Offset(-halfW, -halfH),
   ];
   final g = await tester.startGesture(corners.first);
@@ -513,7 +517,7 @@ void main() {
     expect(_k('measure-fly-fine'), findsOneWidget);
     expect(_k('measure-fly-speed'), findsOneWidget);
     expect(_k('measure-fly-reset'), findsOneWidget);
-    expect(_text(tester, 'measure-fly-speed-value'), '2×');
+    expect(_text(tester, 'measure-fly-speed-value'), '1×');
     // v0.34 视野可调（仅漫游显示）：默认 65°，±5° 步进；切回环绕后恢复。
     expect(_k('measure-fov-dec'), findsOneWidget);
     expect(_k('measure-fov-inc'), findsOneWidget);
@@ -535,29 +539,31 @@ void main() {
     final start = vm.Vector3.copy(controller.freeFlyPositionViewer);
     final startYaw = controller.freeFlyYawDegrees;
 
-    // Default 2× speed single tap (0.22 m) vs pressed speed 4× single tap.
+    // v0.35 default 1× (0.09 m single tap; was 0.22 m at 2×): slower/gentler.
     await tester.tap(_k('measure-fly-forward'));
     await tester.pump(const Duration(milliseconds: 80));
-    final coarse2x = (controller.freeFlyPositionViewer - start).length;
-    expect(coarse2x, greaterThan(0.15));
+    final coarse1x = (controller.freeFlyPositionViewer - start).length;
+    expect(coarse1x, greaterThan(0.06));
+    expect(coarse1x, lessThan(0.15), reason: 'default step halved vs old 2×');
+    // 1× → 2×: single step doubles; presets are 0.5×/1×/2×/4×.
     await _tapKey(tester, 'measure-fly-speed');
-    expect(_text(tester, 'measure-fly-speed-value'), '4×');
+    expect(_text(tester, 'measure-fly-speed-value'), '2×');
     await _tapKey(tester, 'measure-fly-reset');
     await tester.tap(_k('measure-fly-forward'));
     await tester.pump(const Duration(milliseconds: 80));
-    final coarse4x = (controller.freeFlyPositionViewer - start).length;
+    final coarse2x = (controller.freeFlyPositionViewer - start).length;
     expect(
-      coarse4x,
-      greaterThan(coarse2x * 1.7),
-      reason: 'speed 4× must move ~2× the default 2× step',
+      coarse2x,
+      greaterThan(coarse1x * 1.7),
+      reason: 'speed 2× must move ~2× the default 1× step',
     );
-    // Cycle 4× → 8× → 1× → 2× (wraps, adjustable both faster and slower).
+    // Cycle 2× → 4× → 0.5× → 1× (wraps; slower and faster available).
     await _tapKey(tester, 'measure-fly-speed');
-    expect(_text(tester, 'measure-fly-speed-value'), '8×');
+    expect(_text(tester, 'measure-fly-speed-value'), '4×');
+    await _tapKey(tester, 'measure-fly-speed');
+    expect(_text(tester, 'measure-fly-speed-value'), '0.5×');
     await _tapKey(tester, 'measure-fly-speed');
     expect(_text(tester, 'measure-fly-speed-value'), '1×');
-    await _tapKey(tester, 'measure-fly-speed');
-    expect(_text(tester, 'measure-fly-speed-value'), '2×');
     await _tapKey(tester, 'measure-fly-reset');
 
     // Hold 前进: tapDown starts moving + timer repeats; release stops.
@@ -570,7 +576,7 @@ void main() {
     expect(
       moved.length,
       greaterThan(0.5),
-      reason: 'holding 前进 at default 2× should move the fly camera',
+      reason: 'holding 前进 at default 1× should move the fly camera',
     );
     final afterForward = vm.Vector3.copy(controller.freeFlyPositionViewer);
     await tester.pump(const Duration(milliseconds: 200));
@@ -603,7 +609,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
     final fine = (controller.freeFlyPositionViewer - start).length;
     expect(fine, greaterThan(0));
-    expect(fine, lessThan(coarse2x * 0.5), reason: '精调 must move much less');
+    expect(fine, lessThan(coarse1x * 0.5), reason: '精调 must move much less');
 
     // Crosshair still selects in fly mode (candidate appears after settle).
     await _tapKey(tester, 'measure-fly-reset');
@@ -635,9 +641,9 @@ void main() {
   });
 
   testWidgets(
-    'v0.34 测量选区（可多次叠加）：选区 → 闭环筛选 → 继续选叠加第二块 → 清除恢复全量 → 取消/退出清理；继续选期间显示全量',
+    'v0.35 测量选区（继续选=在第一次选区内进一步筛选）：保留第一次选区上继续画 → 交集缩小 → 清空/取消/退出；空交集不清旧选区',
     (tester) async {
-      final b = vm.Vector3(0.2, 0, 0);
+      final b = vm.Vector3(0.6, 0, 0);
       final c = vm.Vector3(5, 0, 0);
       final d = vm.Vector3(0, 0, 5);
       final h = await _pumpViewer(tester, <List<double>>[
@@ -649,22 +655,26 @@ void main() {
       final controller = h.controller;
       await _openMeasure(tester);
       await tester.pump(const Duration(milliseconds: 160));
-      final canvasCenter = Offset(
-        controller.viewerSize.width / 2,
-        controller.viewerSize.height / 2,
-      );
+      final aLocal = controller.projectSourceToScreen(vm.Vector3(0, 0, 0));
+      final bLocal = controller.projectSourceToScreen(b);
+      final cLocal = controller.projectSourceToScreen(c);
+      final dLocal = controller.projectSourceToScreen(d);
+      expect(aLocal, isNotNull);
+      expect(bLocal, isNotNull);
+      expect(cLocal, isNotNull);
+      expect(dLocal, isNotNull);
       expect(controller.hasSelection, isFalse);
       expect(_k('measure-region'), findsOneWidget);
       expect(_pillText(tester, 'measure-region'), '选区');
       expect(_k('measure-region-clear'), findsNothing);
-      final allCandidates = controller.pickCandidatesAt(
-        canvasCenter,
-        radius: 40,
-        maxCandidates: 12,
-      );
-      expect(allCandidates.length, greaterThan(1));
+      expect(_k('measure-region'), findsOneWidget);
 
-      // —— 第一次选区：画布中心小矩形（A/B 在内、C/D 在圈外）——————
+      // —— 第一次选区：包住 A、B 的矩形（C/D 在圈外）————————————
+      final mid = Offset(
+        (aLocal!.dx + bLocal!.dx) / 2,
+        (aLocal.dy + bLocal.dy) / 2,
+      );
+      final halfW1 = ((bLocal.dx - aLocal.dx).abs() / 2) + 12;
       await _tapKey(tester, 'measure-region');
       await tester.pump(const Duration(milliseconds: 120));
       expect(controller.selectionModeEnabled, isTrue);
@@ -673,101 +683,125 @@ void main() {
       expect(_k('measure-confirm'), findsNothing);
       expect(_k('measure-window-toggle'), findsNothing);
       expect(_k('measure-region'), findsNothing);
-      await _drawMeasureSelection(tester);
+      await _drawMeasureSelection(
+        tester,
+        localCenter: mid,
+        halfW: halfW1,
+        halfH: 28,
+      );
       await _pumpUntil(
         tester,
         () => controller.hasSelection && !controller.selectionModeEnabled,
-        reason: 'free-selection should complete after closing the loop',
+        reason: 'first selection should complete after closing the loop',
       );
       await tester.pump(const Duration(milliseconds: 140));
       final count1 = controller.selectedCount;
-      expect(count1, greaterThan(0));
-      expect(count1, lessThan(controller.displayPointCount));
+      expect(count1, 2, reason: 'A and B are inside the first region');
       expect(_k('pcd-measure-overlay'), findsOneWidget);
       expect(_k('measure-confirm'), findsOneWidget);
-      expect(_k('measure-window-toggle'), findsOneWidget);
-      // 右侧中部：继续选 + 清除（可多次叠加）；短提示已选 N 点。
       expect(_pillText(tester, 'measure-region'), '继续选');
       expect(_k('measure-region-clear'), findsOneWidget);
       expect(_text(tester, 'measure-hint'), '已选 $count1 点');
-      expect(find.byType(SnackBar), findsNothing, reason: '选区反馈用短提示，不弹长说明');
+      expect(find.byType(SnackBar), findsNothing);
+      // C/D 被过滤；A/B 可选。
+      expect(
+        controller.pickCandidatesAt(cLocal!, radius: 12, maxCandidates: 12),
+        isEmpty,
+      );
+      expect(
+        controller.pickCandidatesAt(bLocal, radius: 12, maxCandidates: 12),
+        isNotEmpty,
+      );
 
-      // 圈外 C 被过滤：准星移到 C → 未对准，按选点不产生点。
-      final cScreen = controller.projectSourceToScreen(c);
-      expect(cScreen, isNotNull);
-      controller.pickPivotAt(cScreen!);
-      await tester.pump(const Duration(milliseconds: 180));
-      expect(_text(tester, 'measure-candidate'), '未对准');
-      await _tapKey(tester, 'measure-confirm');
-      expect(_k('measure-result-value'), findsNothing);
-      expect(_text(tester, 'measure-step'), '第 1 点');
-
-      // —— 第二次「继续选」：在第一次基础上叠加 C 所在区域 ——————
-      // 进入后显示全量（现有选区保留 + 可看到圈外点），旧选点/计数暂不变。
+      // —— 继续选：保留第一次选区可见（不是全量重置），在中心画窄条 ——
+      // 窄条只包住 A、排除 B；完成后显示 A（第一次选区的进一步缩小）。
       await _tapKey(tester, 'measure-region');
       await tester.pump(const Duration(milliseconds: 120));
       expect(controller.selectionModeEnabled, isTrue);
       expect(controller.isSelectingRegion, isFalse);
       expect(controller.hasSelection, isTrue);
-      expect(controller.selectedCount, count1);
+      expect(
+        controller.selectedCount,
+        count1,
+        reason: 'old selection kept while refining',
+      );
       expect(_k('measure-confirm'), findsNothing);
       expect(_k('measure-region-clear'), findsNothing);
-      await _drawMeasureSelection(tester);
+      final halfW2 = ((bLocal.dx - aLocal.dx).abs() * 0.28).clamp(4.5, 20.0);
+      debugPrint(
+        'DBG A=$aLocal B=$bLocal dx=${(bLocal.dx - aLocal.dx).abs()} halfW2=$halfW2 count1=$count1',
+      );
+      await _drawMeasureSelection(
+        tester,
+        localCenter: aLocal,
+        halfW: halfW2,
+        halfH: 24,
+      );
       await _pumpUntil(
         tester,
         () => !controller.selectionModeEnabled && !controller.isSelectingRegion,
-        reason: 'additive selection should complete after closing the loop',
+        reason: 'refine selection should complete after closing the loop',
       );
       await tester.pump(const Duration(milliseconds: 140));
       final count2 = controller.selectedCount;
       expect(
         count2,
-        greaterThan(count1),
-        reason: 'additive selection must union the new region with the first',
+        lessThan(count1),
+        reason: '继续选 must narrow the first selection (intersection), not union',
       );
-      expect(count2, lessThan(controller.displayPointCount));
+      expect(count2, 1, reason: 'only A remains after the narrow loop');
       expect(_pillText(tester, 'measure-region'), '继续选');
       expect(_k('measure-region-clear'), findsOneWidget);
       expect(_text(tester, 'measure-hint'), '已选 $count2 点');
-      // 原先在圈外的 C 现在被选入 → 可磁吸选点；A 仍保留在选区。
+      // B 已被排除；A 仍可选（候选在中心）。
+      expect(
+        controller.pickCandidatesAt(bLocal, radius: 12, maxCandidates: 12),
+        isEmpty,
+        reason: 'B must be removed by refining',
+      );
+      expect(
+        controller.pickCandidatesAt(aLocal, radius: 12, maxCandidates: 12),
+        isNotEmpty,
+        reason: 'A remains selected after refining',
+      );
       expect(_text(tester, 'measure-candidate'), contains('候选'));
-      expect(
-        controller.pickCandidatesAt(
-          canvasCenter,
-          radius: 40,
-          maxCandidates: 12,
-        ),
-        isNotEmpty,
-      );
-      expect(
-        controller.pickCandidatesAt(
-          controller.projectSourceToScreen(vm.Vector3(0, 0, 0))!,
-          radius: 40,
-          maxCandidates: 12,
-        ),
-        isNotEmpty,
-        reason: 'previous region (A) remains selected after union',
-      );
 
-      // —— 选区内正常测量：C(5,0,0) → A(0,0,0) = 5.000 m ————————————
-      await _tapKey(tester, 'measure-confirm');
-      await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
-      await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-result-value'), '5.000 m');
+      // —— 继续选但圈中已有选区之外的点（C）→ 空交集：保留原选区并短提示 ——
+      await _tapKey(tester, 'measure-region');
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.selectionModeEnabled, isTrue);
+      await _drawMeasureSelection(
+        tester,
+        localCenter: cLocal,
+        halfW: 14,
+        halfH: 20,
+      );
+      await _pumpUntil(
+        tester,
+        () => !controller.selectionModeEnabled && !controller.isSelectingRegion,
+        reason: 'empty refine should finish and keep old selection',
+      );
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(controller.hasSelection, isTrue);
+      expect(
+        controller.selectedCount,
+        count2,
+        reason: 'empty intersection keeps previous selection',
+      );
+      expect(_text(tester, 'measure-hint'), '未选中新点');
+      expect(_pillText(tester, 'measure-region'), '继续选');
 
-      // —— 清除：全部选区移除、恢复全量；结果/步骤保留 ——————————
+      // —— 清除：全部选区移除、恢复全量；B/C 重新可选 ————————————
       await _tapKey(tester, 'measure-region-clear');
       await tester.pump(const Duration(milliseconds: 120));
       expect(controller.hasSelection, isFalse);
       expect(controller.selectedCount, 0);
       expect(_pillText(tester, 'measure-region'), '选区');
       expect(_k('measure-region-clear'), findsNothing);
-      expect(_text(tester, 'measure-result-value'), '5.000 m');
-      final cScreen2 = controller.projectSourceToScreen(c);
-      expect(cScreen2, isNotNull);
-      controller.pickPivotAt(cScreen2!);
-      await tester.pump(const Duration(milliseconds: 180));
-      expect(_text(tester, 'measure-candidate'), contains('候选'));
+      expect(
+        controller.pickCandidatesAt(bLocal, radius: 12, maxCandidates: 12),
+        isNotEmpty,
+      );
 
       // —— 绘制中取消：不产生选区、不破坏已有状态；HUD 恢复 ———————
       await _tapKey(tester, 'measure-region');
@@ -779,12 +813,16 @@ void main() {
       expect(controller.hasSelection, isFalse);
       expect(_k('measure-confirm'), findsOneWidget);
       expect(_k('measure-selection-cancel'), findsNothing);
-      expect(_text(tester, 'measure-result-value'), '5.000 m');
 
-      // 已有选区时取消追加：保留第一次的选区（不丢失）。
+      // 已有选区时取消「继续选」：原选区保持（A 仍在，B 仍被排除）。
       await _tapKey(tester, 'measure-region');
       await tester.pump(const Duration(milliseconds: 100));
-      await _drawMeasureSelection(tester);
+      await _drawMeasureSelection(
+        tester,
+        localCenter: mid,
+        halfW: halfW1,
+        halfH: 28,
+      );
       await _pumpUntil(tester, () => controller.hasSelection);
       await tester.pump(const Duration(milliseconds: 120));
       final keptCount = controller.selectedCount;
@@ -797,7 +835,7 @@ void main() {
       expect(
         controller.hasSelection,
         isTrue,
-        reason: 'cancel additive draw keeps previous selection',
+        reason: 'cancel refine keeps previous selection',
       );
       expect(controller.selectedCount, keptCount);
       expect(_pillText(tester, 'measure-region'), '继续选');
