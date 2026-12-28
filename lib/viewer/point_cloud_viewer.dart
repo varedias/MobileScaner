@@ -15,7 +15,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:ditredi/ditredi.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 import 'chunk_manager.dart';
@@ -26,6 +28,7 @@ import 'focus_manager.dart';
 import 'scene_painter.dart';
 import 'pcd_file_parser.dart';
 import 'point_cloud_render_scheduler.dart';
+import 'progressive_reveal.dart';
 import 'viewer_color_pipeline.dart';
 import 'viewer_color_preference.dart';
 import 'viewer_pose.dart';
@@ -104,13 +107,20 @@ class PointCloudViewerController extends ChangeNotifier {
     ViewerColorPreference? colorPreference,
     ViewerFocusManager? focusManager,
     ViewerFirstPersonConfig? firstPersonConfig,
+    int progressiveSmoothPointLimit = kViewerProgressiveSmoothPointLimit,
+    bool progressiveFrameFeedback = true,
   }) : _parser = parser ?? PcdFileParser(),
        _settings = settings ?? ViewerSettings.defaults,
        _poseTracker = ViewerPoseTracker(config: poseConfig),
        _colorPreference = colorPreference ?? const ViewerColorPreference(),
        _focus = focusManager ?? ViewerFocusManager(),
        _firstPersonConfig =
-           firstPersonConfig ?? const ViewerFirstPersonConfig() {
+           firstPersonConfig ?? const ViewerFirstPersonConfig(),
+       _progressiveFrameFeedback = progressiveFrameFeedback {
+    _postRevealRamp = ProgressiveRevealRamp(
+      interactionBudget: kViewerInteractionPointLimit,
+      smoothCap: progressiveSmoothPointLimit,
+    );
     _camera = DiTreDiController(
       rotationX: kViewerInitialRotationX,
       rotationY: kViewerInitialRotationY,
@@ -361,6 +371,21 @@ class PointCloudViewerController extends ChangeNotifier {
   bool _postViewMode = false;
   vm.Vector3? _postColorCameraViewer;
 
+  // v0.47 — progressive post-view reveal (方案一). Gesture end no longer jumps
+  // from 25k to the entire display set in one frame: a timer grows the
+  // render-only static budget through [ProgressiveRevealRamp], guided by
+  // FrameTiming build+raster. Default 「流畅」 caps at a smooth budget and backs
+  // off to the last fast level when a step is too slow; 「完整」 keeps ramping to
+  // all display points (user opt-in; the last heavy frames may still jank).
+  late final ProgressiveRevealRamp _postRevealRamp;
+  final bool _progressiveFrameFeedback;
+  Timer? _progressiveRevealTimer;
+  bool _frameTimingsRegistered = false;
+  double? _lastFrameWorkMs;
+  int _noFrameSampleTicks = 0;
+  int _postRevealDisplayCount = -1;
+  bool _postRevealFull = false;
+
   /// True while points are being appended incrementally from the native
   /// preview stream (smooth live rendering) rather than loaded from a PCD file.
   bool _livePreview = false;
@@ -474,8 +499,47 @@ class PointCloudViewerController extends ChangeNotifier {
     if (_disposed || _postViewMode == enabled) return;
     _postViewMode = enabled;
     _postColorCameraViewer = null;
+    _postRevealFull = false;
+    _stopProgressiveRevealTimer();
+    _postRevealDisplayCount = _displayPoints.length;
+    _postRevealRamp.reset(
+      displayPoints: _displayPoints.length,
+      showFull: false,
+    );
     _resetDynamicColorState();
     _refreshActive();
+    _safeNotify(scene: true);
+  }
+
+  /// True when the post-result viewer is in 「完整」 mode: after settling it
+  /// keeps ramping until ALL visible display points are submitted. Default is
+  /// false (「流畅」 adaptive budget, capped at [kViewerProgressiveSmoothPointLimit]).
+  bool get postRevealFull => _postRevealFull;
+
+  /// True while the post-view settle ramp is growing / verifying frames.
+  bool get isProgressiveRevealActive => _postRevealRamp.active;
+
+  /// Current render-only static budget in the post viewer (≤ display count).
+  int get progressiveRevealBudget => _postViewMode ? _postStaticLimit : 0;
+
+  /// Target of the current post-view progressive reveal (smooth cap or full).
+  int get progressiveRevealTarget => _postViewMode
+      ? _postRevealRamp.targetFor(_displayPoints.length, _postRevealFull)
+      : 0;
+
+  /// Switches the post viewer between 「流畅」 (adaptive, default) and 「完整」
+  /// (all display points; may jank on very large clouds). No-op in live mode.
+  /// Mid-ramp smooth→full continues from the current budget; full→smooth
+  /// returns immediately to the capped target if the current budget exceeds it.
+  void setPostRevealFull(bool full) {
+    if (_disposed || !_postViewMode || _postRevealFull == full) return;
+    _postRevealFull = full;
+    if (_isInteracting) {
+      _safeNotify();
+      return;
+    }
+    _retargetPostReveal();
+    _updateRenderPlan();
     _safeNotify(scene: true);
   }
 
@@ -715,12 +779,24 @@ class PointCloudViewerController extends ChangeNotifier {
   int get _activeRenderBudget {
     if (_isInteracting) return kViewerInteractionPointLimit;
     if (_postViewMode) {
-      // Post-result viewer: show the most complete static data set. No 25k
-      // render-only LOD when the camera is at rest; while moving, the normal
-      // interaction budget still applies (fewer points during gestures).
-      return math.max(1, _displayPoints.length);
+      // v0.47: render-only static budget = current progressive-reveal budget
+      // (smooth adaptive cap by default; full when the user opts in). Display,
+      // picking, selection, measurement and Focus still use the full data.
+      return _postStaticLimit;
     }
     return kViewerStaticRenderPointLimit;
+  }
+
+  /// Current post-view static render budget. Falls back to the default target
+  /// before the first plan sync (e.g. while display points are still loading).
+  int get _postStaticLimit {
+    final n = _displayPoints.length;
+    if (n <= 0) return 1;
+    if (_postRevealRamp.hasRun && _postRevealDisplayCount == n) {
+      return _postRevealRamp.budget.clamp(1, n);
+    }
+    final target = _postRevealRamp.targetFor(n, _postRevealFull);
+    return math.max(1, target);
   }
 
   int _fallbackStrideFor(int base) {
@@ -1031,6 +1107,9 @@ class PointCloudViewerController extends ChangeNotifier {
     _interactionRestoreTimer?.cancel();
     _interactionRestoreTimer = null;
     _isInteracting = false;
+    _stopProgressiveRevealTimer();
+    _postRevealDisplayCount = 0;
+    _postRevealRamp.reset(displayPoints: 0, showFull: _postRevealFull);
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
@@ -1790,11 +1869,18 @@ class PointCloudViewerController extends ChangeNotifier {
     _selectionModeEnabled = false;
     _isSelectingRegion = false;
     _selectionPathPoints = <Offset>[];
+    _postRevealFull = false;
+    _stopProgressiveRevealTimer();
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
     _resetDynamicColorState();
     _rebuildSceneBounds();
+    _postRevealDisplayCount = _displayPoints.length;
+    _postRevealRamp.reset(
+      displayPoints: _displayPoints.length,
+      showFull: false,
+    );
     _refreshActive();
     unawaited(_colorPreference.save(ViewerColorMode.distance));
     _safeNotify(scene: true);
@@ -2271,6 +2357,7 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _updateRenderPlanImpl() {
+    _syncPostRevealWithDisplay();
     if (_displayPoints.isEmpty ||
         _chunkManager.chunks.isEmpty ||
         _viewerSize.width <= 0 ||
@@ -2302,7 +2389,7 @@ class PointCloudViewerController extends ChangeNotifier {
       interacting: _isInteracting,
       interactionPointLimit: kViewerInteractionPointLimit,
       staticPointLimit: _postViewMode
-          ? math.max(1, _displayPoints.length)
+          ? math.max(1, _postStaticLimit)
           : kViewerStaticRenderPointLimit,
       selectedMask: _selectedMask,
       // P2.7: live-follow only — hold recently visible chunks for a few plan
@@ -2319,13 +2406,26 @@ class PointCloudViewerController extends ChangeNotifier {
     );
   }
 
-  void _refreshActive() {
-    _debugActiveListRebuildCount++;
-    _activePoints = _currentRenderPoints();
+  void _refreshActive({bool rebuildActiveList = true}) {
+    // v0.47: the chunked path renders from _basePoints + the scheduler plan and
+    // never reads _activePoints. Post-view gesture-end/ramp steps therefore
+    // skip the legacy full-list copy + downsample (_currentRenderPoints), which
+    // previously duplicated the 3.74M reference list on every transition.
+    if (rebuildActiveList) {
+      _debugActiveListRebuildCount++;
+      _activePoints = _currentRenderPoints();
+    }
     if (_focus.enabled) _focus.recount(_displayPositions());
     _updateRenderPlan();
     _refreshDynamicColors();
   }
+
+  bool get _postChunkedPathReady =>
+      _postViewMode &&
+      _displayPoints.isNotEmpty &&
+      _chunkManager.chunks.isNotEmpty &&
+      _viewerSize.width > 0 &&
+      _viewerSize.height > 0;
 
   Iterable<vm.Vector3> _displayPositions() sync* {
     for (final p in _displayPoints) {
@@ -2340,7 +2440,12 @@ class PointCloudViewerController extends ChangeNotifier {
     _cancelLiveColorRefresh();
     if (_isInteracting) return;
     _isInteracting = true;
-    _refreshActive();
+    // v0.47: a new gesture cancels any in-flight progressive reveal; while
+    // moving the normal 25k gesture budget applies. Post-view chunk path skips
+    // the legacy full-list copy (see _refreshActive).
+    _stopProgressiveRevealTimer();
+    _postRevealRamp.cancelRamp();
+    _refreshActive(rebuildActiveList: !_postChunkedPathReady);
     _safeNotify(scene: true);
   }
 
@@ -2349,9 +2454,149 @@ class PointCloudViewerController extends ChangeNotifier {
     _interactionRestoreTimer = Timer(kViewerInteractionRestoreDelay, () {
       if (_disposed || !_isInteracting) return;
       _isInteracting = false;
+      if (_postViewMode) {
+        // v0.47: after release, first render at the 25k gesture budget again,
+        // then grow progressively (no more 25k → 3.74M single-frame jump).
+        _beginPostRevealAfterGesture();
+        _refreshActive(rebuildActiveList: !_postChunkedPathReady);
+        _safeNotify(scene: true);
+        if (_postRevealRamp.active) {
+          _startProgressiveRevealTimer();
+        }
+        return;
+      }
       _refreshActive();
       _safeNotify(scene: true);
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.47 — progressive post-view reveal: pure ramp + timer + FrameTiming
+  // ---------------------------------------------------------------------------
+
+  /// Resets the reveal ramp when the display set size changes (first load,
+  /// reload, density change, clear): jump straight to the current target so
+  /// initial display already uses the smooth cap / full opt-in without a ramp.
+  void _syncPostRevealWithDisplay() {
+    if (!_postViewMode) return;
+    final n = _displayPoints.length;
+    if (n == _postRevealDisplayCount) return;
+    _stopProgressiveRevealTimer();
+    _postRevealDisplayCount = n;
+    _postRevealRamp.reset(displayPoints: n, showFull: _postRevealFull);
+    _lastFrameWorkMs = null;
+  }
+
+  void _beginPostRevealAfterGesture() {
+    final n = _displayPoints.length;
+    _stopProgressiveRevealTimer();
+    _postRevealDisplayCount = n;
+    _postRevealRamp.beginRamp(
+      displayPoints: n,
+      showFull: _postRevealFull,
+      fromBudget: kViewerInteractionPointLimit,
+    );
+    _lastFrameWorkMs = null;
+  }
+
+  void _retargetPostReveal() {
+    final n = _displayPoints.length;
+    _stopProgressiveRevealTimer();
+    _postRevealDisplayCount = n;
+    final target = _postRevealRamp.targetFor(n, _postRevealFull);
+    final current = _postRevealRamp.hasRun ? _postRevealRamp.budget : target;
+    if (n <= 0 || current >= target) {
+      _postRevealRamp.reset(displayPoints: n, showFull: _postRevealFull);
+      return;
+    }
+    _postRevealRamp.beginRamp(
+      displayPoints: n,
+      showFull: _postRevealFull,
+      fromBudget: current,
+    );
+    _lastFrameWorkMs = null;
+    if (_postRevealRamp.active) _startProgressiveRevealTimer();
+  }
+
+  void _startProgressiveRevealTimer() {
+    if (_disposed || !_postViewMode || !_postRevealRamp.active) return;
+    _progressiveRevealTimer?.cancel();
+    if (_progressiveFrameFeedback && !_frameTimingsRegistered) {
+      SchedulerBinding.instance.addTimingsCallback(_onRevealFrameTimings);
+      _frameTimingsRegistered = true;
+    }
+    _lastFrameWorkMs = null;
+    _noFrameSampleTicks = 0;
+    if (kDebugMode) {
+      debugPrint(
+        '[viewer-reveal] start budget=${_postRevealRamp.budget} '
+        'target=${_postRevealRamp.target} full=$_postRevealFull',
+      );
+    }
+    _progressiveRevealTimer = Timer.periodic(
+      const Duration(milliseconds: kViewerProgressiveRevealIntervalMs),
+      (_) => _onProgressiveRevealTick(),
+    );
+  }
+
+  void _stopProgressiveRevealTimer() {
+    _progressiveRevealTimer?.cancel();
+    _progressiveRevealTimer = null;
+    _lastFrameWorkMs = null;
+    _noFrameSampleTicks = 0;
+    if (_frameTimingsRegistered) {
+      SchedulerBinding.instance.removeTimingsCallback(_onRevealFrameTimings);
+      _frameTimingsRegistered = false;
+    }
+  }
+
+  void _onRevealFrameTimings(List<FrameTiming> timings) {
+    if (!_postViewMode || !_postRevealRamp.active) return;
+    double? worst;
+    for (final t in timings) {
+      final workMs =
+          (t.buildDuration + t.rasterDuration).inMicroseconds / 1000.0;
+      if (workMs > 0 && (worst == null || workMs > worst)) worst = workMs;
+    }
+    if (worst != null) _lastFrameWorkMs = worst;
+  }
+
+  void _onProgressiveRevealTick() {
+    if (_disposed || !_postViewMode || !_postRevealRamp.active) {
+      _stopProgressiveRevealTimer();
+      return;
+    }
+    final sample = _lastFrameWorkMs;
+    _lastFrameWorkMs = null;
+    if (sample == null && _progressiveFrameFeedback) {
+      // Timings are delivered asynchronously. Before growing (not yet at the
+      // target), wait briefly for the current budget's frame sample instead of
+      // blindly growing multiple levels on a slow device. At the target we let
+      // the policy settle normally; widget tests run with feedback disabled.
+      final atTarget = _postRevealRamp.budget >= _postRevealRamp.target;
+      if (!atTarget) {
+        _noFrameSampleTicks++;
+        if (_noFrameSampleTicks <= kViewerProgressiveMaxNoSampleHold) {
+          return;
+        }
+      }
+    }
+    _noFrameSampleTicks = 0;
+    final step = _postRevealRamp.tick(frameWorkMs: sample);
+    if (kDebugMode) {
+      debugPrint(
+        '[viewer-reveal] budget=${step.budget} target=${_postRevealRamp.target} '
+        'frameMs=${sample?.toStringAsFixed(1) ?? 'n/a'} '
+        'active=${_postRevealRamp.active} backedOff=${step.backedOff}',
+      );
+    }
+    if (step.changed) {
+      _updateRenderPlan();
+      _safeNotify(scene: true);
+    }
+    if (!_postRevealRamp.active) {
+      _stopProgressiveRevealTimer();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -4241,6 +4486,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _stopProgressiveRevealTimer();
     _liveColorRefreshTimer?.cancel();
     _liveColorRefreshTimer = null;
     _visualSettleTimer?.cancel();

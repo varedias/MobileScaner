@@ -48,6 +48,30 @@ const int kViewerStaticRenderPointLimit = int.fromEnvironment(
   defaultValue: 25000,
 );
 
+/// v0.47 — 事后查看大 PCD 的渐进显示（progressive reveal）默认「流畅」上限。
+///
+/// 手势结束不再一次性把全部 display 点提交（10.76M 源点 → 3.74M display 点
+/// 的全量单帧在 V2301A 上可达数百 ms~秒级），而是从交互预算 (25k) 开始逐级
+/// 加密。默认「流畅」模式的目标上限 = 本常量（≤ displayPointCount）；同时
+/// 用 FrameTiming（build+raster）做闭环反馈：某档帧耗时超过软/硬阈值就暂停
+/// 增长或回退到上一个快速档位并停住。用户可在「显示设置 → 静置显示」切换为
+/// 「完整」——目标 = 全部 display 点（会继续渐进到全量，超大点云最后可能卡）。
+/// 仅影响渲染提交预算；display/picking/选区/测量/Focus 仍用完整数据。
+const int kViewerProgressiveSmoothPointLimit = int.fromEnvironment(
+  'PT_PROGRESSIVE_SMOOTH_LIMIT',
+  defaultValue: 300000,
+);
+
+/// v0.47 渐进显示每档间隔（ms）与帧耗时阈值（ms，build+raster 工作耗时）。
+const int kViewerProgressiveRevealIntervalMs = 60;
+const double kViewerProgressiveSoftFrameMs = 24.0;
+const double kViewerProgressiveHardFrameMs = 42.0;
+
+/// FrameTiming 是异步上报的：如果某次 tick 还没等到上一档的耗时样本，默认
+/// 最多先等这么多 tick（≈120ms）再退回「无样本=按快速增长」的兜底，避免
+/// 采样延迟时盲速连涨多档。widget 测试/无 timing 的平台会在 2 tick 后继续。
+const int kViewerProgressiveMaxNoSampleHold = 2;
+
 /// Phase 2 / P2-3 — live-motion colour cadence. During real-time mapping the
 /// follow camera C moves every pose tick; previously every tick recomputed the
 /// FULL display colour layer (11 ms real 279k / ~44 ms synth 1M per tick) plus

@@ -2479,8 +2479,13 @@ class _OverviewCard extends StatelessWidget {
     final c = controller;
     final bytes = fileBytes;
     final dataType = c.dataType.trim();
+    // v0.47: 大图默认「流畅」按渐进预算渲染（完整数据仍在内存，测量/选区
+    // 用全量）；只有当提交点数少于可见候选时才追加「渲染」进度，避免小图
+    // 文案变化。渐进增长/回退/停在安全档时随 controller notify 实时刷新。
+    final lodCapped = c.submittedPointCount < c.visibleChunkPointCount;
     final summary =
-        '原始: ${formatThousands(c.sourcePointCount)} · 显示: ${formatThousands(c.displayPointCount)}';
+        '原始: ${formatThousands(c.sourcePointCount)} · 显示: ${formatThousands(c.displayPointCount)}'
+        '${lodCapped ? ' · 渲染: ${formatThousands(c.submittedPointCount)}' : ''}';
     return Container(
       key: const ValueKey<String>('pcd-viewer-overview'),
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -2556,6 +2561,14 @@ class _OverviewCard extends StatelessWidget {
                         label: '提交',
                         value: formatThousands(c.submittedPointCount),
                       ),
+                      if (c.postViewMode)
+                        _OverviewFact(
+                          valueKey: const ValueKey<String>(
+                            'pcd-viewer-fact-reveal',
+                          ),
+                          label: '模式',
+                          value: c.postRevealFull ? '完整' : '流畅',
+                        ),
                       _OverviewFact(
                         valueKey: const ValueKey<String>(
                           'pcd-viewer-fact-size',

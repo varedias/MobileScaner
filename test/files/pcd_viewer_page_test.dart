@@ -5396,6 +5396,97 @@ void main() {
       }
     },
   );
+  testWidgets('v0.47 显示设置「静置显示」：回看页仅显示 流畅（默认）/ 完整 两档；切换不改数据/密度/加载；恢复默认回到流畅', (
+    tester,
+  ) async {
+    final file = _writePcd(sandbox, 'reveal_panel.pcd', points: 8);
+    _setSurface(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildPointTrailTheme(),
+        home: PcdViewerPage(filePath: file.path),
+      ),
+    );
+    await tester.pump();
+    await _waitForOutcome(tester);
+    final c = tester
+        .widget<PointCloudViewer>(find.byType(PointCloudViewer))
+        .controller;
+    expect(c.postViewMode, isTrue);
+    expect(c.postRevealFull, isFalse, reason: '默认流畅');
+
+    await _openOverlay(tester);
+    expect(find.text('静置显示'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('viewer-reveal-smooth')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('viewer-reveal-full')),
+      findsOneWidget,
+    );
+    expect(find.text('流畅'), findsOneWidget);
+    expect(find.text('完整'), findsOneWidget);
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-reveal-smooth')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-reveal-full')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(c.progressiveRevealTarget, 8, reason: '小图目标=全部显示点');
+    expect(c.displayPointCount, 8);
+    expect(find.text('点云密度'), findsOneWidget);
+
+    await _tapPanelKey(tester, 'viewer-reveal-full');
+    expect(c.postRevealFull, isTrue);
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-reveal-full')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-reveal-smooth')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(c.displayPointCount, 8, reason: '只改渲染目标，不改 display 数据');
+    expect(c.progressiveRevealTarget, 8);
+
+    await _tapPanelKey(tester, 'viewer-reveal-smooth');
+    expect(c.postRevealFull, isFalse);
+
+    // 恢复默认 also resets to 流畅 + default density.
+    await _tapPanelKey(tester, 'viewer-reveal-full');
+    expect(c.postRevealFull, isTrue);
+    await _tapPanelKey(tester, 'viewer-reset-defaults');
+    expect(c.postRevealFull, isFalse);
+    expect(
+      tester
+          .widget<PtChoiceChip>(
+            find.byKey(const ValueKey<String>('viewer-reveal-smooth')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// 记录 `loadSnapshot` 调用次数：进入 / 退出全屏、开关面板、改设置都不应重新加载。

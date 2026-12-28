@@ -91,6 +91,8 @@ Future<_Harness> _pumpViewer(
   WidgetTester tester,
   List<List<double>> sourcePoints, {
   double textScale = 1.0,
+  int progressiveSmoothPointLimit = kViewerProgressiveSmoothPointLimit,
+  bool progressiveFrameFeedback = true,
 }) async {
   _setSurface(tester);
   final dir = Directory.systemTemp.createTempSync('pointtrail_measure_');
@@ -107,6 +109,8 @@ Future<_Harness> _pumpViewer(
         for (final p in sourcePoints) Point3D(vm.Vector3(p[0], p[1], p[2])),
       ],
     ),
+    progressiveSmoothPointLimit: progressiveSmoothPointLimit,
+    progressiveFrameFeedback: progressiveFrameFeedback,
   );
   addTearDown(controller.dispose);
   tester.view.physicalSize = const Size(800, 360);
@@ -1854,4 +1858,116 @@ void main() {
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
+
+  testWidgets(
+    'v0.47 大图渐进显示：默认流畅上限→松手后从 25k 逐级加密→用户切「完整」渐进到全量→切回流畅立即回到上限；数据/测量仍全量',
+    (tester) async {
+      // 31×31×31 grid at 0.1 m → 29,791 display points (same cloud as above).
+      final points = <List<double>>[];
+      for (var i = 0; i < 29791; i++) {
+        points.add(<double>[
+          (i % 31) * 0.1,
+          ((i ~/ 31) % 31) * 0.1,
+          (i ~/ 961) * 0.1,
+        ]);
+      }
+      // Inject a 26k smooth cap so this 29,791-point cloud exercises the cap
+      // without allocating a 300k-point fixture. Frame timing feedback is
+      // disabled here (pure policy covers it); the ramp still runs on timers.
+      final h = await _pumpViewer(
+        tester,
+        points,
+        progressiveSmoothPointLimit: 26000,
+        progressiveFrameFeedback: false,
+      );
+      final c = h.controller;
+      expect(c.postViewMode, isTrue);
+      expect(c.postRevealFull, isFalse);
+      expect(c.displayPointCount, 29791);
+      expect(c.progressiveRevealTarget, 26000);
+      expect(c.progressiveRevealBudget, 26000);
+      expect(c.isProgressiveRevealActive, isFalse);
+      // Initial load settles at the smooth cap (not the old 3.74M-style full).
+      expect(c.submittedPointCount, lessThanOrEqualTo(26000));
+      expect(c.submittedPointCount, lessThan(c.visibleChunkPointCount));
+      expect(c.isStaticRenderLodActive, isTrue);
+      expect(
+        _text(tester, 'pcd-viewer-info'),
+        contains('渲染:'),
+        reason: 'overview exposes the reduced render count while LOD is active',
+      );
+      await tester.tap(_k('pcd-viewer-overview-toggle'));
+      await tester.pump();
+      expect(_text(tester, 'pcd-viewer-fact-reveal'), '流畅');
+      expect(_text(tester, 'pcd-viewer-fact-render'), '26,000');
+
+      // Gesture start → 25k gesture budget; release → start ramp at 25k.
+      c.onScaleStart(ScaleStartDetails(focalPoint: const Offset(120, 120)));
+      c.onScaleUpdate(
+        ScaleUpdateDetails(focalPoint: const Offset(120, 120), scale: 1.0),
+      );
+      await tester.pump();
+      expect(c.submittedPointCount, kViewerInteractionPointLimit);
+      c.onScaleEnd(ScaleEndDetails());
+      await tester.pump(const Duration(milliseconds: 190));
+      expect(c.isInteracting, isFalse);
+      expect(c.isProgressiveRevealActive, isTrue);
+      expect(c.progressiveRevealBudget, 25000);
+
+      // First 60ms tick: 25k × 1.7 → capped at the 26k target; still verifying.
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(c.progressiveRevealBudget, 26000);
+      expect(c.isProgressiveRevealActive, isTrue);
+      expect(c.submittedPointCount, greaterThan(25000));
+      expect(c.submittedPointCount, lessThanOrEqualTo(26000));
+
+      // Next tick has no measured slow frame → target accepted, ramp settles.
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(c.isProgressiveRevealActive, isFalse);
+      expect(c.progressiveRevealBudget, 26000);
+      expect(c.postRevealFull, isFalse);
+      expect(c.isStaticRenderLodActive, isTrue);
+
+      // 完整: continue from the current 26k budget to ALL 29,791 points.
+      c.setPostRevealFull(true);
+      await tester.pump();
+      expect(c.postRevealFull, isTrue);
+      expect(
+        c.isProgressiveRevealActive,
+        isTrue,
+        reason: 'fluent → full must ramp from the current budget, not jump',
+      );
+      expect(c.progressiveRevealBudget, 26000);
+      expect(c.progressiveRevealTarget, 29791);
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(c.isProgressiveRevealActive, isFalse);
+      // Full mode targets ALL display points; the scheduler still frustum-culls
+      // chunks outside the camera (visibleChunkPointCount may be < display).
+      // Once the budget ≥ visible candidates, every visible point is submitted.
+      expect(c.visibleChunkPointCount, greaterThan(26000));
+      expect(c.submittedPointCount, c.visibleChunkPointCount);
+      expect(c.isStaticRenderLodActive, isFalse);
+      expect(_text(tester, 'pcd-viewer-info'), isNot(contains('渲染:')));
+      expect(_text(tester, 'pcd-viewer-fact-reveal'), '完整');
+      expect(_text(tester, 'pcd-viewer-fact-render'), '26,381');
+
+      // 流畅 again: current budget > smooth cap → immediate return to the cap.
+      c.setPostRevealFull(false);
+      await tester.pump();
+      expect(c.postRevealFull, isFalse);
+      expect(c.isProgressiveRevealActive, isFalse);
+      expect(c.progressiveRevealBudget, 26000);
+      expect(c.submittedPointCount, lessThanOrEqualTo(26000));
+      expect(c.submittedPointCount, lessThan(c.visibleChunkPointCount));
+      expect(_text(tester, 'pcd-viewer-fact-reveal'), '流畅');
+      expect(_text(tester, 'pcd-viewer-info'), contains('渲染:'));
+
+      // The full data set is never reduced for picking/measurement/selection:
+      // display count stays 29,791 and no selection/pick state was truncated.
+      expect(c.displayPointCount, 29791);
+      expect(c.debugDisplayPoints.length, 29791);
+      expect(tester.takeException(), isNull);
+      await _flushSnackBars(tester);
+    },
+  );
 }

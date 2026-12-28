@@ -29,8 +29,8 @@ import 'widgets/pt_buttons.dart';
 ///  * [includeMapTools] = true（默认，实时建图页）：保持旧的完整面板 —— 以上
 ///    显示控制 + 自由选区 + 视角与默认值（旋转中心归零 / 恢复默认）+ 数据概览；
 ///  * [includeMapTools] = false（回看页「显示」）：只保留显示控制 + 密度 +
-///    恢复默认；自由选区 / 旋转中心 / 重新加载 / 数据概览移到独立的
-///    `MapToolsPanel`（「工具」浮窗）。
+///    静置显示（v0.47 渐进/完整，仅 post-view）+ 恢复默认；自由选区 / 旋转
+///    中心 / 重新加载 / 数据概览移到独立的 `MapToolsPanel`（「工具」浮窗）。
 ///
 /// The host wraps this in `OverlayPanel` (back arrow + title + close X) and
 /// keeps the overlay non-modal: the map around it stays visible and a tap on
@@ -163,6 +163,33 @@ class _ViewerSettingsPanelState extends State<ViewerSettingsPanel> {
             ),
           ],
         ),
+        // v0.47 — 大 PCD 事后查看：手势结束后逐级加密而不是一步全量。
+        // 仅回看页（postViewMode）显示；实时建图面板保持原样。
+        if (c.postViewMode)
+          PanelSection(
+            title: '静置显示',
+            children: <Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  PtChoiceChip(
+                    key: const ValueKey<String>('viewer-reveal-smooth'),
+                    label: '流畅',
+                    selected: !c.postRevealFull,
+                    onTap: () => c.setPostRevealFull(false),
+                  ),
+                  PtChoiceChip(
+                    key: const ValueKey<String>('viewer-reveal-full'),
+                    label: '完整',
+                    selected: c.postRevealFull,
+                    onTap: () => c.setPostRevealFull(true),
+                  ),
+                ],
+              ),
+              const PanelNote(text: '松手后逐级加密；流畅按帧率自动控制上限，完整显示全部点（超大点云最后可能卡顿）'),
+            ],
+          ),
         if (widget.includeMapTools) ...<Widget>[
           PanelSection(
             title: '自由选区',
