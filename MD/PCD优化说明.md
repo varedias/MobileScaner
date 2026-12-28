@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -260,6 +260,19 @@
 - **测试**：v0.38 辅助小屏/特征 2 项（测量共11）；全量 **483 pass**（首次无关 live color cadence flaky：单跑通过、重跑全量通过）、analyze clean、format 121 files；证据 `p2-20-main-aux-pick-views/`。
 - **限制**：未真机/未大点云局部扫描耗时；小屏固定 ±0.8m 无缩放/平移只读；记录仅内存；教程未做。
 
+### 3.19 v0.39 — 选点第一阶段：新数据结构（纯新增，未接入）
+
+- `lib/picking/`：`SurfaceModel`/`PlaneModel`、`SurfaceCandidate`、`GeometricPickResult`、barrel；33 项单测；现有运行时代码零修改、无运行引用；全量 516 pass、format 129。详见 `MD/PCD选点逻辑说明.md` §18。
+
+### 3.20 v0.40 — 选点第二阶段：深度分层 + 局部空间聚类（服务 + collector；未改 HUD/确认）
+
+- **collector**：`collectPickCandidatesAt`（共用 `_collectPickScratch`：全量 display/选区 mask/pose 裁剪/投影/源坐标；默认 cap 512、硬 4096、scan budget 500k 确定性 stride；无 12 预截断）；旧 `pickCandidatesAt` 顺序/半径/cap24 不变。
+- **相机深度**：`CameraDepthAxis` + 控制器 `cameraForwardSource`/`cameraForwardViewer`；源米制 `forward·(p−origin)`；不用 NDC `depth`。
+- **服务**：`SurfaceGroupingService`（`maxInputCandidates=1024`；spacing=NN 中位；noise=局部深度平面残差中位；gapT=max(2×spacing,3×noise,0.01×|medianDepth|,0.01m)；层内聚类半径 max(2.4×spacing,2.4×noise,0.03m)；稳定 ID `surface-l{层+1}-g{组+1}`）；`SurfaceCandidate` + `representativeDepthMeters`/`geometricQuality`（`SurfaceQuality`，planeResidual null）；`DepthLayer`/`SurfaceGroupingStats`；`CrosshairSurfaceGrouper`（collector→axis→service）。
+- **场景**：单面 1/1；前后两面 2/2；三面 3/3；斜平面 1/1；同深度分离 1/2；稀疏斜 1/1；噪声 1/1（noise .0216, score .823 vs .888）；噪声两面 2/2；空/无效 0/0；确定性通过。
+- **性能**（standalone Windows VM debug test）：collector 1600 display→512 候选 ≈4ms；服务 1200→1024 ≈88ms；1500→1024 ≈36–93ms（checks≈1.22M）；小场景 0.2–10ms；全量并行时峰值 ≈333ms。未真机/未 1M 全量扫描基准。
+- **未做**：页面/确认/HUD 接入；表面锁定 UI；平面拟合/RANSAC；倾斜且深度重叠双面的分离保证。全量 **548 pass**、analyze clean、format 138；证据 `p2-21-pick-depth-clustering/`。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -299,7 +312,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **483 tests all pass**（v0.37：481 + 三视图/特征 widget 2；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **548 tests all pass**（v0.40：516 + 分层/聚类/collector 32；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -332,6 +345,8 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **选点 v0.40**：新增深度分层/聚类服务与 collector 池（未接入 UI/确认）；cap 512/1024、scan budget 500k；未真机；无平面拟合；深度重叠双面不保证分离；教程未做。
+- **选点 v0.39**：新增 picking 数据层（未接入）。
 - **选点 v0.38**：全屏三视图已移除；主 3D + 局部 ±0.8m 俯/侧小屏（只读）；特征胶囊并入主 HUD；未真机；记录仍内存；教程未做。
 - **选点 v0.37**：三视图 + 特征候选（最高/最低/OBB角/2D凸包）；未做轮廓角点/3D自动拐角；未真机；记录仍仅内存；教程未做。
 - **G1 测量 v0.36**：仅内存记录/无导出；未真机/未 1M 性能；截面位置 ±5cm 无滑杆；高度场三点无效回退水平；折线/周长/平面吸附/房间/墙体/报告未做；教程未做。

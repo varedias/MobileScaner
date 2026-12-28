@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 改为**主 3D 不变 + 两个局部俯/侧小屏**，特征候选并入主 HUD（全屏三视图移除）。** 全量测试最终 **483 pass**（v0.37 后 483；v0.38 重做 UI，测试数量不变），format 121 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 第二阶段深度分层 + 局部空间聚类服务 + collector 池（未接入 UI/确认）。** 全量测试最终 **548 pass**（v0.39 后 516；v0.40 +32），format 138 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -189,6 +189,23 @@
 - **P2 保留并入**：`pick_features.dart`（最高/最低/OBB8角点/2D凸包，≤48）；HUD 左下 `measure-feature`（特征/回准星）；`换一个`循环特征；`选点`确认特征坐标；撤销/清空/换工具/选区变化清除。
 - **测试**：辅助小屏 center/otherCandidates/换一个跟随/主屏不变；特征 最高→最低→回准星→OBB1(=corners[0])→确认→3D 完成；全量 **483 pass**（首次无关 live color cadence flaky，单跑3/3、重跑全量过）、analyze clean、format 121；证据 `p2-20-main-aux-pick-views/`。
 - **限制**：未真机/未大点云局部扫描耗时；小屏固定 ±0.8m 无缩放/平移、只读；未做轮廓角点/3D自动拐角；记录仅内存；教程未做。
+
+## 21. v0.39 — 选点第一阶段：新数据结构（纯新增，未接入运行路径）
+
+- **新增**：`lib/picking/`：`SurfaceModel` 接口 + 不可变 `PlaneModel`（显式 point+normal，归一化/有符号距离/投影，无拟合）；`SurfaceCandidate`（`id/kind/rawCandidates/model?/label?/confidence?`，centroid/bounds/radius；成员为现有 `ViewerPickCandidate`）；`GeometricPickResult`（`rawPoint` 包装旧原始点且 position==sourcePosition；`computed` 承载 surfacePoint/planeProjection/edgePoint/cornerPoint/custom，anchor/surfaces/model/residual/confidence/label + `referencedRawCandidates`）；barrel `picking.dart`。
+- **不改**：`point_cloud_viewer.dart`/`pcd_viewer_page.dart`/`pick_features.dart`/widgets/measurement；无运行时 import `lib/picking/`。
+- **测试**：`test/picking` 33 项；全量 **516 pass**（483+33）；analyze clean、format 129 files。证据：`MD/PCD选点逻辑说明.md` §18。
+- **限制**：无聚类/拟合；仅数据模型；未接入确认/UI。
+
+## 22. v0.40 — 选点第二阶段：深度分层 + 局部空间聚类（服务 + collector；未改 HUD/确认）
+
+- **collector**：`PointCloudViewerController.collectPickCandidatesAt`（与 `pickCandidatesAt` 共用 `_collectPickScratch`：全量 display、`_selectedMask`、pose/first-person near..far 裁剪、投影/源坐标）；默认 cap **512**（硬 4096），扫码预算 `maxScanPoints=500000`（超出按 `stride=ceil(n/budget)` 确定性采样，不改 display）；确定性顺序 screenDistance→legacyDepth→displayIndex；**无 12 预截断**。`pickCandidatesAt` 旧排序/半径/cap 24 不变。
+- **相机深度**：`CameraDepthAxis`（源米制 `forward·(p−origin)`）；控制器新增 `cameraForwardViewer/cameraForwardSource`（freefly/first-person 实际 pose；orbit 与 `cameraWorldPositionViewer` 同源）；不使用 `ViewerPickCandidate.depth`（NDC）。
+- **服务**：`lib/picking/surface_grouping_service.dart`：自适应 `spacing`（3D NN 中位）、`noise`（局部深度平面残差中位）；`gapThreshold=max(2×spacing,3×noise,0.01×|medianDepth|,0.01m)`；层内 3D 聚类半径 `max(2.4×spacing,2.4×noise,0.03m)`；输出稳定 ID `surface-l{层+1}-g{组+1}`；`SurfaceCandidate` 新增 `representativeDepthMeters`（深度中位）+ `geometricQuality`（`SurfaceQuality{score,rms/max spread,depthThickness,planeResidual=null}`，confidence=score）；`DepthLayer`/`SurfaceGroupingStats`（含 checks/elapsed）；`CrosshairSurfaceGrouper` 门面（collector→axis→service）。
+- **场景结果**（`test/picking/surface_grouping_service_test.dart` 13）：单平面 1层/1组 support36 score0.888；前后两平面 2/2（2.00/2.40，25/25）；三平面 3/3（2.00/2.35/2.80）；倾斜平面 1/1（深度跨1.811–2.189）；同深度分离 1层/2组（−0.5/+0.5，16/16）；稀疏倾斜 1/1（6点，跨1.790–2.210）；噪声平面 1/1（noise 0.0216 vs clean 0；score 0.823 vs 0.888）；噪声前后两平面 2/2（2.01/2.41）；空/无效 0/0；确定性（重复/打乱 ID+成员一致）；1200→1024 cap（3/3，checks 1.22M）。
+- **collector 测试**（`viewer_pick_pool_test.dart` 10）：25 选点保留>12（旧 cap24）；第一人称 behind 点剔除+源坐标；选区 mask（25→15）；cap/scan budget；空区；端到端；1600 点→512 候选（≈4ms standalone）；1500→1024 服务（≈36–93ms standalone；checks≈1.22M）。
+- **验证**：全量 **548 pass**；analyze clean；format **138 files**；日志 `p2-21-pick-depth-clustering/`。
+- **限制**：未接入页面/确认/HUD；无表面锁定 UI；无平面拟合（kind=unknown/model=null）；1D 深度空档对“倾斜且深度重叠的双面”不保证分离；孤立点可成低质量小组；collector cap 优先近 screenDistance、scan budget 可能漏稀疏点；O(n²) 以 cap 1024 为界；未真机/未 1M 全量扫描基准。
 
 ## 8. 归档
 

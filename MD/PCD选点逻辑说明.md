@@ -1,6 +1,6 @@
 # PCD 选点逻辑说明（当前实现）
 
-> 适用版本：本地 **v0.38**（commit `bf2ecce`）+ **v0.39 第一阶段新增 picking 数据模型**（`lib/picking/`，见 §18；未接入运行路径，v0.38 行为不变）。
+> 适用版本：本地 **v0.38** 选点行为 + **v0.39 第一阶段 picking 数据模型**（§18）+ **v0.40 第二阶段深度分层/局部聚类服务与 collector**（§19）；后两者均未接入页面/确认/HUD，v0.38 选点行为不变。
 > 范围：**PCD 事后查看器 → 测量模式** 里所有“从点云选一个点”的逻辑。  
 > 不包含：live 采集页（没有测量选点）、G1 各几何算法的数学细节（见 [PCD 测量与数据利用功能方案](../MD/PCD测量与数据利用功能方案（审计稿）.md) 与 `lib/measure/g1_geometry.dart`）、选区绘制内部实现（见点云查看器选区部分）。
 >
@@ -651,3 +651,51 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 - `flutter analyze --no-pub` → No issues found。
 - 新增 `test/picking` → **33 tests all pass**；既有选点/测量 widget（`viewer_measure_candidates_test.dart` + `pcd_measure_test.dart`）→ 13 tests all pass；全量 `flutter test --no-pub` → **516 tests all pass**（483 + 33）。
 - `git diff --stat`：无已跟踪文件改动；仅新增 `lib/picking/`、`test/picking/` 及本说明更新。
+
+
+---
+
+## 19. v0.40 第二阶段：深度分层 + 局部空间聚类（服务 + collector；未接入 UI/确认）
+
+> 目标：把准星附近离散候选划分成多个独立 `SurfaceCandidate`；不破坏原选点流程、不改 `_confirmMeasurePoint`、不做表面锁定 UI。
+> 现状：新增 `collectPickCandidatesAt`、`CameraDepthAxis`、`SurfaceGroupingService`、`CrosshairSurfaceGrouper` 及质量/结果模型；`pcd_viewer_page.dart` 仍走 v0.38 `pickCandidatesAt` + 12 候选 + `_confirmMeasurePoint`（未改）。详见证据 [p2-21-pick-depth-clustering](../docs/evidence/phase2/p2-21-pick-depth-clustering/README.md)。
+
+### 19.1 候选收集（`point_cloud_viewer.dart`）
+
+- `pickCandidatesAt` 与 `collectPickCandidatesAt` 共用 `_collectPickScratch`：全量 display 扫描（非 LOD）、`_selectedMask`、pose/first-person near..far 裁剪、投影、`viewerToSource`；`pickCandidatesAt` 排序（内圈深度优先/外圈距离优先）、半径 clamp 1–200、cap clamp 1–24 **不变**。
+- `collectPickCandidatesAt(center,{radius=16,maxCandidates=512,maxScanPoints=500000})`：cap 512（硬4096）；扫描预算超出时 `stride=ceil(n/budget)` 确定性采样 display 下标（不改 display）；排序 screenDistance→legacyDepth→displayIndex；**不经过 12 预截断**；保留 `ViewerPickCandidate` 全字段与源坐标。cap/预算测试：25 选点保留；1600→512；scan budget 7 → 仅 stride 下标。
+- 相机深度：控制器新增 `cameraForwardViewer/cameraForwardSource`；`CameraDepthAxis(originSource: cameraWorldPositionSource, forwardSource: cameraForwardSource)`；`depthOf(p)=forward·(p−origin)`（源米制；first-person/freefly 实际 eye+forward，orbit 同 `cameraWorldPositionViewer` 的 orbit eye+forward）。**`ViewerPickCandidate.depth` 是 NDC/legacy depth，未用作米制阈值**。
+
+### 19.2 服务算法（`lib/picking/surface_grouping_service.dart`）
+
+1. 过滤非有限源；确定性截断至 `maxInputCandidates=1024`（screenDistance→depth→displayIndex；`cappedCandidateCount`）。
+2. 自适应：`spacing`=3D 最近邻中位（`minSpacingMeters=0.005`）；`noise`=每点+8 近邻局部拟合 `z≈ax+by+c` 残差 RMS 的中位（对斜面鲁棒）。
+3. 深度分层：按相机深度排序，`gap > gapThreshold` 切层；`gapThreshold=max(2×spacing,3×noise,0.01×|medianDepth|,0.01m)`；连续斜面深度无大空档→不拆；前后明显空档→拆层。
+4. 层内 3D 连通分量：`clusterRadius=max(2.4×spacing,2.4×noise,0.03m)`；同深度空间分离→不同组。
+5. 输出：ID `surface-l{层+1}-g{组+1}`（层 front→back；组按质心 x→y→z→min displayIndex；成员按 displayIndex）；`kind=unknown`、`model=null`；`representativeDepthMeters`=成员相机深度中位；`geometricQuality=SurfaceQuality{score,rms/max spread,depthThickness,planeResidual=null}`，`confidence=score`；`DepthLayer`/`SurfaceGroupingStats`（checks/elapsed）；`CrosshairSurfaceGrouper` = collector→axis→service 门面。
+
+### 19.3 场景结果（实测）
+
+| 场景 | 层/组 | 关键数值 |
+|---|---|---|
+| 单平面 6×6 z=2 | 1/1 | support 36；score .888；gapT .120；noise 0 |
+| 前后两平面 2.0/2.4 | 2/2 | 25/25；深度 2.00/2.40 |
+| 噪声前后两平面（σ.02） | 2/2 | 2.01/2.41；noise .0174；gapT .1208 |
+| 三平面 2.0/2.35/2.8 | 3/3 | 16/16/16 |
+| 倾斜面（0.8x+0.25y，49 点） | 1/1 | 深度跨 1.811–2.189（.378m）不拆 |
+| 同深度分离（x=±0.5） | 1层/2组 | −.50/+.50；16/16；clusterR .144 |
+| 稀疏倾斜（6 点） | 1/1 | 深度跨 1.790–2.210；spacing .357；gapT .714 |
+| 噪声平面（σ.025） | 1/1 | noise .0216 vs clean 0；score .823 vs .888 |
+| 空 / 3 无效候选 | 0/0 | stats 全 0 / invalid 3 |
+
+### 19.4 性能（Windows VM debug test standalone；全量并行时较高）
+
+- collector：1600 display→512 候选 ≈**4ms**（2.9–4.0ms 观察；全量并行峰值 ≈6.4ms）；小池 25 候选 ≪1ms。
+- 服务：1200→1024（capped 176，3/3）≈**83–88ms**；1500→1024（capped 476，3/3，checks≈1.22M）≈**36–93ms**；全量并行时峰值 ≈333ms / ≈215ms。小场景 ≈0.2–10ms（含预热）。
+- 预算：collector cap 512、scan budget 500k、service cap 1024；O(n²) 邻域/聚类在 n≤1024 内；未真机/未 1M 全量扫描基准。
+
+### 19.5 测试与限制
+
+- 新增 32 项：service 13、result 5、quality 2、candidate +2、collector/facade 10；全量 **548 pass**；analyze clean；format 138。
+- 未接入页面/确认/HUD；无表面锁定 UI；无平面拟合/RANSAC（kind=unknown、planeResidual=null）。
+- 1D 深度空档对“倾斜且深度范围重叠的两平行面”不保证分开；孤立噪点可成低质量小组；collector cap 优先近 screenDistance，极大候选时可能优先前层；scan budget 可能漏稀疏点；未真机。

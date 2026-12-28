@@ -4,12 +4,22 @@
 //   * SurfaceModel / PlaneModel        — explicit local geometric models
 //   * SurfaceCandidate                 — a local group of raw candidates
 //   * GeometricPickResult              — final computed measurement position
+//   * CameraDepthAxis                  — source-metre camera depth frame
+//   * SurfaceQuality                   — per-group geometric quality
+//   * SurfaceGroupingService           — depth layering + local clustering
+//   * CrosshairSurfaceGrouper          — collector + axis + service facade
+//   * DepthLayer / SurfaceGroupingResult / SurfaceGroupingStats
 //
 // Raw point candidates remain the existing ViewerPickCandidate in
 // lib/viewer/point_cloud_viewer.dart. Phase 1 is additive: nothing in the
 // current point-picking path imports this barrel yet, so v0.38 selection
 // behaviour (ordering, snap radius, 90 ms debounce, candidate cap, confirm,
 // measurement flows) is unchanged.
+export 'camera_depth_axis.dart';
+export 'crosshair_surface_grouper.dart';
 export 'geometric_pick_result.dart';
 export 'surface_candidate.dart';
+export 'surface_grouping_result.dart';
+export 'surface_grouping_service.dart';
 export 'surface_model.dart';
+export 'surface_quality.dart';

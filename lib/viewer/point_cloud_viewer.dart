@@ -606,6 +606,30 @@ class PointCloudViewerController extends ChangeNotifier {
   vm.Vector3 get cameraWorldPositionSource =>
       viewerToSource(cameraWorldPositionViewer);
 
+  /// Unit camera viewing direction in viewer axes for the current camera mode:
+  /// free-fly / first-person pose forward, otherwise the orbit/Euler view
+  /// forward. Uses exactly the same cameras as [cameraWorldPositionViewer] and
+  /// projection, so a camera-space depth frame in source metres can be built as
+  /// `CameraDepthAxis(originSource: cameraWorldPositionSource,
+  /// forwardSource: cameraForwardSource)` for depth layering.
+  vm.Vector3 get cameraForwardViewer {
+    if (_freeFlyPose != null) return vm.Vector3.copy(_freeFlyPose!.forward);
+    if (poseCameraActive) {
+      final pose = firstPersonCameraPose;
+      if (pose != null) return vm.Vector3.copy(pose.forward);
+    }
+    return ViewerPoseTracker.orbitViewForward(
+      rotationXDeg: _camera.rotationX,
+      rotationYDeg: _camera.rotationY,
+      rotationZDeg: _camera.rotationZ,
+    );
+  }
+
+  /// Unit camera viewing direction in source/PCD axes (metres; same units as
+  /// source coordinates). Pair with [cameraWorldPositionSource] to construct a
+  /// `CameraDepthAxis` for the phase-2 grouping service.
+  vm.Vector3 get cameraForwardSource => viewerToSource(cameraForwardViewer);
+
   /// Focus Mode state (independent of polygon selection/filtering).
   ViewerFocusState get focusState => _focus.state;
   bool get focusModeEnabled => _focus.enabled;
@@ -3981,11 +4005,103 @@ class PointCloudViewerController extends ChangeNotifier {
         _viewerSize.height <= 0) {
       return const <ViewerPickCandidate>[];
     }
-    final matrix = _buildProjectionMatrix();
-    if (matrix == null) return const <ViewerPickCandidate>[];
     final r = radius.isFinite ? radius.clamp(1.0, 200.0).toDouble() : 16.0;
-    final r2 = r * r;
     final cap = maxCandidates.clamp(1, 24);
+    final out = _collectPickScratch(center, r: r, stride: 1);
+    out.sort((a, b) {
+      if (a.inner != b.inner) return a.inner ? -1 : 1;
+      if (a.inner) {
+        final d = a.depth.compareTo(b.depth);
+        if (d != 0) return d;
+        return a.screenDistance.compareTo(b.screenDistance);
+      }
+      final sd = a.screenDistance.compareTo(b.screenDistance);
+      if (sd != 0) return sd;
+      return a.depth.compareTo(b.depth);
+    });
+    final count = math.min(cap, out.length);
+    return <ViewerPickCandidate>[
+      for (var i = 0; i < count; i++)
+        ViewerPickCandidate(
+          displayIndex: out[i].displayIndex,
+          sourcePosition: viewerToSource(out[i].viewerPosition),
+          screenPosition: Offset(out[i].screenX, out[i].screenY),
+          screenDistance: out[i].screenDistance,
+          depth: out[i].depth,
+        ),
+    ];
+  }
+
+  /// v0.40 phase-2 raw candidate pool for depth layering / local clustering
+  /// (NOT wired into the v0.38 UI confirm path yet; existing
+  /// [pickCandidatesAt] is unchanged).
+  ///
+  /// Shares the exact per-point projection/mask/pose-clip/source-conversion
+  /// path with [pickCandidatesAt] via [_collectPickScratch], but:
+  /// * returns up to [maxCandidates] (default 512, hard cap 4096), so the raw
+  ///   pool is never pre-truncated to the legacy 12 before grouping;
+  /// * no inner-radius depth-first ordering: deterministic order is screen
+  ///   distance ascending, then legacy depth, then display index (the grouping
+  ///   service re-orders by its own camera-space depth);
+  /// * enforces a scan budget [maxScanPoints] (default 500000): when the full
+  ///   display set is larger, it scans a deterministic stride of display
+  ///   indices (`ceil(n / budget)`); the original display set is never mutated.
+  ///
+  /// Candidates keep the existing [ViewerPickCandidate] fields; `depth` remains
+  /// the legacy NDC/orbit depth and is NOT used as metric depth. Phase-2
+  /// camera-space depth (metres) comes from `CameraDepthAxis` built from
+  /// [cameraWorldPositionSource] + [cameraForwardSource].
+  List<ViewerPickCandidate> collectPickCandidatesAt(
+    Offset center, {
+    double radius = 16.0,
+    int maxCandidates = 512,
+    int maxScanPoints = 500000,
+  }) {
+    if (_displayPoints.isEmpty ||
+        _viewerSize.width <= 0 ||
+        _viewerSize.height <= 0) {
+      return const <ViewerPickCandidate>[];
+    }
+    final r = radius.isFinite ? radius.clamp(1.0, 200.0).toDouble() : 16.0;
+    final cap = maxCandidates.clamp(1, 4096);
+    final budget = maxScanPoints.clamp(1, 10000000);
+    final n = _displayPoints.length;
+    final stride = n > budget ? (n / budget).ceil() : 1;
+    final out = _collectPickScratch(center, r: r, stride: stride);
+    out.sort((a, b) {
+      var c = a.screenDistance.compareTo(b.screenDistance);
+      if (c != 0) return c;
+      c = a.depth.compareTo(b.depth);
+      if (c != 0) return c;
+      return a.displayIndex.compareTo(b.displayIndex);
+    });
+    final count = math.min(cap, out.length);
+    return <ViewerPickCandidate>[
+      for (var i = 0; i < count; i++)
+        ViewerPickCandidate(
+          displayIndex: out[i].displayIndex,
+          sourcePosition: viewerToSource(out[i].viewerPosition),
+          screenPosition: Offset(out[i].screenX, out[i].screenY),
+          screenDistance: out[i].screenDistance,
+          depth: out[i].depth,
+        ),
+    ];
+  }
+
+  /// Shared candidate collection used by both [pickCandidatesAt] (legacy
+  /// ordering/cap unchanged) and [collectPickCandidatesAt] (phase-2 pool).
+  /// Preserves: full-display scan (not render LOD), selection `_selectedMask`
+  /// filter, pose/first-person near..far clipping, and source conversion at
+  /// the call sites. [stride] > 1 samples display indices for scan budgets;
+  /// the legacy path always uses stride 1.
+  List<_PickCandidateScratch> _collectPickScratch(
+    Offset center, {
+    required double r,
+    required int stride,
+  }) {
+    final matrix = _buildProjectionMatrix();
+    if (matrix == null) return <_PickCandidateScratch>[];
+    final r2 = r * r;
     final inner = math.min(6.0, r * 0.4);
     final points = _displayPoints;
     // v0.33: an active free-selection filter restricts crosshair candidates and
@@ -3999,7 +4115,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final halfW = _viewerSize.width / 2;
     final halfH = _viewerSize.height / 2;
     final out = <_PickCandidateScratch>[];
-    for (var i = 0; i < points.length; i++) {
+    for (var i = 0; i < points.length; i += stride) {
       if (mask != null && mask[i] == 0) continue;
       final p = points[i].position;
       if (!_projectToScreenFast(
@@ -4030,28 +4146,7 @@ class PointCloudViewerController extends ChangeNotifier {
         ),
       );
     }
-    out.sort((a, b) {
-      if (a.inner != b.inner) return a.inner ? -1 : 1;
-      if (a.inner) {
-        final d = a.depth.compareTo(b.depth);
-        if (d != 0) return d;
-        return a.screenDistance.compareTo(b.screenDistance);
-      }
-      final sd = a.screenDistance.compareTo(b.screenDistance);
-      if (sd != 0) return sd;
-      return a.depth.compareTo(b.depth);
-    });
-    final count = math.min(cap, out.length);
-    return <ViewerPickCandidate>[
-      for (var i = 0; i < count; i++)
-        ViewerPickCandidate(
-          displayIndex: out[i].displayIndex,
-          sourcePosition: viewerToSource(out[i].viewerPosition),
-          screenPosition: Offset(out[i].screenX, out[i].screenY),
-          screenDistance: out[i].screenDistance,
-          depth: out[i].depth,
-        ),
-    ];
+    return out;
   }
 
   vm.Vector3? _findNearestPoint(Offset tapPosition) {

@@ -6,15 +6,18 @@
 //                         that are believed to belong to one local surface
 //   final computed pick : GeometricPickResult (geometric_pick_result.dart)
 //
-// Phase 1 defines the data shape only. It performs no clustering, grouping,
-// plane fitting or ranking; callers provide the raw members and (optionally) an
-// explicit SurfaceModel. Existing v0.38 picking behaviour is unchanged.
+// Phase 1 defined the data shape only. Phase 2 adds optional group metrics
+// (representativeDepthMeters / geometricQuality), filled by the independent
+// depth-layering + local-spatial-clustering service. SurfaceCandidate still
+// performs no fitting/clustering itself; existing v0.38 picking behaviour is
+// unchanged.
 import 'dart:math' as math;
 
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../viewer/point_cloud_viewer.dart' show ViewerPickCandidate;
 import 'surface_model.dart';
+import 'surface_quality.dart';
 
 /// Semantic kind of a local surface candidate group.
 enum SurfaceKind {
@@ -53,6 +56,11 @@ extension SurfaceKindLabels on SurfaceKind {
 /// and exposed unmodifiable). It does not capture camera/screen state, does not
 /// reorder its members and does not decide the final measurement position —
 /// that is [GeometricPickResult]'s role.
+///
+/// Phase 2 grouping output additionally carries [representativeDepthMeters]
+/// (camera-space depth in metres along the camera forward direction) and
+/// [geometricQuality] (support/spread/noise quality). Both are optional and
+/// remain `null` for manually constructed phase-1 groups.
 class SurfaceCandidate {
   SurfaceCandidate({
     required String id,
@@ -61,9 +69,12 @@ class SurfaceCandidate {
     this.model,
     this.label,
     double? confidence,
+    double? representativeDepthMeters,
+    this.geometricQuality,
   }) : id = _validateId(id),
        rawCandidates = List<ViewerPickCandidate>.unmodifiable(rawCandidates),
-       confidence = _validateConfidence(confidence) {
+       confidence = _validateConfidence(confidence),
+       representativeDepthMeters = _validateDepth(representativeDepthMeters) {
     if (rawCandidates.isEmpty) {
       throw ArgumentError.value(
         rawCandidates,
@@ -104,8 +115,20 @@ class SurfaceCandidate {
   final String? label;
 
   /// Optional confidence in [0, 1] that the members form this surface; `null`
-  /// when not assessed (phase 1 default).
+  /// when not assessed. Phase 2 grouping sets this to the same value as
+  /// `geometricQuality.score`.
   final double? confidence;
+
+  /// Optional representative camera-space depth of the group in metres, measured
+  /// along the camera forward direction from the camera origin (median of the
+  /// member depths). `null` for manually constructed groups. The camera frame
+  /// used is the one passed to the grouping service.
+  final double? representativeDepthMeters;
+
+  /// Optional geometric quality of the group (support / compactness / noise).
+  /// `null` until assessed; the phase-2 grouping service fills it. No plane fit
+  /// is implied (`SurfaceQuality.planeResidualMeters` stays null in phase 2).
+  final SurfaceQuality? geometricQuality;
 
   /// Number of raw point candidates in this group.
   int get memberCount => rawCandidates.length;
@@ -201,11 +224,25 @@ class SurfaceCandidate {
     return value;
   }
 
+  static double? _validateDepth(double? value) {
+    if (value == null) return null;
+    if (!value.isFinite) {
+      throw ArgumentError.value(
+        value,
+        'representativeDepthMeters',
+        'must be finite when provided',
+      );
+    }
+    return value;
+  }
+
   static bool _isFinite(vm.Vector3 v) =>
       v.x.isFinite && v.y.isFinite && v.z.isFinite;
 
   @override
   String toString() =>
       'SurfaceCandidate(id: $id, kind: ${kind.name}, members: $memberCount, '
-      'model: ${model == null ? 'none' : model.runtimeType}, confidence: $confidence)';
+      'model: ${model == null ? 'none' : model.runtimeType}, confidence: $confidence, '
+      'representativeDepthMeters: $representativeDepthMeters, '
+      'geometricQuality: ${geometricQuality == null ? 'none' : geometricQuality!.score})';
 }

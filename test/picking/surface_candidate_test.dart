@@ -236,6 +236,51 @@ void main() {
       );
     });
 
+    test(
+      'phase-2 metrics: representative depth + geometric quality are optional',
+      () {
+        final quality = SurfaceQuality(
+          score: 0.8,
+          rmsSpreadMeters: 0.1,
+          maxSpreadMeters: 0.2,
+          depthThicknessMeters: 0.03,
+        );
+        final group = SurfaceCandidate(
+          id: 's',
+          rawCandidates: <ViewerPickCandidate>[r0, r1],
+          representativeDepthMeters: 2.35,
+          geometricQuality: quality,
+        );
+        expect(group.representativeDepthMeters, closeTo(2.35, 1e-12));
+        expect(group.geometricQuality, same(quality));
+        expect(group.rawCandidates, hasLength(2));
+        // Defaults remain null for manually constructed groups.
+        final plain = SurfaceCandidate(
+          id: 'plain',
+          rawCandidates: <ViewerPickCandidate>[r0],
+        );
+        expect(plain.representativeDepthMeters, isNull);
+        expect(plain.geometricQuality, isNull);
+      },
+    );
+
+    test('rejects non-finite representativeDepthMeters', () {
+      for (final bad in <double>[
+        double.nan,
+        double.infinity,
+        double.negativeInfinity,
+      ]) {
+        expect(
+          () => SurfaceCandidate(
+            id: 's',
+            rawCandidates: <ViewerPickCandidate>[r0],
+            representativeDepthMeters: bad,
+          ),
+          throwsArgumentError,
+        );
+      }
+    });
+
     test('kind labels and default display label', () {
       expect(SurfaceKind.unknown.label, '未知');
       expect(SurfaceKind.plane.label, '平面');
