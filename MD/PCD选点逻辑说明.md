@@ -729,3 +729,49 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 - **回退**：无可靠表面但有原始候选 → HUD 仍 `候选 i/N` + 持久 note `无可靠表面`；旧 `换一个`、辅助小屏、`选点` raw 保留；不冒充表面。空候选→`未对准`。表面模式 HUD：`表面 i/N`（auto）/`表面 i/N · 手动`（manual）；切换器仅 valid>1；manual 时 `自动`。
 - **UI**：主屏 overlay 青色表面成员点（≤160 采样）+ snap 环/`表面 i/N` 标签 + 雷达表面成员（≤56+anchor 强制包含）；俯/侧小屏当前成员青环、其它有效面 snap 橙环；十字/雷达/小屏/特征胶囊/选区/选点 FAB 全部保留；P2 特征激活优先，表面切换器隐藏；回准星恢复表面模式。快速点击仍旧 raw 快捷点（非表面）。
 - **测试**：`surface_pick_service_test.dart` 13 项 + `pcd_measure_test.dart` v0.41 3 项（含 1.3× 双面切换、确认跟随表面 0.600m、单面无切换、无可靠提示+raw 回退）；全量 **564 pass**、analyze clean、format 140。限制：未锁定/无平面拟合/分组在刷新时同步运行（未真机性能重测）/倾斜且深度重叠双面不保证分离。
+
+
+---
+
+## 21. v0.42 第四阶段：Auto Surface Snap 表面锁定状态机（AUTO / LOCKED / SWITCH）
+
+> 证据：[p2-23-surface-lock-state-machine](../docs/evidence/phase2/p2-23-surface-lock-state-machine/README.md)。未重写测量草稿/工具业务；P2 特征与 AUTO 无可靠表面的旧稀疏原始点回退保留（显式例外）。
+
+### 21.1 状态机
+
+| 状态 | 行为 |
+|---|---|
+| `auto` | 同 v0.41：自动推荐（manual 可覆盖）/prev-next/自动 pill；`锁定` → `locked`（当前目标拟合约束+当前射线命中校验；失败保持 AUTO+提示） |
+| `locked` | 保存 `SurfaceLockConstraint`（源坐标成员快照 + displayIndex 关联 token + 局部最小二乘平面 + 质心/面内 patch 半径/RMS + 几何派生稳定 `lockedSurfaceId`）；**不自动跳转**；准星/相机/飞行/切相机模式后使用新 `CameraRay` 与原平面求交（`planeProjection`）；离开 patch/平行/在后方 → 仍 LOCKED、preview=null、原因 note、选点禁用；`解锁` → AUTO（清 manual、约束、切目标） |
+| `switching` | 用户从 LOCKED 选其他有效 SurfaceCandidate：**立即清旧约束/旧预览**；用目标表面快照重建约束+当前射线求交；成功 → `locked(new)`（label/预览立即变）；失败 → 保持 `switching`、`preview`/`snapResult`/`anchorRawCandidate`=null、原因 note、选点禁用（绝不保留旧坐标作为新结果）；可重试（刷新/切其他目标）或解锁回 AUTO；旧目标不在当前 options 时仍保留目标表面快照重试 |
+
+- 切换目标集 = 当前有效 options 中与锁定/切换目标**成员 displayIndex 重叠 <50%** 的其它面；单面锁定无切换器。
+- 稳定关联：动态 id/层可能复用/重排；label 与切换目标按成员重叠匹配；锁定身份为世界几何 key（`lock-质心_法线_patch半径` 舍入），不保存屏幕坐标、不把候选数组下标/动态 id 当唯一身份。
+- 约束几何：PCA/Jacobi 最小二乘平面；RMS 阈值 `fitResidualToleranceMeters*(1-minFitQuality)`（默认 .04 m）；射线 `t>0` 且交点面内距质心 ≤ `patchRadius*1.15 + .02 m`；anchor=距交点最近的锁定成员源点；residual=anchor→交点距离；`model=plane`、`confidence=目标 score`。局部平面假设（非曲面/RANSAC；粗糙/曲面目标可能锁定或切换失败并提示）。
+- 射线：`cameraWorldPositionSource` + `cameraForwardSource`（第一人称/飞行=眼点+视线；轨道=相机位置+视线穿 pivot；**轨道 pan 平移未做屏幕反投影补偿**，为已知限制）。
+
+### 21.2 确认 / 快速点击
+
+- `_confirmMeasurePoint`：特征优先（P2 原样）→ 表面管理态（`mode != auto || hasReliableSurface`）fresh `updateFromController` 后仅取 `preview.result`（AUTO=当前自动/人工表面 anchor；LOCKED=锁定平面∩当前射线；SWITCH 成功=新面最新交点；失败=null）；无预览→hint+不添点，**不回退 raw** → 原 `_addMeasurePoint`（草稿/重复/记录/工具逻辑不变）。仅 AUTO 且**无可靠表面**保留旧 fresh raw 回退（显式 `无可靠表面`，不存在表面约束可绕过）。
+- `_onMeasureTapAt`：feature 或表面管理态 → 直接 `_confirmMeasurePoint()`（与十字准星选点同路径/结果；锁定后画布有更近 raw 前点也不绕过）；仅 AUTO 无可靠表面且无特征保留旧 28px raw 捷径。
+- `PcdMeasureConfirmFab.enabled`：表面管理态无 reliable preview → false（灰、onTap null）；原因显示在 `measure-surface-note`。
+
+### 21.3 UI
+
+- `measure-lock`：AUTO 可靠表面=`锁定`；LOCKED/SWITCH=`解锁`；特征/raw 回退隐藏。
+- `measure-candidate`：`已锁定 · 表面 i/N` / `切换失败 · 表面 j/N` / 成功后 `已锁定 · 表面 j/N`；AUTO 同 v0.41；单面 `已锁定 · 表面 1/1` 无 prev/next/auto。
+- note 原因：`准星已移出锁定表面范围` / `准星射线与锁定表面平行` / `准星未指向前方锁定表面` / `表面拟合质量不足，无法锁定` / `目标表面拟合质量不足，无法锁定` / `目标表面不在当前候选范围内`。
+- 有预览：主屏成员青点/雷达/标签；aux center=preview.result.position、当前成员青环、其他有效面橙环（排除当前预览面）；无预览：无表面 overlay/环/标签、aux 隐藏，仅保留十字。
+- AUTO `自动` pill 仅 manual 覆盖；LOCKED/SWITCH 无 auto pill（用解锁回 AUTO）。
+
+### 21.4 边界
+
+- **释放/失效**：进入/退出测量；切换测量工具；修改/清除/取消选区；切换体积方法/高度基准；PCD 重载（`_load` 起始 reset；`invalidateLock(reason)` 单测 → AUTO+reason）。
+- **保留**：相机模式切换、进入/退出飞行、飞行移动/转向、轨道旋转；清除草稿、撤销、删除记录；切换特征点/回准星（service 保留，特征临时覆盖预览/确认；回准星后刷新恢复）；窗口/布局/漫游灵敏度等。
+- 锁定表面不在当前 options：**不算失效**（世界约束仍在，label 保留最后值，按射线求交；离开 patch 只令 preview=null 不解除锁定）；数据/选区/工具/退出才失效。
+
+### 21.5 测试
+
+- `test/picking/surface_snap_service_test.dart` 12 项：约束几何/射线；跨准星、相机移动；新前候选不跳（label 表面 2/3、稳定 ID、可切换 2）；有效切换/单面/解锁；manual 后表面锁定→解锁回自动；出 patch 无预览+原因；粗糙目标切换失败→SWITCH 无 preview/snap/old 坐标；invalidate/reset。
+- `test/files/pcd_measure_test.dart` +3（共 17）：锁定后表面→快速点击画布→第 2 点；解锁自动前→0.600 m（不绕过锁定）；粗糙目标切换失败→`切换失败 · 表面 2/2`+原因、选点禁用、aux 隐藏、解锁恢复；有效后表面切换 label/aux 更新；单面锁定扩展。
+- 全量 **579 pass**、picking **80**、measure **17**、analyze clean、format 143。

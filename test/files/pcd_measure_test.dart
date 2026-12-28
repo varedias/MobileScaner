@@ -1361,6 +1361,16 @@ void main() {
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-step'), '第 2 点');
     expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    // v0.42 single-surface lock: 已锁定 · 表面 1/1; still no switcher; unlock.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+    expect(_k('measure-surface-prev'), findsNothing);
+    expect(_k('measure-surface-next'), findsNothing);
+    expect(_k('measure-surface-auto'), findsNothing);
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    expect(_pillText(tester, 'measure-lock'), '锁定');
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
@@ -1402,6 +1412,168 @@ void main() {
       expect(h.controller.hasData, isTrue);
     },
   );
+
+  testWidgets('v0.42 锁定状态机：手动后表面→LOCKED；快速点击=选点；解锁回AUTO前表面；确认不绕过锁定约束', (
+    tester,
+  ) async {
+    final cloud = <List<double>>[];
+    for (final x in <double>[3.0, 3.6]) {
+      for (final y in <double>[-0.1, 0.0, 0.1]) {
+        for (final z in <double>[-0.1, 0.0, 0.1]) {
+          cloud.add(<double>[x, y, z]);
+        }
+      }
+    }
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_pillText(tester, 'measure-lock'), '锁定');
+
+    // AUTO: manual target back, then lock it.
+    await _tapKey(tester, 'measure-surface-next');
+    expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
+    expect(_k('measure-surface-auto'), findsOneWidget);
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+    expect(_k('measure-surface-auto'), findsNothing);
+    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.6, 0.03));
+    expect(aux.highlightedSurfaceSources, hasLength(9));
+
+    // Orbit quick tap: same as 选点 (surface-constrained). A nearer raw front
+    // candidate exists on canvas, but locked back must be used.
+    final canvas = tester.getRect(find.byType(PointCloudViewer));
+    await tester.tapAt(canvas.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
+    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.6, 0.03));
+
+    // Unlock → AUTO auto recommendation (front; manual cleared).
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_pillText(tester, 'measure-lock'), '锁定');
+    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.0, 0.03));
+
+    // Confirm point 2 on auto front: length back(3.6)→front(3.0)=0.600 m.
+    // A bypass to the raw nearest front point would duplicate/no result.
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    expect(_text(tester, 'measure-result-value'), '0.600 m');
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.42 锁定后切换失败（目标拟合不足）：切换失败标签+原因，无预览、禁用选点；解锁回AUTO', (
+    tester,
+  ) async {
+    final cloud = <List<double>>[
+      for (final y in <double>[-0.1, 0.0, 0.1])
+        for (final z in <double>[-0.1, 0.0, 0.1]) <double>[3.0, y, z],
+    ];
+    var k = 0;
+    for (final y in <double>[-0.1, 0.0, 0.1]) {
+      for (final z in <double>[-0.1, 0.0, 0.1]) {
+        cloud.add(<double>[3.6 + ((k++ % 2 == 0) ? 0.08 : -0.08), y, z]);
+      }
+    }
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
+    await _tapKey(tester, 'measure-surface-next');
+    expect(_text(tester, 'measure-candidate'), startsWith('切换失败 · 表面 2/2'));
+    expect(_text(tester, 'measure-surface-note'), contains('拟合质量不足'));
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+    expect(find.byType(PcdPickAuxViews), findsNothing);
+    // Disabled confirm: tapping must add no point and must not use old coords.
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 1 点');
+    expect(_k('measure-result-name'), findsNothing);
+    expect(tester.takeException(), isNull);
+    // Unlock → AUTO front preview restored; confirm works.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_pillText(tester, 'measure-lock'), '锁定');
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.42 锁定后切换到有效后表面：预览/标签立即更新；解锁恢复自动推荐', (tester) async {
+    final cloud = <List<double>>[
+      for (final x in <double>[3.0, 3.6])
+        for (final y in <double>[-0.1, 0.0, 0.1])
+          for (final z in <double>[-0.1, 0.0, 0.1]) <double>[x, y, z],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 210));
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
+    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.0, 0.03));
+    await _tapKey(tester, 'measure-surface-next');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+    expect(_k('measure-surface-auto'), findsNothing);
+    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.6, 0.03));
+    expect(aux.otherCandidates, hasLength(1));
+    expect(aux.otherCandidates.single.x, closeTo(3.0, 0.03));
+    await _tapKey(tester, 'measure-surface-prev');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
+    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.0, 0.03));
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_k('measure-surface-auto'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
 
   testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
     tester,

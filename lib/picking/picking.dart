@@ -8,7 +8,9 @@
 //   * SurfaceQuality                   — per-group geometric quality
 //   * SurfaceGroupingService           — depth layering + local clustering
 //   * CrosshairSurfaceGrouper          — collector + axis + service facade
-//   * SurfacePickService               — Auto Surface Snap + manual switch state
+//   * SurfacePickService               — phase-3 auto recommendation + manual target
+//   * SurfaceSnapService               — phase-4 lock state machine (AUTO/LOCKED/SWITCH)
+//   * SurfaceLockConstraint / CameraRay — world-space lock constraint + crosshair ray
 //   * DepthLayer / SurfaceGroupingResult / SurfaceGroupingStats
 //
 // Raw point candidates remain the existing ViewerPickCandidate in
@@ -23,5 +25,7 @@ export 'surface_candidate.dart';
 export 'surface_grouping_result.dart';
 export 'surface_grouping_service.dart';
 export 'surface_model.dart';
+export 'surface_lock.dart';
 export 'surface_pick_service.dart';
+export 'surface_snap_service.dart';
 export 'surface_quality.dart';

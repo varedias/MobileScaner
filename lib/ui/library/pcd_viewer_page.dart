@@ -179,7 +179,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   int _measureCandidateIndex = 0;
   // v0.41 Auto Surface Snap: unified recommendation/manual-switch state. The
   // UI only reads this service's state/order — it never sorts surfaces itself.
-  final SurfacePickService _surfacePickService = SurfacePickService();
+  final SurfaceSnapService _surfacePickService = SurfaceSnapService();
   String? _measureHint;
   Timer? _measurePickTimer;
   Timer? _measureFlyHoldTimer;
@@ -395,38 +395,60 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
   }
 
-  SurfacePickState get _surfaceState => _surfacePickService.state;
+  SurfaceSnapState get _surfaceState => _surfacePickService.state;
 
-  /// True only when Auto Surface Snap governs the pick (point-picking tool, no
-  /// P2 feature override, and at least one reliable valid surface).
-  bool get _surfacePreview =>
+  /// True when surface snapping governs the pick (AUTO with reliable surface,
+  /// or explicit LOCKED/SWITCH; excludes P2 feature override and raw fallback).
+  bool get _surfaceModeActive =>
       _measurePickerActive &&
       _featurePick == null &&
-      _surfaceState.hasReliableSurface &&
-      _surfaceState.activeOption != null;
+      (_surfaceState.mode != SurfaceSnapMode.auto ||
+          _surfaceState.hasReliableSurface);
 
-  SurfacePickOption? get _activeSurfaceOption =>
-      _surfacePreview ? _surfaceState.activeOption : null;
+  /// True only when there is a reliable preview result to show/confirm.
+  bool get _surfacePreview =>
+      _surfaceModeActive && _surfaceState.preview != null;
+
+  /// Whether the 选点 FAB is enabled. In surface-managed states a reliable
+  /// preview is mandatory (no raw fallback/bypass); P2 feature confirm and the
+  /// explicit sparse raw fallback (AUTO without reliable surface) stay usable.
+  bool get _confirmMeasurementEnabled {
+    if (!_measurePickerActive) return false;
+    if (_featurePick != null) return true;
+    if (_surfaceModeActive) return _surfaceState.preview != null;
+    return true; // legacy raw fallback (AUTO + no reliable surface)
+  }
 
   String get _surfaceHudLabel {
     final st = _surfaceState;
-    if (!st.hasReliableSurface || st.activeIndex < 0) return '';
-    final base = '表面 ${st.activeIndex + 1}/${st.validSurfaceCount}';
-    return st.isManualOverride ? '$base · 手动' : base;
+    switch (st.mode) {
+      case SurfaceSnapMode.locked:
+        return '已锁定 · ${st.lockedSurfaceLabel ?? '目标表面'}';
+      case SurfaceSnapMode.switching:
+        return '切换失败 · ${st.switchTargetLabel ?? '目标表面'}';
+      case SurfaceSnapMode.auto:
+        if (!st.hasReliableSurface || st.activeIndex < 0) return '';
+        final base = '表面 ${st.activeIndex + 1}/${st.validSurfaceCount}';
+        return st.isManualOverride ? '$base · 手动' : base;
+    }
   }
 
-  /// Persistent note when raw fallback is active because no reliable surface
-  /// exists (empty raw candidate area keeps legacy `未对准`).
+  /// Persistent note for no-reliable-preview / raw fallback reasons.
   String? get _surfaceNote {
     if (!_measurePickerActive || _featurePick != null) return null;
-    if (_surfaceState.hasReliableSurface) return null;
+    final st = _surfaceState;
+    if (st.mode != SurfaceSnapMode.auto) {
+      if (st.preview != null) return null;
+      return st.previewErrorMessage ?? '无可靠预览';
+    }
+    if (st.hasReliableSurface) return null;
     if (_measureCandidates.isEmpty) return null;
     return '无可靠表面';
   }
 
   String get _measureCandidateLabel {
     if (_featurePick != null) return '特征 · ${_featurePick!.label}';
-    if (_surfacePreview) return _surfaceHudLabel;
+    if (_surfaceModeActive) return _surfaceHudLabel;
     if (_measureCandidates.isEmpty) return '未对准';
     final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
     return '候选 ${i + 1}/${_measureCandidates.length}';
@@ -437,7 +459,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _cycleFeaturePick();
       return;
     }
-    if (_surfacePreview) {
+    if (_surfaceModeActive) {
       _selectNextSurface();
       return;
     }
@@ -449,18 +471,23 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
-  // v0.41 manual surface switching: all order/next/prev logic is owned by
-  // SurfacePickService; these handlers only call it and rebuild.
+  // v0.41/0.42 surface state actions: all surface order/auto/manual/lock/switch
+  // decisions are owned by SurfaceSnapService; these handlers only call it and
+  // rebuild (or show the service's failure message).
   void _selectNextSurface() {
     if (!_measuring || !_measurePickerActive || _featurePick != null) return;
-    if (!_surfacePickService.selectNextSurface()) return;
-    setState(() => _measureHint = null);
+    final ok = _surfacePickService.selectNextSurface();
+    setState(
+      () => _measureHint = ok ? null : _surfacePickService.lastActionMessage,
+    );
   }
 
   void _selectPreviousSurface() {
     if (!_measuring || !_measurePickerActive || _featurePick != null) return;
-    if (!_surfacePickService.selectPreviousSurface()) return;
-    setState(() => _measureHint = null);
+    final ok = _surfacePickService.selectPreviousSurface();
+    setState(
+      () => _measureHint = ok ? null : _surfacePickService.lastActionMessage,
+    );
   }
 
   void _clearManualSurfaceSelection() {
@@ -469,13 +496,54 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     setState(() => _measureHint = null);
   }
 
+  /// Lock pillar: AUTO → LOCKED (fresh ray update first, then fit+constraint);
+  /// LOCKED/SWITCH → unlock → AUTO. Failure shows the service's reason and
+  /// leaves the state unchanged.
+  void _toggleSurfaceLock() {
+    if (!_measuring || !_measurePickerActive || _featurePick != null) return;
+    if (_surfaceState.mode == SurfaceSnapMode.auto) {
+      if (!_surfaceState.hasReliableSurface) return;
+      final size = _viewer.viewerSize;
+      if (size.width > 0 && size.height > 0) {
+        _surfacePickService.updateFromController(
+          _viewer,
+          center: size.center(Offset.zero),
+          poolRadius: _measureSnapRadius.toDouble(),
+          maxPoolCandidates: 512,
+          maxScanPoints: 500000,
+        );
+      }
+      final out = _surfacePickService.lockSurface();
+      if (!out.success) {
+        _showMeasureHint(out.message ?? '无法锁定');
+        return;
+      }
+      setState(() => _measureHint = null);
+      return;
+    }
+    _surfacePickService.unlockSurface();
+    setState(() => _measureHint = null);
+    _scheduleMeasureCandidates(immediate: true);
+  }
+
   void _resetSurfacePick() => _surfacePickService.reset();
 
-  int _surfaceAnchorIndex(SurfacePickOption option) {
-    final idx = option.surface.rawCandidates.indexWhere(
-      (c) => identical(c, option.anchor),
+  int _previewAnchorIndex(SurfaceSnapPreview preview) {
+    final idx = preview.surface.rawCandidates.indexWhere(
+      (c) => identical(c, preview.anchor),
     );
     return idx < 0 ? 0 : idx;
+  }
+
+  /// Member-overlap association for previewing "other" switch targets in aux.
+  bool _isPreviewSurface(SurfaceCandidate s, SurfaceSnapPreview preview) {
+    final ids = preview.surface.displayIndices;
+    if (ids.isEmpty || s.displayIndices.isEmpty) return false;
+    var overlap = 0;
+    for (final i in s.displayIndices) {
+      if (ids.contains(i)) overlap++;
+    }
+    return overlap >= (ids.length * 0.5).ceil();
   }
 
   void _cycleMeasureSnap() {
@@ -945,28 +1013,42 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _scheduleMeasureCandidates(immediate: true);
       return;
     }
-    // v0.41 Auto Surface Snap: when reliable surfaces exist, confirm the snap
-    // target supplied by the unified SurfacePickService after a fresh update
-    // (so the confirmed position matches the latest grouping / manual choice).
-    // No reliable surface → fall through to the legacy fresh raw-point query.
-    if (_measurePickerActive) {
+    // v0.42 surface-managed states (AUTO with reliable surface / LOCKED /
+    // SWITCH): re-run the unified service with the current camera ray, then use
+    // ONLY its fresh preview result. No reliable preview → hint + no point;
+    // never fall back to raw candidates here (no bypass of surface/lock).
+    final surfaceManaged =
+        _surfaceState.mode != SurfaceSnapMode.auto ||
+        _surfaceState.hasReliableSurface;
+    if (surfaceManaged) {
       final s = _viewer.viewerSize;
-      if (s.width > 0 && s.height > 0) {
-        final freshSurfaceState = _surfacePickService.updateFromController(
-          _viewer,
-          center: s.center(Offset.zero),
-          poolRadius: _measureSnapRadius.toDouble(),
-          maxPoolCandidates: 512,
-          maxScanPoints: 500000,
-        );
-        final snap = freshSurfaceState.snapResult;
-        if (freshSurfaceState.hasReliableSurface && snap != null) {
-          _addMeasurePoint(snap.position);
-          _scheduleMeasureCandidates(immediate: true);
-          return;
-        }
+      if (s.width <= 0 || s.height <= 0) {
+        _showMeasureHint('画布未就绪');
+        return;
       }
+      final fresh = _surfacePickService.updateFromController(
+        _viewer,
+        center: s.center(Offset.zero),
+        poolRadius: _measureSnapRadius.toDouble(),
+        maxPoolCandidates: 512,
+        maxScanPoints: 500000,
+      );
+      final preview = fresh.preview;
+      if (preview == null) {
+        if (mounted) setState(() {});
+        _showMeasureHint(
+          fresh.previewErrorMessage ??
+              _surfacePickService.lastActionMessage ??
+              '无可靠预览',
+        );
+        return;
+      }
+      _addMeasurePoint(preview.result.position);
+      _scheduleMeasureCandidates(immediate: true);
+      return;
     }
+    // AUTO without any reliable surface → explicit legacy raw fallback
+    // (`无可靠表面` note): keep raw candidate confirmation for sparse clouds.
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) {
       _showMeasureHint('画布未就绪');
@@ -993,12 +1075,22 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     );
   }
 
-  /// Quick tap-to-pick in orbit mode (kept alongside the crosshair): nearest
-  /// full-display point within 28 px of the tap. Fly mode uses the crosshair +
-  /// 选点 button only (the look layer swallows taps).
+  /// Quick tap in orbit mode. v0.42: whenever a surface/feature governs the
+  /// pick (AUTO reliable / LOCKED / SWITCH / P2 feature), a quick tap behaves
+  /// EXACTLY like the crosshair 选点 button (`_confirmMeasurePoint`) — it can
+  /// never bypass the surface/lock constraint to pick a rear raw point.
+  /// Only the explicit sparse legacy raw fallback (AUTO, no reliable surface,
+  /// no feature) keeps the old tap-to-nearest-raw behaviour.
   void _onMeasureTapAt(Offset localPosition) {
     if (!_measuring || _measureFly || !_measurePickerActive) return;
-    if (_featurePick != null) _resetFeatureState();
+    final surfaceManaged =
+        _featurePick != null ||
+        _surfaceState.mode != SurfaceSnapMode.auto ||
+        _surfaceState.hasReliableSurface;
+    if (surfaceManaged) {
+      _confirmMeasurePoint();
+      return;
+    }
     final hits = _viewer.pickCandidatesAt(
       localPosition,
       radius: 28.0,
@@ -1338,6 +1430,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// [_loadTrajectory]）。过期请求（seq 变化 / 已销毁）直接丢弃。失败信息
   /// 由控制器 `lastError` 暴露。
   Future<void> _load() async {
+    // PCD reload: lock constraint / surface preview belong to the old data set.
+    _resetSurfacePick();
     final seq = ++_loadSeq;
     if (_loadCompleted && mounted) {
       setState(() => _loadCompleted = false);
@@ -1713,24 +1807,32 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 tool: _activeTool,
                                 draft: _measureDraft,
                                 records: _measureRecords,
-                                candidates: _activeSurfaceOption != null
-                                    ? _activeSurfaceOption!
+                                candidates: _surfaceState.preview != null
+                                    ? _surfaceState
+                                          .preview!
                                           .surface
                                           .rawCandidates
-                                    : _measureCandidates,
-                                candidateIndex: _activeSurfaceOption != null
-                                    ? _surfaceAnchorIndex(_activeSurfaceOption!)
+                                    : (_surfaceModeActive
+                                          ? const <ViewerPickCandidate>[]
+                                          : _measureCandidates),
+                                candidateIndex: _surfaceState.preview != null
+                                    ? _previewAnchorIndex(
+                                        _surfaceState.preview!,
+                                      )
                                     : _measureCandidateIndex,
                                 flyMode: _measureFly,
                                 showPicker: _measurePickerActive,
                                 sectionPreview: _sectionPreview,
                                 surfacePreviewSources:
-                                    _activeSurfaceOption != null
-                                    ? _activeSurfaceOption!.surface.sourcePoints
+                                    _surfaceState.preview != null
+                                    ? _surfaceState
+                                          .preview!
+                                          .surface
+                                          .sourcePoints
                                     : const <vm.Vector3>[],
                                 surfaceSnapSource:
-                                    _activeSurfaceOption?.snapPosition,
-                                surfaceLabel: _activeSurfaceOption != null
+                                    _surfaceState.preview?.result.position,
+                                surfaceLabel: _surfacePreview
                                     ? _surfaceHudLabel
                                     : null,
                               ),
@@ -1783,6 +1885,29 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                         hint: _measureHint,
                                         note: _surfaceNote,
                                       ),
+                                      if (_surfaceModeActive) ...<Widget>[
+                                        const SizedBox(height: 5),
+                                        CapturePillButton(
+                                          key: const ValueKey<String>(
+                                            'measure-lock',
+                                          ),
+                                          label:
+                                              _surfaceState.mode ==
+                                                  SurfaceSnapMode.auto
+                                              ? '锁定'
+                                              : '解锁',
+                                          icon:
+                                              _surfaceState.mode ==
+                                                  SurfaceSnapMode.auto
+                                              ? Icons.lock_rounded
+                                              : Icons.lock_open_rounded,
+                                          tone: CaptureButtonTone.surface,
+                                          height: 32,
+                                          fontSize: 11.5,
+                                          radius: 11,
+                                          onPressed: _toggleSurfaceLock,
+                                        ),
+                                      ],
                                       if (_measureFly) ...<Widget>[
                                         const SizedBox(height: 5),
                                         PcdMeasureFovControl(
@@ -1818,6 +1943,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   bottom: 10,
                                   child: PcdMeasureConfirmFab(
                                     onPressed: _confirmMeasurePoint,
+                                    enabled: _confirmMeasurementEnabled,
                                   ),
                                 )
                               else if (_activeTool == MeasureTool.volume ||
@@ -1840,7 +1966,8 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                               // 橙环=其它有效表面的 snap 点；特征菱形/回退原始候选不变。
                               if (_measurePickerActive &&
                                   (_surfacePreview ||
-                                      _measureCandidates.isNotEmpty))
+                                      (!_surfaceModeActive &&
+                                          _measureCandidates.isNotEmpty)))
                                 Positioned(
                                   left: 0,
                                   right: 0,
@@ -1848,23 +1975,25 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   child: Center(
                                     child: Builder(
                                       builder: (_) {
-                                        final opt = _activeSurfaceOption;
-                                        if (opt != null) {
+                                        final preview = _surfaceState.preview;
+                                        if (preview != null) {
                                           final st = _surfaceState;
                                           return PcdPickAuxViews(
                                             points: _getAuxRange(),
                                             up: _viewer.upSource,
-                                            center: opt.snapPosition,
+                                            center: preview.result.position,
                                             otherCandidates: <vm.Vector3>[
                                               for (final o in st.options)
-                                                if (o.surface.id !=
-                                                    opt.surface.id)
+                                                if (!_isPreviewSurface(
+                                                  o.surface,
+                                                  preview,
+                                                ))
                                                   o.snapPosition,
                                             ],
                                             features: _pickFeatures,
                                             activeFeature: _featurePick,
                                             highlightedSurfaceSources:
-                                                opt.surface.sourcePoints,
+                                                preview.surface.sourcePoints,
                                             halfExtent: 0.8,
                                           );
                                         }
@@ -1921,7 +2050,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                               // only outside reliable-surface mode.
                               if (_measurePickerActive &&
                                   (_featurePick != null ||
-                                      (!_surfacePreview &&
+                                      (!_surfaceModeActive &&
                                           _measureCandidates.length > 1)))
                                 Positioned(
                                   right: 90,
@@ -1934,8 +2063,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                               // steps supplied by SurfacePickService (UI never sorts).
                               // Shown only with >1 valid surfaces; manual choice also
                               // exposes a compact 自动 (back to auto) pill.
-                              if (_surfacePreview &&
-                                  _surfaceState.validSurfaceCount > 1)
+                              if (_surfaceModeActive && _surfaceState.canSwitch)
                                 Positioned(
                                   right: 90,
                                   bottom: 22,

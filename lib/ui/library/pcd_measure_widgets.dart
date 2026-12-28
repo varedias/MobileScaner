@@ -1556,6 +1556,7 @@ class PcdMeasureConfirmFab extends StatelessWidget {
     this.icon = Icons.gps_fixed_rounded,
     this.buttonKey = const ValueKey<String>('measure-confirm'),
     this.semanticLabel = '选点',
+    this.enabled = true,
   });
 
   final VoidCallback onPressed;
@@ -1564,19 +1565,23 @@ class PcdMeasureConfirmFab extends StatelessWidget {
   final Key buttonKey;
   final String semanticLabel;
 
+  /// v0.42: disabled when there is no reliable surface preview (confirm must not
+  /// bypass the active/locked surface constraint).
+  final bool enabled;
+
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
       label: semanticLabel,
       child: Material(
-        color: CaptureColors.primary,
+        color: enabled ? CaptureColors.primary : const Color(0xFF9CA3AF),
         shape: const CircleBorder(),
-        elevation: 2,
+        elevation: enabled ? 2 : 0,
         shadowColor: Colors.black.withValues(alpha: 0.4),
         child: InkWell(
           key: buttonKey,
-          onTap: onPressed,
+          onTap: enabled ? onPressed : null,
           customBorder: const CircleBorder(),
           child: SizedBox(
             width: 68,
