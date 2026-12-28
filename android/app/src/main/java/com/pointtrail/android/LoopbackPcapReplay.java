@@ -11,6 +11,7 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayDeque;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -47,6 +48,7 @@ final class LoopbackPcapReplay {
     private volatile int lastQueuedScans;
     private volatile int lastInputDropped = -1;
     private volatile int observedScanDrops;
+    private volatile long lastProgressMs;
     private final long firstNs;
     /** Pacing anchor: at anchorWallNs the recording position was anchorOffsetNs. */
     private long anchorWallNs;
@@ -224,41 +226,103 @@ final class LoopbackPcapReplay {
      * timestamp-ordered (and native still runs its 20 ms reorder window), so
      * bypassing Dart's 80 ms reorder does not lose ordering.</p>
      */
+    /** Ingests one sensor payload directly and updates progress/diagnostics. */
+    private void ingestDirect(PcapReader.Datagram d, boolean imu) {
+        final long offsetNs = Math.max(0L, d.captureNs - firstNs);
+        NativeBridge.ingest(0, d.payload, d.payload.length, imu);
+        sent++;
+        if (imu) imuSent++; else pointSent++;
+        elapsedSeconds = offsetNs * 1e-9;
+        lastProgressMs = SystemClock.elapsedRealtime();
+    }
+
     private void playDirect() {
         synchronized (this) {
             anchorWallNs = SystemClock.elapsedRealtimeNanos();
             anchorOffsetNs = 0L;
         }
+        lastProgressMs = SystemClock.elapsedRealtime();
         int packetsSinceSample = 0;
         int tailEmptySamples = 0;
+        // v0.46 direct-build fix (real-device deadlock): while the native scan
+        // queue is paused we must keep feeding IMU packets — a queued scan waits
+        // in SlamPipeline::processLoop until its trailing IMU is present. Point
+        // packets read during the pause are held in original order and flushed
+        // once the queue has room. First build paused everything at queued==1
+        // after ~160 packets (one scan) and stalled for 20 s with
+        // inputDropped=0 / queuedScans=1.
+        final ArrayDeque<PcapReader.Datagram> heldPoints = new ArrayDeque<>();
+        boolean inputDone = false;
         try (PcapReader reader = new PcapReader(file)) {
-            while (running) {
-                final PcapReader.Datagram d = reader.next();
-                if (d == null) break;
-                if (!isSensor(d)) continue;
-                final long offsetNs = Math.max(0L, d.captureNs - firstNs);
-
-                // ---- closed-loop backpressure: wait for native scan queue ----
-                if (ReplayFlowPolicy.shouldPause(lastQueuedScans)) {
-                    final long waitStart = SystemClock.elapsedRealtime();
-                    while (running && ReplayFlowPolicy.shouldPause(lastQueuedScans)) {
-                        if (SystemClock.elapsedRealtime() - waitStart > ReplayFlowPolicy.STALL_TIMEOUT_MS) {
-                            error = "算法处理停滞，已停止回放";
-                            running = false;
+            while (running && !inputDone) {
+                // ---- paused on a pending scan ----
+                if (!heldPoints.isEmpty() && ReplayFlowPolicy.shouldPause(lastQueuedScans)) {
+                    // Feed IMU ahead (needed to make the queued scan processable);
+                    // hold point packets in order (bounded look-ahead).
+                    if (heldPoints.size() < ReplayFlowPolicy.MAX_HELD_POINT_PACKETS) {
+                        final PcapReader.Datagram nd = reader.next();
+                        if (nd == null) {
+                            inputDone = true;
                             break;
                         }
+                        if (!isSensor(nd)) continue;
+                        if (targetPort(nd) == imuPort) {
+                            ingestDirect(nd, true);
+                            packetsSinceSample++;
+                            if (packetsSinceSample >= ReplayFlowPolicy.SAMPLE_EVERY_PACKETS) {
+                                packetsSinceSample = 0;
+                                observeFlow(sampleNativeFlow());
+                            }
+                        } else {
+                            heldPoints.addLast(nd);
+                        }
+                        // Refresh the queue state often while paused (every held
+                        // packet / every IMU) so we resume as soon as it drains.
+                        if (heldPoints.size() % 4 == 0 || targetPort(nd) == imuPort) {
+                            observeFlow(sampleNativeFlow());
+                        }
+                    } else {
+                        // Look-ahead bound reached: only poll the queue.
                         LockSupport.parkNanos(ReplayFlowPolicy.WAIT_POLL_NANOS);
                         observeFlow(sampleNativeFlow());
                     }
-                    if (!running) break;
-                    packetsSinceSample = 0;
+                    if (SystemClock.elapsedRealtime() - lastProgressMs
+                            > ReplayFlowPolicy.STALL_TIMEOUT_MS) {
+                        error = "算法处理停滞，已停止回放";
+                        running = false;
+                        break;
+                    }
+                    continue;
                 }
 
+                // ---- flush held point packets in PCAP order ----
+                if (!heldPoints.isEmpty()) {
+                    final PcapReader.Datagram hp = heldPoints.removeFirst();
+                    ingestDirect(hp, false);
+                    packetsSinceSample++;
+                    if (packetsSinceSample >= ReplayFlowPolicy.SAMPLE_EVERY_PACKETS) {
+                        packetsSinceSample = 0;
+                        observeFlow(sampleNativeFlow());
+                    }
+                    continue;
+                }
+
+                // ---- normal sequential read ----
+                final PcapReader.Datagram d = reader.next();
+                if (d == null) {
+                    inputDone = true;
+                    break;
+                }
+                if (!isSensor(d)) continue;
                 final boolean imu = targetPort(d) == imuPort;
-                NativeBridge.ingest(0, d.payload, d.payload.length, imu);
-                sent++;
-                if (imu) imuSent++; else pointSent++;
-                elapsedSeconds = offsetNs * 1e-9;
+                if (!imu && ReplayFlowPolicy.shouldPause(lastQueuedScans)) {
+                    // Hold this point, refresh the queue, then the paused branch
+                    // above feeds IMU / holds more points until the queue drains.
+                    heldPoints.addLast(d);
+                    observeFlow(sampleNativeFlow());
+                    continue;
+                }
+                ingestDirect(d, imu);
                 packetsSinceSample++;
                 if (packetsSinceSample >= ReplayFlowPolicy.SAMPLE_EVERY_PACKETS) {
                     packetsSinceSample = 0;
@@ -266,16 +330,35 @@ final class LoopbackPcapReplay {
                 }
             }
 
-            // ---- tail: wait until the native scan queue has drained (bounded).
-            // Pending reorder packets are flushed by NativeBridge.stop() later.
+            // ---- tail: flush held points as room appears, then wait for the
+            // native scan queue to drain (bounded). Pending reorder packets are
+            // flushed by NativeBridge.stop() later. ----
             if (running) {
                 final long tailStart = SystemClock.elapsedRealtime();
                 while (running
                         && SystemClock.elapsedRealtime() - tailStart < ReplayFlowPolicy.TAIL_DRAIN_TIMEOUT_MS) {
-                    final NativeFlow flow = sampleNativeFlow();
-                    observeFlow(flow);
-                    tailEmptySamples = flow.queuedScans == 0 ? tailEmptySamples + 1 : 0;
-                    if (ReplayFlowPolicy.tailDrained(flow.queuedScans, tailEmptySamples)) break;
+                    if (!heldPoints.isEmpty()) {
+                        if (!ReplayFlowPolicy.shouldPause(lastQueuedScans)) {
+                            final PcapReader.Datagram hp = heldPoints.removeFirst();
+                            ingestDirect(hp, false);
+                            packetsSinceSample++;
+                            if (packetsSinceSample >= ReplayFlowPolicy.SAMPLE_EVERY_PACKETS) {
+                                packetsSinceSample = 0;
+                                observeFlow(sampleNativeFlow());
+                            }
+                            continue;
+                        }
+                        // Queue paused: poll only (all remaining IMU already fed
+                        // before/while the paused branch read ahead; if the PCAP
+                        // ended first, NativeBridge.stop() flushes the rest).
+                        observeFlow(sampleNativeFlow());
+                    } else {
+                        observeFlow(sampleNativeFlow());
+                        tailEmptySamples = lastQueuedScans == 0 ? tailEmptySamples + 1 : 0;
+                        if (ReplayFlowPolicy.tailDrained(lastQueuedScans, tailEmptySamples)) {
+                            break;
+                        }
+                    }
                     LockSupport.parkNanos(ReplayFlowPolicy.WAIT_POLL_NANOS);
                 }
             }
@@ -284,7 +367,8 @@ final class LoopbackPcapReplay {
         } finally {
             Log.i(TAG, "direct replay finished sent=" + sent + "/" + total
                     + " processedQueue=" + lastQueuedScans
-                    + " observedScanDrops=" + observedScanDrops);
+                    + " observedScanDrops=" + observedScanDrops
+                    + " heldPoints=" + heldPoints.size());
             running = false;
             finished = true;
         }

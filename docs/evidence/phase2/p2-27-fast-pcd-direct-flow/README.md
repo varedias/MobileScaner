@@ -72,3 +72,35 @@
 - `lib/engine/mapping_bridge.dart`、`lib/task/mapping_task_controller.dart`、`test/support/fake_mapping_bridge.dart`（接线/8× 上限上报/direct 标记）
 - `tool/phase2_bench/ReplayFlowPolicyTest.java`（仿真）
 - 测试：`test/task/mapping_task_controller_test.dart`、`test/live_mapping_page_test.dart`、`test/engine/mapping_bridge_test.dart`
+
+
+---
+
+## 6. v0.46.1 真机调试（V2301A / Android 16；用户已连接真机）
+
+### 6.1 首版直连在真机上的故障（已定位并修复）
+- 首版 `playDirect()` 在 `queuedScans >= 1` 时暂停**所有**包（包括 IMU）。
+- 真机日志（23:45:15 第三次尝试）：`replay started ... total=39170`；`direct replay finished sent=160/39170 processedQueue=1 observedScanDrops=0`；`final telemetry`: `pointReceived=135, imuReceived=25, queuedScans=1, processed=1, scanSeconds=0.1, inputDropped=0`。即 1 次扫描已处理、第 2 个扫描排着等它结尾所需的 IMU，而 sender 因 `queuedScans=1` 停发所有包 → **IMU 饥饿死锁**；20s 后 stall guard 结束，用户看到“快速回放直接出问题/卡住”。
+- **修复**：暂停期间继续读 PCAP 并**立即 ingest IMU 包**（队列中的扫描需要尾部 IMU 才能被 `SlamPipeline::processLoop` 处理）；期间读到的**点云包按原顺序暂存**（`ArrayDeque`，上限 `MAX_HELD_POINT_PACKETS=512` ≈2+ 个扫描），`queuedScans` 一降到 0 就按序补发暂存点云；尾部同样先补发暂存点云再等队列排空。`lastProgressMs` 仅在成功 ingest 时更新，20s 无进展才报“算法处理停滞”；`queuedScans` 采样更密（暂停时每 4 个点包/每个 IMU、其余每 32 包）。
+- 修改：`LoopbackPcapReplay.playDirect()`、`ReplayFlowPolicy.MAX_HELD_POINT_PACKETS`；stub `javac` 编译通过；纯 Java 仿真仍通过（`p97_flowsim` 同结果）。debug APK 重新构建并 `adb install -r` 到真机（`device-small-run.log` / `device-big-run.log`）。
+
+### 6.2 真机实测结果（一次成功，无丢包/无丢扫描）
+
+| 项目 | 小录包 | 大录包（原问题样本） |
+|---|---|---|
+| 文件 | `zz_capture_2026-05-02T10-11-52-396251_1.zz` 48.9 MB | `zz_capture_2026-05-13T17-49-00-796996.zz` 1.06 GB |
+| 回放 start → direct finished | 23:55:24.496 → 23:55:26.288（**1.79 s**） | 23:51:00.519 → 23:54:44.933（**224.4 s**） |
+| sent | **39,170 / 39,170** | **866,135 / 866,135** |
+| native received | pointReceived 35,726 + imuReceived 3,444 = **39,170** | pointReceived **790,269** + imuReceived **75,866** = **866,135** |
+| invalid / outOfOrder | 0 / 0 | 0 / 0 |
+| `inputDropped` / `observedScanDrops` / queued at finish | 0 / 0 / 0 | **0 / 0 / 0** |
+| 引擎 | fastlio2；saved=true，PCD 1,199,357 bytes | fastlio2；processed=**3,794**，scanSeconds=**379.4 s**，matches 833，tracked=true，totalPoints=**10,758,005**，PCD **172,128,243 bytes** |
+| 结果页 | 自动打开 `L_20261228_235524_H.pcd`，原始 74,950 点（加载完成） | 自动打开 `L_20261228_235058_H.pcd`，**原始 10,758,005 · 显示 3,740,417**；加载后地图完整显示（截图） |
+| 速度 | 39,170 包 / 1.79 s ≈ 21.9k 包/s（IMU 3,444 对应约 17s 录包→约 9.6×；不同次运行 1.34–1.79s） | 379.4s 录包 / 224.4s = **约 1.69×**（debug APK；SLAM 实际吞吐，最新 scan 处理 66.9ms；比固定 4×/8× 盲速安全、且测试全程 0 丢） |
+| 真机日志 | `logs/device-small-run.log` | `logs/device-big-run.log` |
+| 截图 | `screenshots/device-small-pcd-viewer.png` | `screenshots/device-big-pcd-viewer.png`（加载中瞬间 `device-big-loading.png`） |
+
+- 结论（本次真机）：**直连 + 队列背压修复死锁后，快速出图完整性通过**：1.06 GB 原问题样本 866,135 个传感器包全部送入 native；`invalid=0`、`outOfOrder=0`、`inputDropped=0`、`observedScanDrops=0`；3,794 次扫描全部处理；PCD 10,758,005 点、172 MB 并能在查看器加载。不再出现 v0.46 首版 `sent=160/39170` 卡住或 4×/8× 盲速的丢包/丢扫描。
+- 速度说明：大录包在此 **debug APK** 上约 1.69×（SLAM 处理 3794 scans / 224.4s ≈16.9 scans/s；fastlio2 单次处理约 66.9ms）。这不是回放上限而是 **debug 构建下引擎算力上限**；release/profile 构建（原生 `-O2` 等）通常会明显更快。要“更快”应出 release/profile 版本并测同一 1.06GB 文件；直连会自动用满其吞吐，仍不会丢。小录包能到 ~9.6× 说明短录制时 SLAM 初始化后处理更快；不同录制/场景速度不同。
+- 仍未做：release/profile 真机对比、原生 `inputDropped` 恒 0 的多次稳定性/长稳测试；真机为 V2301A（Android 16，vivo），debug APK（versionName 0.26.0，applicationId com.pointtrail.flutter）。
+- **重要**：这轮真机测试发现的新问题（大点云加载后“停手→全量显示”单帧卡顿）已由用户提出，属于**查看器渲染策略**（交互 25k → 释放 180ms 后一次提交全部 3.74M 点），与本次快速出图完整性修复无关；审计/渐进显示方案见下一轮讨论，不在 v0.46.1 修改范围。

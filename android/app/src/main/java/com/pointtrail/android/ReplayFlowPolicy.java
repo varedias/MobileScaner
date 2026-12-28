@@ -33,6 +33,16 @@ public final class ReplayFlowPolicy {
     /** Poll interval while waiting for the native scan queue to drain. */
     public static final long WAIT_POLL_NANOS = 2_000_000L; // 2 ms
 
+    /**
+     * While paused for a pending scan, the replay thread keeps reading the PCAP:
+     * IMU packets are still ingested (a queued scan needs its trailing IMU to be
+     * processable — pausing everything deadlocks: observed on-device v0.46
+     * first build, sent=160/39170, queuedScans=1 for 20 s). Point packets read
+     * during this pause are held in-order in a bounded queue and flushed as soon
+     * as the scan queue has room. 512 point packets ≈ 2+ scans of look-ahead.
+     */
+    public static final int MAX_HELD_POINT_PACKETS = 512;
+
     /** Maximum wait for a drained tail before finishing (finish still saves the map). */
     public static final long TAIL_DRAIN_TIMEOUT_MS = 8_000L;
 
