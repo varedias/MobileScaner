@@ -1,6 +1,6 @@
 # PCD 选点逻辑说明（当前实现）
 
-> 适用版本：本地 **v0.38**（commit `bf2ecce`，工作树含本文件；远端当时尚未推送）。
+> 适用版本：本地 **v0.38**（commit `bf2ecce`）+ **v0.39 第一阶段新增 picking 数据模型**（`lib/picking/`，见 §18；未接入运行路径，v0.38 行为不变）。
 > 范围：**PCD 事后查看器 → 测量模式** 里所有“从点云选一个点”的逻辑。  
 > 不包含：live 采集页（没有测量选点）、G1 各几何算法的数学细节（见 [PCD 测量与数据利用功能方案](../MD/PCD测量与数据利用功能方案（审计稿）.md) 与 `lib/measure/g1_geometry.dart`）、选区绘制内部实现（见点云查看器选区部分）。
 >
@@ -586,3 +586,68 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 - 改选区：保持“候选/快速点击受 `_selectedMask` 限制，范围=选区否则全部 display”；范围 key 变化使辅助小屏/特征缓存失效。
 - 改小屏：保持 `IgnorePointer`、不遮主准星/雷达/选区/FAB/D-pad；窗口模式 800×360 + 1.3× 不溢出。
 - 任何选点变更都先过：`dart format` → `flutter analyze --no-pub` → 相关测试 → 全量 `flutter test --no-pub` → 更新本文件与证据。
+
+
+---
+
+## 18. v0.39 第一阶段：新选点数据结构（仅新增，未接入运行路径）
+
+> 目标：建立“原始点候选 → 表面候选组 → 最终几何选点结果”的数据结构，但**完全不改变现有选点行为**。
+> 状态：`lib/picking/` 为纯新增层；`point_cloud_viewer.dart`、`pcd_viewer_page.dart`、`pick_features.dart`、测量/几何/辅助小屏、现有测试**均未修改**；运行时目前没有任何文件 import `lib/picking/`。候选排序、吸附半径、90ms 防抖、候选数量、确认行为、测量流程保持 v0.38 原样。
+
+### 18.1 三层模型关系
+
+```text
+[原始点候选] ViewerPickCandidate（现有，保留不动；含 displayIndex/sourcePosition/screenPosition/screenDistance/depth）
+      │  members（成员，按原顺序；非空）
+      ▼
+[表面候选组] SurfaceCandidate（新增）
+      · id / kind / rawCandidates / model? / label? / confidence?
+      · 派生：centroid / boundsMin / boundsMax / radiusMeters / normal? / planeModel?
+      · 只分组，不拟合、不排序、不决定最终位置
+      │  被 GeometricPickResult 引用（surfaceCandidates，主组在前）
+      ▼
+[最终几何选点结果] GeometricPickResult（新增）
+      · position（源坐标米）/ kind / anchorRawCandidate? / surfaceCandidates / model? / residualMeters? / confidence? / label?
+      · rawPoint 工厂：position == rawCandidate.sourcePosition，直接表达现有“选原始点”行为
+      · computed 工厂：承载未来表面点/平面投影/边线点/角点等计算结果（本阶段不计算）
+      └─ referencedRawCandidates：anchor 在前 + 各组成员，实际点按 displayIndex 去重
+
+几何模型：SurfaceModel（接口：normal / signedDistanceTo / project）
+         └─ PlaneModel（实现；显式 pointOnPlane + normal，法向归一化；仅解析距离/投影，无拟合）
+```
+
+- **原始点候选**：仍是现有 `ViewerPickCandidate`，不复制、不改字段。
+- **表面候选组**：`SurfaceCandidate.rawCandidates` 直接引用现有 `ViewerPickCandidate` 对象（保持 identity/顺序）；可携带 `SurfaceKind`（`unknown/plane/edge/corner`）与可选 `SurfaceModel`（阶段 1 默认 `null`，不自动推断）。
+- **最终结果**：`GeometricPickResult.position` 才是未来送入测量草稿的源坐标；`rawPoint` 与 `computed` 两条构造路径区分“直接原始点”与“几何计算点”。
+- **依赖方向**：`lib/picking/*` → 现有 `ViewerPickCandidate`（`import ... show ViewerPickCandidate`）；现有 viewer/page 不依赖 `lib/picking/`。无循环依赖。
+
+### 18.2 新增文件与 API
+
+| 文件 | 内容 |
+|---|---|
+| `lib/picking/surface_model.dart` | `abstract interface class SurfaceModel`（`normal`、`signedDistanceTo`、`project`）；`PlaneModel implements SurfaceModel`：`PlaneModel({pointOnPlane, normal})` 归一化法向、校验有限/非零（`length² < 1e-24` 拒绝）；`offset`、`signedDistanceTo`、`project`；输入/输出向量防御性拷贝。**无拟合/聚类** |
+| `lib/picking/surface_candidate.dart` | `enum SurfaceKind { unknown, plane, edge, corner }` + 中文 `label`；`SurfaceCandidate`：`id`（去空格非空）、`kind`（默认 unknown）、`rawCandidates`（非空、只读拷贝、源坐标有限校验）、`model?`、`label?`、`confidence?`（可选，有限且 0–1）；派生 `memberCount/displayIndices/sourcePoints/centroid/boundsMin/boundsMax/radiusMeters/planeModel/normal/displayLabel` |
+| `lib/picking/geometric_pick_result.dart` | `enum GeometricPickKind { rawPoint, surfacePoint, planeProjection, edgePoint, cornerPoint, custom }` + 中文 `label`；`GeometricPickResult.rawPoint(raw, {label, confidence})`；`GeometricPickResult.computed({position, kind, surfaceCandidates?, anchorRawCandidate?, model?, residualMeters?, confidence?, label?})`；字段 `position`（防御性拷贝）、`kind`、`anchorRawCandidate?`、`surfaceCandidates`（只读）、`model?`、`residualMeters?`（有限且 ≥0）、`confidence?`、`label?`；派生 `isRawPoint/isComputed/primarySurface/referencedRawCandidates/displayLabel` |
+| `lib/picking/picking.dart` | barrel export（3 个模型文件）；文件头注明阶段 1 未接入、raw point 仍是现有 `ViewerPickCandidate` |
+| `test/picking/picking_test_helpers.dart` | `rawCandidate(...)` 测试工厂：构造现有 `ViewerPickCandidate` |
+| `test/picking/surface_model_test.dart` | 8 项：法向归一化/offset、有符号距离、正交投影/幂等、斜平面、输入/输出防御性拷贝、非法法向/点 |
+| `test/picking/surface_candidate_test.dart` | 12 项：成员/顺序/identity、centroid/bounds/radius、单成员、sourcePoints 拷贝、显式 PlaneModel 与通用 SurfaceModel、输入列表只读、空组/id/非有限源/confidence 校验、kind 标签 |
+| `test/picking/geometric_pick_result_test.dart` | 13 项：rawPoint 语义与字段不变、复制/校验；surfacePoint/planeProjection/cornerPoint/edgePoint/custom；多表面 primary 顺序；referencedRawCandidates 去重与 anchor 优先；列表/position 只读；rawPoint 禁用 computed；position/residual/confidence 校验；kind 标签 |
+
+### 18.3 当前约束/未做（明确边界）
+
+- **未接入**：`_confirmMeasurePoint` 仍直接用 `fresh[i].sourcePosition`；`_addMeasurePoint`、`_measureCandidates`、`_featurePick`、P2 `PickFeature` 均保持原类型/原逻辑；未新增分组/表面识别/平面拟合/排序/置信度计算。
+- **SurfaceCandidate 不是 P2 `PickFeature`**：`PickFeature` 是现有 UI 特征选择（最高/最低/OBB角/2D凸包）；`SurfaceCandidate` 是未来按局部表面聚合的原始点候选组；两者本阶段无转换/依赖。
+- `SurfaceCandidate.kind` 默认 `unknown`；即使传入 `model: PlaneModel` 也不会自动改 kind，由调用方显式设置；阶段 1 不自动建立组。
+- `GeometricPickResult.rawPoint` 不携带表面组/模型/残差（保持“直接原始点”语义）；`computed` 禁止 `kind == rawPoint`（必须走 `rawPoint` 工厂）；`computed` 不强制 `planeProjection` 必须带 `PlaneModel`（留给后续阶段约定）。
+- `referencedRawCandidates`：anchor 在前；实际点（`displayIndex >= 0`）按 displayIndex 去重；合成原始点（`displayIndex < 0`，如特征合成候选若未来包装）保留不去重。
+- `ViewerPickCandidate.sourcePosition` 是向量引用（现有类型约定只读）；`SurfaceCandidate` 不深拷贝 raw 候选对象，但内部派生 `sourcePoints/centroid/bounds` 使用拷贝/新向量；调用方不应改写 raw 的 `sourcePosition`。
+- 仍无真机/性能基准；本阶段为纯数据模型，不涉及运行性能。
+
+### 18.4 本阶段验证（本地）
+
+- `dart format lib/picking test/picking` → 8 files（0 changed）；全仓 `dart format --output=none --set-exit-if-changed lib test tool/...` → 129 files 0 changed。
+- `flutter analyze --no-pub` → No issues found。
+- 新增 `test/picking` → **33 tests all pass**；既有选点/测量 widget（`viewer_measure_candidates_test.dart` + `pcd_measure_test.dart`）→ 13 tests all pass；全量 `flutter test --no-pub` → **516 tests all pass**（483 + 33）。
+- `git diff --stat`：无已跟踪文件改动；仅新增 `lib/picking/`、`test/picking/` 及本说明更新。
