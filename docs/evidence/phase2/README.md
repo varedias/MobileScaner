@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 推荐/切换；v0.42 表面锁定状态机（AUTO/LOCKED/SWITCH、世界约束、无预览禁用确认、快速点击同选点）。** 全量测试最终 **579 pass**（v0.41 后 564；v0.42 +15），format 143 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 推荐/切换；v0.42 表面锁定状态机；v0.43 锁定表面局部平面几何吸附（7 因子置信度/回退锁定面原始点/显式失败）+ 合成/真实 PCD 精度实测。** 全量测试最终 **591 pass**（v0.42 后 579；v0.43 +12），format 146 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -224,6 +224,15 @@
 - **边界**：进入/退出测量、切工具、改选区、清选区取消、PCD 重载（`_load`）→ reset/失效；相机模式/飞行/清草稿/撤销/删记录/特征切换 → 保留（特征临时覆盖，回准星恢复）；`invalidateLock(reason)` → AUTO+reason。详见证据 `p2-23-surface-lock-state-machine/README.md` §5。
 - **测试**：service +12（几何/射线/锁定跨准星与相机/新前候选不跳/有效与失败切换/解锁回自动/单面/失效/reset）；widget +3（手动后表面锁定→quick tap→解锁→0.600 m 确认不绕过；粗糙目标切换失败→无预览+禁选+原因→解锁恢复；有效后表面切换 label/aux 即时更新）；全量 **579 pass**、picking **80**、measure **17**、analyze clean、format 143；证据 `p2-23-surface-lock-state-machine/`。
 - **限制**：未真机/性能重测；局部平面假设（曲面/粗糙面可能锁定/切换失败并提示）；轨道 pan 未做屏幕反投影补偿（相机位置+视线穿 pivot；旋转/第一人称/飞行精确）；P2 特征/旧稀疏 raw 回退为显式保留例外；无 RANSAC/通用曲面；边界部分为代码检查+服务单测，未逐一 widget 边界测试。
+
+## 25. v0.43 — 第五阶段 表面约束下的局部平面几何吸附 + 原始点回退
+
+- **几何**：`surface_geometry_snap.dart`：`SurfaceGeometrySnapConfig`（minSupport 4、target 16、local radius max(.16,1.8×spacing)≤.75 扩选、maxFitRms .035、maxPointResidual .085、minInPlaneStd .015、minArea .003、minRaySin .18、minEdgeClearance .008、maxNearestSupport .30、rawFallbackMaxRayDistance .12）；`SurfaceGeometrySnapper.snap` → `SurfaceGeometryAttempt`（`SurfacePlaneSnap`：position/局部 PlaneModel/center/normal/fittingError/maxResidual/supportPointCount/confidence+7 因子/hullArea/edgeClearance/nearestSupportDistance/rayPlaneSin/… 或 failure+detail）；PCA+Jacobi，凸包内+边界净距+最近点距离+夹角门；`SurfaceGeometryFailure` 11 种。
+- **结果字段**：`GeometricPickResult` 增 `GeometricSnapType`、`surfaceId`、`snapType`、`fittingError`、`supportPointCount`；LOCKED 几何=`planeSnap`+`kind planeProjection`+局部模型；回退=`lockedRawFallback`+`kind rawPoint`+anchor=原始点；AUTO 仍 `surfacePoint`/auto score。
+- **服务**：`SurfaceSnapService._lockedAttempt`：几何优先；失败仅回退当前锁定表面原始点（最近射线、≤.12m）；成功 `snapNotice='原始点回退：<原因>'`、`isRawFallback`；若原始点也不可靠 → preview/snapResult/anchor=null、原因、issue 映射（出支持→outsideLockedPatch；其余新增 4 类）、仍 LOCKED/不切面；SWITCH 仍先过约束 RMS 门，失败不保留旧坐标；lockSurface 要可靠 preview（几何或回退）才锁定。UI：`_surfaceNote` 显示回退 notice；HUD/确认路径沿用 phase 4（confirm 用 preview.position）；AUTO 不变。
+- **测试**：geometry 9（稠密/稀疏4/倾斜+斜视+近并行/噪声 σ.01-.02/退化共线+3点/局部 bump 回退/边缘回退+远处明确失败/近并行回退）；accuracy 2（合成 48 配置×12 样本 + 实际 0.26/0.21 两 PCD 各 14 锚点×3 视角；见 `p2-24-surface-geometry-snap/accuracy-report.md`）；widget +1（bump → note 原始点回退，aux=原始点非平面交点，解锁消失）；全量 **591 pass**、picking **91**、measure **18**、analyze clean、format 146；证据 `p2-24-surface-geometry-snap/`。
+- **精度结论**：无噪声合成≈0；误差随噪声↑、间距↑、视角变浅（1/sinθ）↑；实际样本参考面自参照：几何中位 1.4–9.0 mm vs 原始最近点 4.8–9.0 mm；sin=.25 时几何 5.3/9.0 mm，0.21 样本几何略差于原始点；不承诺固定毫米精度；参考面 RMS ~9.6–10.3 mm。
+- **限制**：仅局部平面（不识别曲面/角点/圆柱/复杂边缘）；实际精度非外部真值；默认阈值/置信度权重启发式；质量门不按置信度/参考误差回退；未真机/性能基准；轨道 pan 射线、P2 特征与 AUTO 旧 raw 回退例外同前。
 
 ## 8. 归档
 

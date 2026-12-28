@@ -216,6 +216,11 @@ class SurfaceLockConstraint {
     );
   }
 
+  /// Median nearest-neighbour distance between lock-time members (source
+  /// metres), used to choose an adaptive local support radius / density score.
+  /// Computed once per constraint; 0.01 m fallback for <2 members.
+  late final double memberSpacingMeters = _medianNearestNeighbour(members);
+
   /// Stable lock identity derived from world geometry (centroid + plane normal
   /// + patch radius) — NOT a dynamic candidate-list id/index and not the screen
   /// position. Used by SurfaceSnapState.lockedSurfaceId / switch identity so a
@@ -313,4 +318,22 @@ class SurfaceLockConstraint {
     if (!_finite(n) || n.length2 < 1e-24) return null;
     return n;
   }
+}
+
+double _medianNearestNeighbour(List<vm.Vector3> pts) {
+  if (pts.length < 2) return 0.01;
+  final nn = <double>[];
+  for (var i = 0; i < pts.length; i++) {
+    var best = double.infinity;
+    for (var j = 0; j < pts.length; j++) {
+      if (i == j) continue;
+      final d2 = (pts[i] - pts[j]).length2;
+      if (d2 < best) best = d2;
+    }
+    if (best.isFinite && best >= 0) nn.add(math.sqrt(best));
+  }
+  if (nn.isEmpty) return 0.01;
+  nn.sort();
+  final d = nn[nn.length ~/ 2];
+  return d.isFinite && d > 1e-6 ? d : 0.01;
 }

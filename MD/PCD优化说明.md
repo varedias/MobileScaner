@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务 + v0.41 Auto Surface Snap 自动推荐/表面切换 + v0.42 表面锁定状态机（AUTO/LOCKED/SWITCH）
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务 + v0.41 Auto Surface Snap 自动推荐/表面切换 + v0.42 表面锁定状态机（AUTO/LOCKED/SWITCH） + v0.43 锁定表面局部平面几何吸附+原始点回退
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -289,6 +289,14 @@
 - **测试**：service +12、widget +3（quick tap=选点且确认 0.600m；粗糙目标切换失败→禁用+原因；有效切换 label/aux）；全量 **579 pass**、picking **80**、measure **17**、analyze clean、format 143；证据 `p2-23-surface-lock-state-machine/`。
 - **限制**：未真机/性能重测；局部平面非曲面拟合；轨道 pan 未做反投影补偿；P2 特征/旧稀疏 raw 回退为显式例外。
 
+### 3.23 v0.43 — 第五阶段 表面约束下的局部平面几何吸附 + 原始点回退
+
+- **几何**：`SurfaceGeometrySnapper`（`surface_geometry_snap.dart`）：锁定表面成员近准星局部支持（自适应半径/≥4/扩选）→ PCA 局部平面（法线/中心/RMS/max residual/支持数）→ 质量门（残差、面内分布/凸包面积、射线夹角 sin≥.18、凸包内+边界净距 .008m、最近支持≤.30m）→ 局部平面∩射线；`confidence` 7 因子（support .22/residual .18/distribution .15/density .15/boundary .12/incidence .10/proximity .08）；`GeometricPickResult` 增 `surfaceId/snapType/fittingError/supportPointCount`。
+- **回退**：几何失败 → 仅当前锁定表面原始点（最近射线≤.12m）`lockedRawFallback`（anchor/original point、fittingError null、supportPointCount 1、note `原始点回退：<原因>`）；原始点也不可靠 → preview/snapResult=null+原因+选点禁用，仍 LOCKED、不切面；SWITCH 约束 RMS 门仍先行；AUTO 不变。
+- **精度**：合成 48 配置×12 + 实际 2 PCD 各 14 锚点×3 视角；合成无噪声≈0，噪声/稀点/浅视角增大；实际参考平面（0.6m 邻域，RMS~10mm）自参照：几何中位 1.4–9.0 mm vs 原始最近点 4.8–9.0 mm；浅视角几何可更差；**无固定毫米承诺**；见 `p2-24-surface-geometry-snap/accuracy-report.md`。
+- **测试**：geometry 9 + accuracy 2 + widget 1 → 全量 **591 pass**、picking **91**、measure **18**、analyze clean、format 146；证据 `p2-24-surface-geometry-snap/`。
+- **限制**：仅局部平面；实际精度自参照非外部真值；默认阈值/权重启发式、不按置信度回退；未真机/性能基准；轨道 pan、P2 特征/AUTO 旧 raw 回退例外同前。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -328,7 +336,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **579 tests all pass**（v0.42：564 + 锁定状态机 15；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **591 tests all pass**（v0.43：579 + 几何吸附 9 + 精度 2 + widget 1；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -361,6 +369,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **选点 v0.43**：LOCKED 局部几何吸附已接入；仅局部平面；实测精度见 accuracy-report（不承诺固定毫米）；质量门不按置信度回退；未真机/性能基准；轨道 pan 未反投影；P2 特征/AUTO 旧 raw 回退例外同前。
 - **选点 v0.42**：锁定状态机已接入（AUTO/LOCKED/SWITCH）；未真机/性能重测；局部平面非曲面拟合；轨道 pan 未做反投影补偿；P2 特征与 AUTO 无可靠表面旧稀疏 raw 回退为显式保留例外。
 - **选点 v0.41**：Auto Surface Snap 已接入 UI；未实现锁定/平面拟合；无可靠→提示+raw 回退；快速点击仍 raw；未真机/性能重测。
 - **选点 v0.40**：新增深度分层/聚类服务与 collector 池（未接入 UI/确认）；cap 512/1024、scan budget 500k；未真机；无平面拟合；深度重叠双面不保证分离；教程未做。

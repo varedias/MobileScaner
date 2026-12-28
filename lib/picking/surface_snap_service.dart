@@ -26,6 +26,7 @@ import '../viewer/point_cloud_viewer.dart'
 import 'camera_depth_axis.dart';
 import 'geometric_pick_result.dart';
 import 'surface_candidate.dart';
+import 'surface_geometry_snap.dart';
 import 'surface_grouping_result.dart';
 import 'surface_lock.dart';
 import 'surface_pick_service.dart';
@@ -51,6 +52,10 @@ enum SurfacePreviewIssue {
   surfaceNotPlanar,
   switchTargetMissing,
   switchTargetNotPlanar,
+  rayIncidenceTooShallow,
+  insufficientLocalSupport,
+  localGeometryDegenerate,
+  localFitResidualTooHigh,
 }
 
 extension SurfacePreviewIssueLabels on SurfacePreviewIssue {
@@ -63,6 +68,10 @@ extension SurfacePreviewIssueLabels on SurfacePreviewIssue {
     SurfacePreviewIssue.surfaceNotPlanar => '表面拟合质量不足，无法锁定',
     SurfacePreviewIssue.switchTargetMissing => '目标表面不在当前候选范围内',
     SurfacePreviewIssue.switchTargetNotPlanar => '目标表面拟合质量不足，无法锁定',
+    SurfacePreviewIssue.rayIncidenceTooShallow => '射线与锁定表面夹角过小，无法几何吸附',
+    SurfacePreviewIssue.insufficientLocalSupport => '局部支持点不足，无法几何吸附',
+    SurfacePreviewIssue.localGeometryDegenerate => '局部点集退化，无法拟合平面',
+    SurfacePreviewIssue.localFitResidualTooHigh => '局部拟合残差过大（曲面/边缘/噪声）',
   };
 }
 
@@ -107,6 +116,7 @@ class SurfaceSnapState {
     this.switchTargetLabel,
     this.previewIssue,
     this.previewErrorMessage,
+    this.snapNotice,
     this.switchableTargetCount = 0,
   });
 
@@ -121,6 +131,7 @@ class SurfaceSnapState {
       switchTargetLabel = null,
       previewIssue = null,
       previewErrorMessage = null,
+      snapNotice = null,
       switchableTargetCount = 0;
 
   /// Phase-3 AUTO data: valid options front-to-back, evaluations, auto/manual
@@ -132,6 +143,14 @@ class SurfaceSnapState {
   final SurfaceSnapPreview? preview;
   final SurfacePreviewIssue? previewIssue;
   final String? previewErrorMessage;
+
+  /// v0.43: user-facing notice when a reliable preview exists via fallback
+  /// (e.g. `原始点回退：局部拟合残差过大…`). Null for geometry snaps/AUTO.
+  final String? snapNotice;
+
+  /// True when the current preview is a locked-surface raw fallback.
+  bool get isRawFallback =>
+      preview?.result.snapType == GeometricSnapType.lockedRawFallback;
 
   /// Locked world constraint / target id / label (LOCKED only).
   final SurfaceLockConstraint? lockedConstraint;
@@ -213,16 +232,34 @@ class SurfaceSnapState {
       'manual=$manualSelectedSurfaceId)';
 }
 
+class _LockedAttempt {
+  const _LockedAttempt.preview(SurfaceSnapPreview this.preview, {this.notice})
+    : issue = null,
+      message = null;
+  const _LockedAttempt.failure(SurfacePreviewIssue this.issue, this.message)
+    : preview = null,
+      notice = null;
+
+  final SurfaceSnapPreview? preview;
+  final SurfacePreviewIssue? issue;
+  final String? message;
+  final String? notice;
+}
+
 class SurfaceSnapService {
   SurfaceSnapService({
     SurfacePickConfig pickConfig = const SurfacePickConfig(),
+    this.geometryConfig = const SurfaceGeometrySnapConfig(),
     this.lockPatchRadiusFactor = 1.15,
     this.lockPatchMarginMeters = 0.02,
   }) : _pick = SurfacePickService(config: pickConfig),
-       _pickConfig = pickConfig;
+       _pickConfig = pickConfig,
+       _geometry = SurfaceGeometrySnapper(config: geometryConfig);
 
   final SurfacePickService _pick;
   final SurfacePickConfig _pickConfig;
+  final SurfaceGeometrySnapConfig geometryConfig;
+  final SurfaceGeometrySnapper _geometry;
   final double lockPatchRadiusFactor;
   final double lockPatchMarginMeters;
 
@@ -231,7 +268,6 @@ class SurfaceSnapService {
   SurfaceLockConstraint? _lockConstraint;
   SurfaceLockConstraint? _pendingSwitchConstraint;
   SurfaceCandidate? _pendingSwitchSurface;
-  double? _pendingSwitchScore;
   String? _lockedSurfaceId;
   String? _lockedSurfaceLabel;
   String? _switchTargetId;
@@ -252,7 +288,6 @@ class SurfaceSnapService {
     _lockConstraint = null;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
-    _pendingSwitchScore = null;
     _lockedSurfaceId = null;
     _lockedSurfaceLabel = null;
     _switchTargetId = null;
@@ -329,10 +364,10 @@ class SurfaceSnapService {
         if (idx >= 0) {
           _lockedSurfaceLabel = '表面 ${idx + 1}/${auto.options.length}';
         }
-        final res = _previewForConstraint(
+        final att = _lockedAttempt(
           constraint,
           _lastRay,
-          score: _scoreForSurface(constraint.surface),
+          lockId: constraint.identityKey,
           label: _lockedSurfaceLabel ?? '锁定表面',
         );
         return SurfaceSnapState(
@@ -341,9 +376,10 @@ class SurfaceSnapService {
           lockedConstraint: constraint,
           lockedSurfaceId: _lockedSurfaceId,
           lockedSurfaceLabel: _lockedSurfaceLabel,
-          preview: res.preview,
-          previewIssue: res.issue,
-          previewErrorMessage: res.issue?.label,
+          preview: att.preview,
+          previewIssue: att.preview == null ? att.issue : null,
+          previewErrorMessage: att.preview == null ? att.message : null,
+          snapNotice: att.preview != null ? att.notice : null,
           switchableTargetCount: _otherOptionCount(
             auto.options,
             constraint.memberDisplayIndices,
@@ -363,20 +399,26 @@ class SurfaceSnapService {
       }
       SurfaceSnapPreview? preview;
       SurfacePreviewIssue? issue;
+      String? errorMessage;
+      String? notice;
       final constraint = _pendingSwitchConstraint;
       if (constraint == null) {
         issue = SurfacePreviewIssue.switchTargetMissing;
+        errorMessage = issue.label;
       } else if (constraint.planeRmsMeters > _lockMaxPlaneRms + 1e-12) {
         issue = SurfacePreviewIssue.switchTargetNotPlanar;
+        errorMessage = issue.label;
       } else {
-        final res = _previewForConstraint(
+        final att = _lockedAttempt(
           constraint,
           _lastRay,
-          score: _pendingSwitchScore ?? _scoreForSurface(constraint.surface),
+          lockId: constraint.identityKey,
           label: _switchTargetLabel ?? '切换目标',
         );
-        preview = res.preview;
-        issue = res.issue;
+        preview = att.preview;
+        issue = att.issue;
+        errorMessage = att.message;
+        notice = att.notice;
       }
       return SurfaceSnapState(
         autoState: auto,
@@ -385,7 +427,10 @@ class SurfaceSnapService {
         switchTargetLabel: _switchTargetLabel,
         preview: preview,
         previewIssue: preview == null ? issue : null,
-        previewErrorMessage: preview == null ? issue?.label : null,
+        previewErrorMessage: preview == null
+            ? (errorMessage ?? issue?.label)
+            : null,
+        snapNotice: preview != null ? notice : null,
         switchableTargetCount: _otherOptionCount(
           auto.options,
           _pendingSwitchSurface?.displayIndices.toSet(),
@@ -445,15 +490,15 @@ class SurfaceSnapService {
       );
     }
     final label = _labelForOption(active);
-    final res = _previewForConstraint(
+    final att = _lockedAttempt(
       constraint,
       _lastRay,
-      score: active.evaluation.score ?? 0.0,
+      lockId: constraint.identityKey,
       label: label,
     );
-    if (res.preview == null) {
-      _lastActionMessage = res.issue?.label ?? '无可靠预览';
-      return SurfaceLockOutcome.failure(res.issue, _lastActionMessage);
+    if (att.preview == null) {
+      _lastActionMessage = att.message ?? att.issue?.label ?? '无可靠预览';
+      return SurfaceLockOutcome.failure(att.issue, _lastActionMessage);
     }
     _mode = SurfaceSnapMode.locked;
     _lockConstraint = constraint;
@@ -461,7 +506,6 @@ class SurfaceSnapService {
     _lockedSurfaceLabel = label;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
-    _pendingSwitchScore = null;
     _switchTargetId = null;
     _switchTargetLabel = null;
     _pick.clearManualSelection();
@@ -480,7 +524,6 @@ class SurfaceSnapService {
     _lockedSurfaceLabel = null;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
-    _pendingSwitchScore = null;
     _switchTargetId = null;
     _switchTargetLabel = null;
     _pick.clearManualSelection();
@@ -592,7 +635,6 @@ class SurfaceSnapService {
     _switchTargetId = target.surface.id;
     _switchTargetLabel = _labelForOption(target);
     _pendingSwitchSurface = target.surface;
-    _pendingSwitchScore = target.evaluation.score;
     _pendingSwitchConstraint = null;
     _lastActionMessage = null;
     _attemptSwitch();
@@ -626,80 +668,164 @@ class SurfaceSnapService {
     final constraint = SurfaceLockConstraint.tryFromSurface(surface);
     _pendingSwitchConstraint = constraint;
     _pendingSwitchSurface = surface;
-    if (option != null) _pendingSwitchScore = option.evaluation.score;
     if (constraint == null ||
         constraint.planeRmsMeters > _lockMaxPlaneRms + 1e-12) {
       return;
     }
-    final res = _previewForConstraint(
+    final att = _lockedAttempt(
       constraint,
       _lastRay,
-      score: _pendingSwitchScore ?? _scoreForSurface(surface),
+      lockId: constraint.identityKey,
       label: _switchTargetLabel ?? '切换目标',
     );
-    if (res.preview == null) return;
+    if (att.preview == null) return;
     _mode = SurfaceSnapMode.locked;
     _lockConstraint = constraint;
     _lockedSurfaceId = constraint.identityKey;
     _lockedSurfaceLabel = _switchTargetLabel;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
-    _pendingSwitchScore = null;
     _switchTargetId = null;
     _switchTargetLabel = null;
     _lastActionMessage = null;
   }
 
-  ({SurfaceSnapPreview? preview, SurfacePreviewIssue? issue})
-  _previewForConstraint(
+  /// Phase-5 locked preview pipeline: local plane geometry snap first; on any
+  /// failure fall back ONLY to raw candidates of the current locked surface (if
+  /// reliable); otherwise explicit failure. Never switches to another surface.
+  _LockedAttempt _lockedAttempt(
     SurfaceLockConstraint constraint,
     CameraRay? ray, {
-    required double score,
+    required String lockId,
     required String label,
   }) {
     if (ray == null) {
-      return (preview: null, issue: SurfacePreviewIssue.noCameraRay);
+      return const _LockedAttempt.failure(
+        SurfacePreviewIssue.noCameraRay,
+        '相机射线不可用',
+      );
     }
-    final hitRes = constraint.intersectRay(
-      ray,
-      patchRadiusFactor: lockPatchRadiusFactor,
-      patchMarginMeters: lockPatchMarginMeters,
-    );
-    final hit = hitRes.hit;
-    if (hit == null) {
-      final issue = switch (hitRes.miss!) {
-        SurfaceRayMiss.parallel => SurfacePreviewIssue.rayParallel,
-        SurfaceRayMiss.behindCamera =>
-          SurfacePreviewIssue.intersectionBehindCamera,
-        SurfaceRayMiss.outsidePatch => SurfacePreviewIssue.outsideLockedPatch,
-      };
-      return (preview: null, issue: issue);
+    final geo = _geometry.snap(constraint: constraint, ray: ray);
+    if (geo.success) {
+      final snap = geo.snap!;
+      final raws = constraint.surface.rawCandidates;
+      final idx = constraint.nearestMemberIndex(snap.position);
+      final anchor = raws[idx.clamp(0, raws.length - 1)];
+      final residual = (snap.position - anchor.sourcePosition).length;
+      if (!residual.isFinite) {
+        return const _LockedAttempt.failure(
+          SurfacePreviewIssue.localGeometryDegenerate,
+          '几何吸附结果无效',
+        );
+      }
+      final result = GeometricPickResult.computed(
+        position: snap.position,
+        kind: GeometricPickKind.planeProjection,
+        snapType: GeometricSnapType.planeSnap,
+        surfaceId: lockId,
+        surfaceCandidates: <SurfaceCandidate>[constraint.surface],
+        anchorRawCandidate: anchor,
+        model: snap.plane,
+        residualMeters: residual,
+        confidence: snap.confidence,
+        fittingError: snap.fittingError,
+        supportPointCount: snap.supportPointCount,
+        label: '$label · 几何吸附',
+      );
+      return _LockedAttempt.preview(
+        SurfaceSnapPreview(
+          result: result,
+          surface: constraint.surface,
+          anchor: anchor,
+        ),
+      );
     }
-    final memberIdx = constraint.nearestMemberIndex(hit.position);
-    final raws = constraint.surface.rawCandidates;
-    final anchor = raws[memberIdx.clamp(0, raws.length - 1)];
-    final residual = (hit.position - anchor.sourcePosition).length;
-    if (!residual.isFinite) {
-      return (preview: null, issue: SurfacePreviewIssue.surfaceNotPlanar);
+
+    // ---- fallback: raw candidates of the CURRENT locked surface only ----
+    final rawBest = _nearestRawToRay(constraint, ray);
+    final maxDist = geometryConfig.rawFallbackMaxRayDistanceMeters;
+    if (rawBest != null && rawBest.distance <= maxDist + 1e-9) {
+      final raw = rawBest.candidate;
+      final conf = (0.2 + 0.6 * (1.0 - rawBest.distance / maxDist))
+          .clamp(0.0, 1.0)
+          .toDouble();
+      final result = GeometricPickResult.rawPoint(
+        raw,
+        label: '$label · 原始点回退',
+        confidence: conf,
+        surfaceId: lockId,
+        snapType: GeometricSnapType.lockedRawFallback,
+        surfaceCandidates: <SurfaceCandidate>[constraint.surface],
+        supportPointCount: 1,
+      );
+      return _LockedAttempt.preview(
+        SurfaceSnapPreview(
+          result: result,
+          surface: constraint.surface,
+          anchor: raw,
+        ),
+        notice: '原始点回退：${geo.failure!.label}',
+      );
     }
-    final result = GeometricPickResult.computed(
-      position: hit.position,
-      kind: GeometricPickKind.planeProjection,
-      surfaceCandidates: <SurfaceCandidate>[constraint.surface],
-      anchorRawCandidate: anchor,
-      model: constraint.plane,
-      residualMeters: residual,
-      confidence: score.clamp(0.0, 1.0).toDouble(),
-      label: label,
+    final issue = _mapGeometryIssue(geo.failure!);
+    final rawNote = rawBest == null
+        ? '锁定表面无可用原始点'
+        : '最近原始点距射线 ${rawBest.distance.toStringAsFixed(3)} m > '
+              '${maxDist.toStringAsFixed(2)} m';
+    final detail = geo.detail == null ? '' : '（${geo.detail}）';
+    return _LockedAttempt.failure(
+      issue,
+      '几何吸附失败：${geo.failure!.label}$detail；原始点回退不可靠（$rawNote）',
     );
-    return (
-      preview: SurfaceSnapPreview(
-        result: result,
-        surface: constraint.surface,
-        anchor: anchor,
-      ),
-      issue: null,
-    );
+  }
+
+  ({ViewerPickCandidate candidate, double distance})? _nearestRawToRay(
+    SurfaceLockConstraint constraint,
+    CameraRay ray,
+  ) {
+    final origin = ray.originSource;
+    final dir = ray.directionSource;
+    ViewerPickCandidate? best;
+    var bestD = double.infinity;
+    for (final raw in constraint.surface.rawCandidates) {
+      final p = raw.sourcePosition;
+      final t = (p - origin).dot(dir);
+      if (!t.isFinite || t <= 1e-6) continue;
+      final nearest = origin + dir * t;
+      final d = (p - nearest).length;
+      if (!d.isFinite) continue;
+      if (d < bestD - 1e-12 ||
+          (d <= bestD + 1e-12 &&
+              (best == null || raw.displayIndex < best.displayIndex))) {
+        best = raw;
+        bestD = d;
+      }
+    }
+    return best == null ? null : (candidate: best, distance: bestD);
+  }
+
+  SurfacePreviewIssue _mapGeometryIssue(SurfaceGeometryFailure failure) {
+    switch (failure) {
+      case SurfaceGeometryFailure.noCameraRay:
+        return SurfacePreviewIssue.noCameraRay;
+      case SurfaceGeometryFailure.rayParallel:
+        return SurfacePreviewIssue.rayParallel;
+      case SurfaceGeometryFailure.nearParallelRay:
+        return SurfacePreviewIssue.rayIncidenceTooShallow;
+      case SurfaceGeometryFailure.behindCamera:
+        return SurfacePreviewIssue.intersectionBehindCamera;
+      case SurfaceGeometryFailure.outsideLockedPatch:
+      case SurfaceGeometryFailure.outsideLocalSupport:
+      case SurfaceGeometryFailure.nearSupportEdge:
+      case SurfaceGeometryFailure.supportTooDistant:
+        return SurfacePreviewIssue.outsideLockedPatch;
+      case SurfaceGeometryFailure.insufficientLocalSupport:
+        return SurfacePreviewIssue.insufficientLocalSupport;
+      case SurfaceGeometryFailure.degenerateDistribution:
+        return SurfacePreviewIssue.localGeometryDegenerate;
+      case SurfaceGeometryFailure.fitResidualTooHigh:
+        return SurfacePreviewIssue.localFitResidualTooHigh;
+    }
   }
 
   Set<int>? _baseMemberIds() {
@@ -749,12 +875,5 @@ class SurfaceSnapService {
     final options = _pick.state.options;
     final idx = options.indexWhere((x) => x.surface.id == o.surface.id);
     return idx >= 0 ? '表面 ${idx + 1}/${options.length}' : '表面';
-  }
-
-  double _scoreForSurface(SurfaceCandidate s) {
-    for (final o in _pick.state.options) {
-      if (o.surface.id == s.id) return o.evaluation.score ?? 0;
-    }
-    return (s.geometricQuality?.score ?? 0.5).clamp(0.0, 1.0).toDouble();
   }
 }

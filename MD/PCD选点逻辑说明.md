@@ -775,3 +775,48 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 - `test/picking/surface_snap_service_test.dart` 12 项：约束几何/射线；跨准星、相机移动；新前候选不跳（label 表面 2/3、稳定 ID、可切换 2）；有效切换/单面/解锁；manual 后表面锁定→解锁回自动；出 patch 无预览+原因；粗糙目标切换失败→SWITCH 无 preview/snap/old 坐标；invalidate/reset。
 - `test/files/pcd_measure_test.dart` +3（共 17）：锁定后表面→快速点击画布→第 2 点；解锁自动前→0.600 m（不绕过锁定）；粗糙目标切换失败→`切换失败 · 表面 2/2`+原因、选点禁用、aux 隐藏、解锁恢复；有效后表面切换 label/aux 更新；单面锁定扩展。
 - 全量 **579 pass**、picking **80**、measure **17**、analyze clean、format 143。
+
+
+---
+
+## 22. v0.43 第五阶段：表面约束下的局部平面几何吸附 + 原始点回退
+
+> 证据：[p2-24-surface-geometry-snap](../docs/evidence/phase2/p2-24-surface-geometry-snap/README.md)；精度：[accuracy-report](../docs/evidence/phase2/p2-24-surface-geometry-snap/accuracy-report.md)。仅用于 **LOCKED/SWITCH 锁定表面**；AUTO 仍为表面 anchor；不重写测量业务层；不承诺固定毫米精度。
+
+### 22.1 局部拟合与质量门（`surface_geometry_snap.dart`）
+
+1. 以锁定约束的粗平面/patch/质心为参考；根据锁定表面成员最近邻中位间距 `memberSpacingMeters`，局部半径 `clamp(max(.16, 1.8×spacing), .16, .75)`；取成员中到粗命中**面内距离**≤半径者为局部支持点；不足 `minSupportPoints=4` 时半径×1.5 重选一次，仍不足 → `insufficientLocalSupport`。
+2. 局部 PCA 平面（协方差+Jacobi，最小特征向量=法线）：得到质心/平面中心、单位法线、`fittingError`=RMS、max residual、supportPointCount。
+3. 质量门（默认）：`rms≤.035 m` 且 `maxResidual≤.085 m`（噪声/曲面/边缘）；面内二维 std ≥.015 m 且凸包面积 ≥.003 m²（共线/过窄退化）；射线-平面 `|dir·normal| ≥ .18`（≈10.4°，近并行）；对**局部平面**求交（t>0）；交点须在局部支持点凸包内且边界净距 ≥.008 m（边缘/外推保护）；交点距最近支持点 ≤.30 m（防稀疏凸包内大空洞外推）。
+4. 置信度（7 因子，非仅残差）：`confidence = .22·support + .18·residual + .15·distribution + .15·density + .12·boundary + .10·incidence + .08·proximity`；support 按 `(count-4+1)/(16-4+1)`，residual=`1-rms/.035`，distribution=`sqrt(hullArea)/.32`，density=`1-meanNN/.25`（下限 .05），boundary=`edgeClearance/.05`，incidence=`(sin-.18)/(.82)`，proximity=`1-nearest/.30`。置信度用于报告/诊断（并通过单测验证各因子）；当前不参与硬门控/自动回退决策。
+5. 结果：`GeometricPickResult.computed(position=局部平面∩射线, kind=planeProjection, snapType=planeSnap, surfaceId=稳定 lock key, model=局部 PlaneModel, fittingError=RMS, supportPointCount, confidence=多因子 total, residualMeters=anchor→交点距离)`；anchor=距交点最近的锁定成员源点。
+
+### 22.2 GeometricPickResult（v0.43 字段）
+
+- `position` 最终源坐标；`surfaceId`（LOCKED/SWITCH=`lock-…` 世界几何稳定身份；AUTO=当前 option id）；`snapType`：`planeSnap` / `lockedRawFallback` / `surfacePoint`（AUTO）/ `planeProjection`（phase4 兼容）/ `rawPoint`；`confidence`；`fittingError`（RMS，几何；回退/AUTO null）；`supportPointCount`（局部支持数；回退=1；AUTO null）；原 `kind/model/residualMeters/anchorRawCandidate` 保留。
+
+### 22.3 回退（只在当前锁定表面，不切面）
+
+- 触发：局部支持不足、退化/共线、残差过大（曲面/边缘/噪声）、夹角过小/平行、在后方、出锁定 patch/局部凸包/近边、距支持点过远、无射线等。
+- **原始点回退**：从当前锁定约束的原始成员（`constraint.surface.rawCandidates`）中取距射线最近、在射线前方的点；仅当射线距离 ≤ `.12 m` 时可靠 → `GeometricPickResult.rawPoint(... snapType=lockedRawFallback, surfaceId=lockKey, surfaceCandidates=[locked surface], supportPointCount=1, confidence=.2+.6×(.12-dist)/.12)`；结果 position=该原始点源坐标；`SurfaceSnapState.isRawFallback=true`，`snapNotice='原始点回退：<几何失败原因>'`；HUD note 显示（UI 测试）；`选点` 用该原始点；不自动切换表面。
+- **明确失败**：无原始点或最近距离 > .12 m → `preview=null`、`snapResult=null`、`anchorRawCandidate=null`；`previewIssue`：出支持范围/近边/过远→`outsideLockedPatch`，局部不足→`insufficientLocalSupport`，退化→`localGeometryDegenerate`，残差→`localFitResidualTooHigh`，近并行→`rayIncidenceTooShallow`，平行/后方/无射线保原；`previewErrorMessage='几何吸附失败：<原因>；原始点回退不可靠（…）'`；`选点` 灰禁；**仍 LOCKED、auto 推荐不变、不切其他表面**；解锁 → AUTO。
+- 锁定成功（`lockSurface`）需全表面约束 RMS ≤.04 m 且 `_lockedAttempt` 有可靠预览（几何或合格原始点回退）；否则不锁定 + hint。SWITCH：目标约束 RMS 门仍先执行（rough 目标仍 `切换失败`），之后几何/回退；成功 → LOCKED(new)（几何或回退预览），失败 → SWITCH 无旧坐标；不切回旧表面。
+- AUTO：不启用局部几何吸附（仍是自动/人工表面 anchor）；无可靠表面旧 raw 回退、P2 特征确认仍为显式保留例外。
+
+### 22.4 UI
+
+- 几何成功：HUD 同 phase 4（`已锁定 · 表面 i/N`），note 为空；预览/aux center=局部平面∩射线，主屏青点/雷达仍显示锁定表面成员。
+- 原始点回退：HUD 仍 `已锁定 · 表面 i/N`；`measure-surface-note` = `原始点回退：<原因>`（如 `局部拟合残差过大…`）；aux center=回退原始点；`选点` 用该原始点。
+- 明确失败：note=原因文本、`选点` 灰禁、无表面预览/aux；仍显示锁定与解锁；不自动切面。
+- 测试：v0.43 widget 显示点云降采样后 bump（±.06）：全局 RMS≈.039<.04 锁定，局部拟合失败 → 回退提示/aux=原始点/选点成功/解锁 note 消失。
+
+### 22.5 精度（不承诺固定毫米）
+
+- 合成：48 配置×12 样本；无噪声全视角误差≈0；噪声↑、间距↑、sinθ↓ → 误差↑（按 1/sinθ 放大）；示例：d=.02/σ=.01/sin1 med .34mm；d=.10/σ=.02/sin1 med 6.3mm，sin.25 p95 38.9mm；仅 d=.05/σ=.02/sin.25 拒绝 2/12。
+- 实际 PCD（0.26、0.21；各 14 锚点×3 视角；0.6m 大邻域参考平面自参照，参考 RMS≈9.6–10.3mm）：几何中位 1.4–9.0 mm，原始最近点 4.8–9.0 mm；sin=.25 时几何 5.3/9.0 mm，0.21 样本略差于原始点（4.8mm）；几何不是所有视角都优于原始点，实际误差含参考面噪声；需外部标定/靶标验证真实精度。
+- 默认阈值/权重为启发式；仅局部平面（不做曲面/角点/圆柱）；未真机/性能基准；轨道 pan 射线与旧 raw 回退例外同前。
+
+### 22.6 测试
+
+- `test/picking/surface_geometry_snap_test.dart` 9 项（稠密、稀疏 4 点、倾斜 30°+三视角、σ=.01/.02 噪声、退化共线/3 点、service 稠密 planeSnap 字段、bump 回退、边缘回退+远处明确失败、近并行回退）；`surface_geometry_accuracy_test.dart` 2 项（合成/实际）；`pcd_measure_test.dart` +1 v0.43（共 18）。
+- 全量 **591 pass**、picking **91**、measure **18**、analyze clean、format 146；phase-4 单测 `snapResult.model` 断言更新为局部 `PlaneModel`（kind 仍 planeProjection、position 仍射线∩平面、rough 切换失败/quick tap 同选点不变）。

@@ -39,6 +39,36 @@ enum GeometricPickKind {
   custom,
 }
 
+/// v0.43 phase 5: how the final result was snapped (more specific than
+/// [GeometricPickKind], which stays the geometric kind).
+enum GeometricSnapType {
+  /// Legacy / explicit raw point without surface geometry.
+  rawPoint,
+
+  /// Raw point chosen as a surface anchor (AUTO recommendation / manual target).
+  surfacePoint,
+
+  /// Local plane geometry ray intersection on the locked surface (phase 5).
+  planeSnap,
+
+  /// Full-plane ray projection of the locked constraint (phase 4 path).
+  planeProjection,
+
+  /// Geometry snap failed/unreliable → fell back to a raw candidate of the
+  /// CURRENT locked surface (never another surface).
+  lockedRawFallback,
+}
+
+extension GeometricSnapTypeLabels on GeometricSnapType {
+  String get label => switch (this) {
+    GeometricSnapType.rawPoint => '原始点',
+    GeometricSnapType.surfacePoint => '表面锚点',
+    GeometricSnapType.planeSnap => '几何吸附',
+    GeometricSnapType.planeProjection => '平面投影',
+    GeometricSnapType.lockedRawFallback => '原始点回退',
+  };
+}
+
 /// Display labels for [GeometricPickKind] (diagnostics / future UI).
 extension GeometricPickKindLabels on GeometricPickKind {
   String get label => switch (this) {
@@ -78,6 +108,11 @@ class GeometricPickResult {
     ViewerPickCandidate rawCandidate, {
     String? label,
     double? confidence,
+    String? surfaceId,
+    GeometricSnapType snapType = GeometricSnapType.rawPoint,
+    List<SurfaceCandidate> surfaceCandidates = const <SurfaceCandidate>[],
+    double? fittingError,
+    int? supportPointCount,
   }) {
     final p = rawCandidate.sourcePosition;
     if (!_isFinite(p)) {
@@ -91,11 +126,17 @@ class GeometricPickResult {
       position: vm.Vector3.copy(p),
       kind: GeometricPickKind.rawPoint,
       anchorRawCandidate: rawCandidate,
-      surfaceCandidates: const <SurfaceCandidate>[],
+      surfaceCandidates: List<SurfaceCandidate>.unmodifiable(surfaceCandidates),
       model: null,
       residualMeters: null,
       confidence: _validateConfidence(confidence),
       label: label,
+      surfaceId:
+          surfaceId ??
+          (surfaceCandidates.isEmpty ? null : surfaceCandidates.first.id),
+      snapType: snapType,
+      fittingError: _validateFittingError(fittingError),
+      supportPointCount: _validateSupportCount(supportPointCount),
     );
   }
 
@@ -114,6 +155,10 @@ class GeometricPickResult {
     double? residualMeters,
     double? confidence,
     String? label,
+    String? surfaceId,
+    GeometricSnapType? snapType,
+    double? fittingError,
+    int? supportPointCount,
   }) {
     if (kind == GeometricPickKind.rawPoint) {
       throw ArgumentError.value(
@@ -138,6 +183,16 @@ class GeometricPickResult {
       residualMeters: _validateResidual(residualMeters),
       confidence: _validateConfidence(confidence),
       label: label,
+      surfaceId:
+          surfaceId ??
+          (surfaceCandidates.isEmpty ? null : surfaceCandidates.first.id),
+      snapType:
+          snapType ??
+          (kind == GeometricPickKind.planeProjection
+              ? GeometricSnapType.planeProjection
+              : GeometricSnapType.surfacePoint),
+      fittingError: _validateFittingError(fittingError),
+      supportPointCount: _validateSupportCount(supportPointCount),
     );
   }
 
@@ -150,6 +205,10 @@ class GeometricPickResult {
     required this.residualMeters,
     required this.confidence,
     required this.label,
+    required this.surfaceId,
+    required this.snapType,
+    required this.fittingError,
+    required this.supportPointCount,
   }) : _position = position;
 
   final vm.Vector3 _position;
@@ -183,6 +242,23 @@ class GeometricPickResult {
 
   /// Optional short label for diagnostics / future UI.
   final String? label;
+
+  /// Stable surface identity for this result (phase 5). For LOCKED/SWITCH
+  /// geometry and locked raw fallback this is the lock's world-geometry-derived
+  /// stable key (not a dynamic candidate-list id); AUTO uses the active
+  /// option's surface id. Null for pure raw/legacy picks.
+  final String? surfaceId;
+
+  /// How the position was snapped (geometry vs raw fallback etc.).
+  final GeometricSnapType snapType;
+
+  /// RMS plane-fit error in source metres for geometry snaps; null for raw /
+  /// anchor / fallback results (not applicable).
+  final double? fittingError;
+
+  /// Number of local support points used for a geometry snap; 1 for a raw
+  /// fallback anchor; null when not applicable (legacy raw/AUTO anchors).
+  final int? supportPointCount;
 
   /// `true` for [GeometricPickKind.rawPoint] (direct existing raw point).
   bool get isRawPoint => kind == GeometricPickKind.rawPoint;
@@ -218,6 +294,30 @@ class GeometricPickResult {
 
   /// Human-readable label: explicit [label] if given, otherwise kind label.
   String get displayLabel => label ?? kind.label;
+
+  static double? _validateFittingError(double? value) {
+    if (value == null) return null;
+    if (!value.isFinite || value < 0) {
+      throw ArgumentError.value(
+        value,
+        'fittingError',
+        'must be finite and non-negative',
+      );
+    }
+    return value;
+  }
+
+  static int? _validateSupportCount(int? value) {
+    if (value == null) return null;
+    if (value < 0) {
+      throw ArgumentError.value(
+        value,
+        'supportPointCount',
+        'must be non-negative',
+      );
+    }
+    return value;
+  }
 
   static double? _validateResidual(double? value) {
     if (value == null) return null;

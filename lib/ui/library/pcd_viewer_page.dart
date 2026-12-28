@@ -438,7 +438,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (!_measurePickerActive || _featurePick != null) return null;
     final st = _surfaceState;
     if (st.mode != SurfaceSnapMode.auto) {
-      if (st.preview != null) return null;
+      if (st.preview != null) return st.snapNotice;
       return st.previewErrorMessage ?? '无可靠预览';
     }
     if (st.hasReliableSurface) return null;

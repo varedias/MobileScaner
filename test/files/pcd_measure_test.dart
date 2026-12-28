@@ -1575,6 +1575,56 @@ void main() {
     await _flushSnackBars(tester);
   });
 
+  testWidgets('v0.43 几何吸附回退：局部拟合失败 → 显式「原始点回退」提示，预览/选点用锁定表面原始点（不切面、不假几何）', (
+    tester,
+  ) async {
+    final cloud = <List<double>>[];
+    for (var iy = 0; iy < 9; iy++) {
+      for (var ix = 0; ix < 9; ix++) {
+        var x = 3.0;
+        if (ix >= 3 && ix <= 5 && iy >= 3 && iy <= 5) {
+          x += ((ix + iy) % 2 == 0) ? 0.06 : -0.06;
+        }
+        cloud.add(<double>[x, (iy - 4) * 0.1, (ix - 4) * 0.1]);
+      }
+    }
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    // Global plane lock succeeds (RMS ≈ .027 < .04), but the local central
+    // window is bumpy (local RMS ≈ .08 > local gate) → raw fallback.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
+    final note = _text(tester, 'measure-surface-note');
+    expect(note, contains('原始点回退'));
+    expect(note, contains('拟合残差'));
+    final aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    // Fallback anchor is a raw member, not the fitted plane intersection x=3.
+    expect((aux.center.x - 3.0).abs(), closeTo(0.06, 0.02));
+    expect(_k('measure-surface-prev'), findsNothing);
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
+    expect(tester.takeException(), isNull);
+    // Unlock → AUTO anchor, no fallback notice.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    expect(_k('measure-surface-note'), findsNothing);
+    await _flushSnackBars(tester);
+  });
+
   testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
     tester,
   ) async {

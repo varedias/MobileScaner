@@ -229,7 +229,17 @@ void main() {
         expect(st.lockedConstraint!.planeRmsMeters, lessThan(1e-6));
         expect(st.preview, isNotNull);
         expect(st.snapResult!.kind, GeometricPickKind.planeProjection);
-        expect(st.snapResult!.model, same(st.lockedConstraint!.plane));
+        // v0.43: LOCKED uses a local fitted plane (phase-5 geometry snap).
+        expect(st.snapResult!.model, isA<PlaneModel>());
+        expect(
+          (st.snapResult!.model as PlaneModel).normal.z.abs(),
+          closeTo(1.0, 1e-9),
+        );
+        expect(st.snapResult!.snapType, GeometricSnapType.planeSnap);
+        expect(st.snapResult!.surfaceId, lockId);
+        expect(st.snapResult!.fittingError, lessThan(1e-6));
+        expect(st.snapResult!.supportPointCount, greaterThanOrEqualTo(4));
+        expect(st.snapResult!.confidence, inInclusiveRange(0.0, 1.0));
         expect(st.snapResult!.position.z, closeTo(2.0, 1e-9));
         expect(st.autoRecommendedSurfaceId, autoIds);
         expect(st.isManualOverride, isFalse);

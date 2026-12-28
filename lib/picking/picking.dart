@@ -11,6 +11,7 @@
 //   * SurfacePickService               — phase-3 auto recommendation + manual target
 //   * SurfaceSnapService               — phase-4 lock state machine (AUTO/LOCKED/SWITCH)
 //   * SurfaceLockConstraint / CameraRay — world-space lock constraint + crosshair ray
+//   * SurfaceGeometrySnapper / SurfaceGeometryAttempt — phase-5 local plane snap + confidence
 //   * DepthLayer / SurfaceGroupingResult / SurfaceGroupingStats
 //
 // Raw point candidates remain the existing ViewerPickCandidate in
@@ -25,6 +26,7 @@ export 'surface_candidate.dart';
 export 'surface_grouping_result.dart';
 export 'surface_grouping_service.dart';
 export 'surface_model.dart';
+export 'surface_geometry_snap.dart';
 export 'surface_lock.dart';
 export 'surface_pick_service.dart';
 export 'surface_snap_service.dart';
