@@ -283,21 +283,30 @@ class MappingTaskController extends ChangeNotifier {
   /// Latest replay progress / finish state polled from the bridge.
   ReplayStatus get replayStatus => _replayStatus;
 
-  /// Replay speed used by 「快速出 PCD」.
+  /// Requested replay speed for 「快速出 PCD」 (bridge ceiling, 8×).
   ///
-  /// History: v0.29 first used 8×; a 379 s / 1.1 GB device run at 8× lost /
-  /// mis-timed packets and produced sparse wrong outlier points, so it was
-  /// lowered to 2×. Per the user's v0.45 request the fast path now runs at
-  /// **4×** (still skipping every preview/render/snapshot path). 4× sits
-  /// between the validated 2× and the rejected 8×; no real-device validation
-  /// at 4× has been performed in this change, so verify generated PCDs on the
-  /// target device (and add adaptive pacing if packet loss appears).
-  static const double fastReplaySpeed = 4.0;
+  /// History: v0.29 first used 8× open-loop UDP and lost/mis-timed packets on
+  /// device (sparse outliers); it was lowered to 2×. v0.45 raised it to 4×
+  /// with the same open-loop chain and data loss persisted. v0.46 fixes the
+  /// root cause instead of a magic multiplier: fast output now uses the
+  /// **native-direct path with closed-loop scan-queue backpressure**
+  /// (`startReplay(..., direct: true)`): it bypasses the UDP/Dart/Java
+  /// receiver chain, feeds `NativeBridge.ingest` directly, pauses whenever the
+  /// native SLAM scan queue has a pending scan, and drains the tail. Effective
+  /// speed = the SLAM engine's real processing rate (could be below or above
+  /// the reported 8×; direct mode ignores wall pacing), never a blind
+  /// wall-clock rate; the map is complete because the 3-scan native queue
+  /// cannot overflow. [fastReplaySpeed] is the requested/reported value for
+  /// bridge compatibility, not a hard cap in direct mode. Normal replay is
+  /// unchanged.
+  static const double fastReplaySpeed = 8.0;
 
-  /// True while the current/last task is a 「快速出 PCD」 recording run: the
-  /// replay feeds SLAM at [fastReplaySpeed] with **no live preview, no
-  /// snapshot polling, no viewer updates and no modeling UI**. The task still
-  /// saves a normal `.pcd` (+ trajectory sidecar) and can be retried.
+  /// True while the current/last task is a 「快速出 PCD」 recording run: v0.46
+  /// uses native-direct replay paced by the native SLAM scan queue (requested
+  /// ceiling [fastReplaySpeed]; effective speed = SLAM processing rate), with
+  /// **no live preview, no snapshot polling, no viewer updates and no modeling
+  /// UI**. The task still saves a normal `.pcd` (+ trajectory sidecar) and can
+  /// be retried.
   bool get isFastPcdMode => _fastPcd;
 
   DateTime? get startedAt => _startedAt;
@@ -538,9 +547,12 @@ class MappingTaskController extends ChangeNotifier {
         if (replayPath != null) {
           // The radar receiver is listening and SLAM is active: feed the
           // imported recording back through the device's radar loopback.
+          // v0.46: fast output = native-direct ingest + scan-queue pacing;
+          // normal replay keeps the UDP loopback path.
           await _bridge.startReplay(
             path: replayPath,
             speed: fast ? fastReplaySpeed : _replaySpeed,
+            direct: fast,
           );
         }
       } else {
@@ -629,7 +641,7 @@ class MappingTaskController extends ChangeNotifier {
   /// auto-stop at end of recording). Returns false when it cannot start.
   ///
   /// With [fast] true this becomes 「快速出 PCD」: the same SLAM pipeline and
-  /// PCD save run at [fastReplaySpeed] (4× per v0.45) with **no live preview / snapshot /
+  /// PCD save run (v0.46: native-direct + scan-queue backpressure; fastReplaySpeed is the 8× ceiling) with **no live preview / snapshot /
   /// viewer updates**, no modeling UI, fast status polling, and the caller
   /// (AppShell) opens the result directly. Auto-stop at end of recording.
   Future<bool> startReplay(String pcapPath, {bool fast = false}) async {

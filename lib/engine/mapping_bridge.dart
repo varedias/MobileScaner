@@ -49,11 +49,21 @@ abstract class MappingBridge {
   /// Silent live-viewer snapshot: writes the current registered cloud to [path].
   Future<MappingSnapshot> snapshotPcd(String path);
 
-  /// Starts replaying a classic PCAP (`.zz` / `.pcap`) into the device's radar
-  /// loopback ports (56301/56401) at [speed]× capture timing. Only valid while
-  /// a mapping session is active; progress/finish state is reported through
-  /// [MappingStatus.replay]. Used by the in-app import-test flow.
-  Future<void> startReplay({required String path, double speed = 0.5});
+  /// Starts replaying a classic PCAP (`.zz` / `.pcap`) at [speed]× capture
+  /// timing (normal replay: loopback UDP → capture → native ingest). Only valid
+  /// while a mapping session is active; progress/finish state is reported
+  /// through [MappingStatus.replay]. Used by the in-app import-test flow.
+  ///
+  /// v0.46: [direct] = true is the fast-output path — native-direct ingest with
+  /// scan-queue backpressure (bypasses the lossy open-loop UDP chain; effective
+  /// speed = native SLAM processing rate, not a blind multiplier). [speed] is
+  /// still reported/validated for compatibility but direct mode is paced by the
+  /// consumer, not by wall-clock ×speed.
+  Future<void> startReplay({
+    required String path,
+    double speed = 0.5,
+    bool direct = false,
+  });
 
   /// Cancels a running replay (idempotent). The mapping session stays active;
   /// the controller follows with its normal stop/save flow.
@@ -162,8 +172,16 @@ class MethodChannelMappingBridge implements MappingBridge {
   }
 
   @override
-  Future<void> startReplay({required String path, double speed = 0.5}) async {
-    await _call('startReplay', <String, Object?>{'path': path, 'speed': speed});
+  Future<void> startReplay({
+    required String path,
+    double speed = 0.5,
+    bool direct = false,
+  }) async {
+    await _call('startReplay', <String, Object?>{
+      'path': path,
+      'speed': speed,
+      'direct': direct,
+    });
   }
 
   @override

@@ -476,6 +476,11 @@ void main() {
         );
         expect(acquisition.configs.last.mode, CaptureOutputMode.liveMapping);
         expect(bridge.startReplayCount, 1);
+        expect(
+          bridge.lastReplayDirect,
+          isFalse,
+          reason: 'normal replay keeps the established UDP loopback path',
+        );
         expect(bridge.lastReplayPath, pcapPath);
         expect(
           bridge.lastReplaySpeed,
@@ -841,7 +846,7 @@ void main() {
     );
 
     test(
-      '快速出 PCD: runs at 4× with no preview/snapshot/viewer work, drains tail, auto-saves PCD, keeps user speed for normal replay',
+      '快速出 PCD: native-direct + scan-queue paced (8× ceiling) with no preview/snapshot/viewer work, drains tail, auto-saves PCD, keeps user speed for normal replay',
       () async {
         buildTask();
         await task.bootstrap();
@@ -857,15 +862,21 @@ void main() {
           bridge.lastReplaySpeed,
           MappingTaskController.fastReplaySpeed,
           reason:
-              'fast mode runs at 4× per v0.45 (2× was the earlier conservative cap; 8× was rejected on device)',
+              'fast mode requests the 8× bridge ceiling; direct mode is paced by native SLAM throughput, not wall clock',
         );
-        expect(MappingTaskController.fastReplaySpeed, 4.0);
+        expect(MappingTaskController.fastReplaySpeed, 8.0);
+        expect(
+          bridge.lastReplayDirect,
+          isTrue,
+          reason:
+              'fast output must use native-direct replay, not the lossy UDP chain',
+        );
         expect(
           task.replaySpeed,
           0.75,
           reason: 'user speed selection is untouched',
         );
-        expect(task.replayStatus.speed, 4.0);
+        expect(task.replayStatus.speed, 8.0);
         expect(task.phase, TaskPhase.capturing);
 
         // Long enough for the normal preview (80 ms) / snapshot (20 ms) timers
@@ -897,7 +908,7 @@ void main() {
           total: 100,
           pointSent: 90,
           imuSent: 10,
-          speed: 4.0,
+          speed: 8.0,
         );
         await Future<void>.delayed(const Duration(milliseconds: 160));
         expect(
@@ -960,7 +971,7 @@ void main() {
     );
 
     test(
-      '快速出 PCD failure: retryReplay keeps fast mode (4×); failure message + fast flag survive until clear',
+      '快速出 PCD failure: retryReplay keeps fast direct mode (8× ceiling); failure message + fast flag survive until clear',
       () async {
         buildTask();
         await task.bootstrap();
@@ -982,7 +993,8 @@ void main() {
           reason: 'retryReplay starts fast run again',
         );
         expect(bridge.startReplayCount, 2);
-        expect(bridge.lastReplaySpeed, 4.0);
+        expect(bridge.lastReplaySpeed, 8.0);
+        expect(bridge.lastReplayDirect, isTrue);
         expect(task.isFastPcdMode, isTrue);
         expect(task.statusLabel, '快速出图中');
 

@@ -131,12 +131,20 @@ class FakeMappingBridge implements MappingBridge {
     );
   }
 
+  /// v0.46: records whether fast output requested the native-direct path.
+  bool? lastReplayDirect;
+
   @override
-  Future<void> startReplay({required String path, double speed = 0.5}) async {
+  Future<void> startReplay({
+    required String path,
+    double speed = 0.5,
+    bool direct = false,
+  }) async {
     calls.add('startReplay');
     startReplayCount++;
     lastReplayPath = path;
     lastReplaySpeed = speed;
+    lastReplayDirect = direct;
     if (failStartReplay) throw MappingBridgeException(failStartReplayMessage);
     replayStatus = ReplayStatus(
       running: true,

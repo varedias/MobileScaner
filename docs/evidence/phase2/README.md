@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 推荐/切换；v0.42 表面锁定状态机；v0.43 局部平面几何吸附+精度；v0.44 新旧选点完整集成；v0.45 特征按钮移除 + 快速出 PCD 4×、计时修复（250ms ticker + 同相位重建）与极简进度屏。** 全量测试最终 **598 pass**（v0.44 后 599；v0.45 -2 特征测试 +1 缺席测试），format 148 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 推荐/切换；v0.42 表面锁定状态机；v0.43 局部平面几何吸附+精度；v0.44 新旧选点完整集成；v0.45 特征按钮移除 + 快速屏计时/极简；v0.46 快速出图数据丢失根因（开环盲速/3 槽扫描队列溢出/UDP 静默丢包）→ 原生直连 + 扫描队列闭环背压。** 全量测试最终 **598 pass**（v0.46 仅改接线/注释/新增断言，用例数不变），format 148 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -251,6 +251,13 @@
 - **极简快速屏**：仅图标 + `正在建图`（`fast-pcd-title`）+ `请耐心等待…`（`fast-pcd-wait`）+ 进度条（`fast-pcd-progress`）+ `已用时 mm:ss`（`fast-pcd-elapsed`）+ `取消`；stopping 文案 `正在停止…`/indeterminate/取消禁用；完成瞬间 `正在打开结果…` + indeterminate 后自动开结果页；移除文件名（fast-pcd-file）、已处理包数（fast-pcd-stats）、速度 chip、解释段、`_FastDoneRow` 长文案；失败保留 `快速出 PCD 失败`/错误/返回文件/重试。
 - **测试**：measure 21、live_mapping 快速组 3（4×/极简/计时）、mapping task 26；全量 **598 pass**、analyze clean、format 148；首次全量遇 `udp_capture_service_test` 存档时序波动（期望 6000 实际 5991），单独重跑与全量重跑均通过（非本次路径）；证据 `p2-26-measure-hud-fast-pcd-polish/`。
 - **限制**：4× 未真机验证；计时为墙钟（含 stopping/收尾）；特征模块/aux API 未接线保留；极简屏保留失败/取消；精度遗留同前。
+
+## 28. v0.46 — 快速出图数据丢失：原生直连 + 扫描队列闭环背压（最快且完整）
+
+- **根因**：固定 4×/8× 开环 UDP 回放无反馈；native `SlamPipeline::submit` 扫描队列容量 3（超速 `inputDropped` 丢最旧扫描）；PCAP→Dart（2MB）/Dart→Java（4MB）UDP 内核静默丢包不计入 Dart `droppedPackets`；8× 的稀疏错点来自丢包/缺 IMU；4× 盲速仍可能溢出/丢扫描。2× 是之前真机验证保守档。
+- **修复**：fast 模式 `startReplay(direct:true)` → Java `LoopbackPcapReplay.playDirect()` 直接调用 `NativeBridge.ingest(0,payload,len,imu)`（跳过 Dart 采集/80ms reorder/UDP/Java 接收线程）；`ReplayFlowPolicy`：每 32 个传感器包采样 telemetry，`queuedScans>=1` 暂停 ingest，2ms 轮询待队列空（唯一 feeder → 3 槽队列不溢出）；尾部等队列空（2 连续采样/8s 上限；20s stall 报错），`NativeBridge.stop` flush pending + drain pipeline；`fastReplaySpeed` 8.0 仅为 bridge 请求/上报值（直连不限速），普通回放 0.5–2× 走原 UDP。`MappingBridge` replayJson/log 增 `direct/queuedScans/observedScanDrops`；Dart bridge/fake 加 `direct`；fast UI 仍极简/计时正常。
+- **验证**：JDK 纯 Java 仿真（`ReplayFlowPolicyTest`，200 扫描、SLAM 45ms/scan≈2.22×、队列 3）：开环 8× 处理 53/200、丢 147 扫描；队列背压直连 200/200、0 丢、2.15×（用满 SLAM 吞吐）；策略断言通过；Loopback+Policy+PcapReader 以最小 stubs `javac` 编译通过（完整 Android 未构建）。Flutter：mapping task 26（fastReplaySpeed=8.0、direct=true；普通直连=false）、live fast 3（8.0+direct）、mapping bridge 11（direct 参数透传）；全量 **598 pass**、analyze clean、format 148；证据 `p2-27-fast-pcd-direct-flow/`。
+- **限制**：未真机/未完整 APK；直连绕过 Dart 80ms reorder（依赖 PCAP 时间有序 + native 20ms reorder）；实际速度=SLAM 吞吐（可能<4×）；要更快需提升引擎/降低输入密度；4× 不再保证；仿真非真机吞吐数据；真机验证看日志 `observedScanDrops=0`、native `inputDropped` 不增长、PCD 完整度。
 
 ## 8. 归档
 

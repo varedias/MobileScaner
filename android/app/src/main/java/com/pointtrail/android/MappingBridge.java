@@ -261,15 +261,20 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         if (path.isEmpty()) throw new IllegalArgumentException("缺少回放文件路径");
         double speed = optDouble(args, "speed", 0.5);
         if (speed <= 0 || speed > 8) throw new IllegalArgumentException("回放速度无效");
+        // v0.46 fast output: direct native ingest + scan-queue backpressure
+        // (bypasses the open-loop UDP chain; effective speed = SLAM throughput).
+        boolean direct = args.optBoolean("direct", false);
         stopReplayLocked();
-        LoopbackPcapReplay next = new LoopbackPcapReplay(new File(path), speed, 56301, 56401);
+        LoopbackPcapReplay next = new LoopbackPcapReplay(new File(path), speed, 56301, 56401, direct);
         next.start();
         replay = next;
-        android.util.Log.i(TAG, "replay started path=" + path + " speed=" + speed + " total=" + next.total());
+        android.util.Log.i(TAG, "replay started path=" + path + " speed=" + speed
+                + " direct=" + direct + " total=" + next.total());
         JSONObject out = ok();
         out.put("started", true);
         out.put("total", next.total());
         out.put("speed", speed);
+        out.put("direct", direct);
         return out;
     }
 
@@ -285,7 +290,11 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         replay = null;
         if (current != null) {
             current.close();
-            android.util.Log.i(TAG, "replay closed sent=" + current.sent() + "/" + current.total() + " finished=" + current.isFinished());
+            android.util.Log.i(TAG, "replay closed sent=" + current.sent() + "/" + current.total()
+                    + " finished=" + current.isFinished()
+                    + " direct=" + current.isDirect()
+                    + " queuedScans=" + current.queuedScans()
+                    + " observedScanDrops=" + current.observedScanDrops());
         }
     }
 
@@ -301,6 +310,9 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
             out.put("pointSent", 0);
             out.put("imuSent", 0);
             out.put("speed", 0.5);
+            out.put("direct", false);
+            out.put("queuedScans", 0);
+            out.put("observedScanDrops", 0);
             return out;
         }
         out.put("running", current.isRunning());
@@ -311,6 +323,9 @@ public final class MappingBridge implements MethodChannel.MethodCallHandler {
         out.put("pointSent", current.pointSent());
         out.put("imuSent", current.imuSent());
         out.put("speed", current.speed());
+        out.put("direct", current.isDirect());
+        out.put("queuedScans", current.queuedScans());
+        out.put("observedScanDrops", current.observedScanDrops());
         return out;
     }
 

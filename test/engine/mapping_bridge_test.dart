@@ -188,6 +188,18 @@ void main() {
       expect(calls.last.arguments, <String, dynamic>{
         'path': '/ext/ZZ/L_1_H.zz',
         'speed': 0.5,
+        'direct': false,
+      });
+      // v0.46 fast output: explicit native-direct flag reaches the native side.
+      await bridge.startReplay(
+        path: '/ext/ZZ/L_1_H.zz',
+        speed: 8.0,
+        direct: true,
+      );
+      expect(calls.last.arguments, <String, dynamic>{
+        'path': '/ext/ZZ/L_1_H.zz',
+        'speed': 8.0,
+        'direct': true,
       });
       await bridge.cancelReplay();
       expect(calls.last.method, 'cancelReplay');

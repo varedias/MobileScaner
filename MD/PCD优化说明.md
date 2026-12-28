@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务 + v0.41 Auto Surface Snap 自动推荐/表面切换 + v0.42 表面锁定状态机（AUTO/LOCKED/SWITCH） + v0.43 锁定表面局部平面几何吸附+原始点回退 + v0.44 新旧选点统一集成/性能/回归 + v0.45 特征按钮移除/快速出图4×/计时修复/极简屏
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务 + v0.41 Auto Surface Snap 自动推荐/表面切换 + v0.42 表面锁定状态机（AUTO/LOCKED/SWITCH） + v0.43 锁定表面局部平面几何吸附+原始点回退 + v0.44 新旧选点统一集成/性能/回归 + v0.45 特征按钮移除/快速屏计时修复/极简屏 + v0.46 快速出图原生直连+扫描队列闭环背压
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -312,6 +312,13 @@
 - **极简快速屏**：正在建图 / 请耐心等待… / 进度条 / 已用时 / 取消；完成→正在打开结果…；失败保留错误+重试/返回；移除文件/包数/速度/解释段/完成长文案。
 - **测试**：measure 21、fast 3、mapping task 26；全量 **598 pass**、analyze clean、format 148；证据 `p2-26-measure-hud-fast-pcd-polish/`；首次全量 UDP 存档时序波动已记录并重跑通过。
 
+### 3.26 v0.46 — 快速出图数据丢失根因修复：原生直连 + 扫描队列闭环背压
+
+- **根因**：固定 4×/8× 开环 UDP 回放无消费端反馈；native 扫描队列仅 3 槽（`SlamPipeline::submit` 超速 `inputDropped` 丢扫描）；UDP socket（2MB/4MB）静默丢包不计入 `droppedPackets`；导致少点/离群；4× 仍是盲速。
+- **修复**：fast 模式 `direct:true` → Java 直调 `NativeBridge.ingest`（跳过 Dart/UDP/Java 接收链）；`ReplayFlowPolicy` + `playDirect` 每 32 包采样 telemetry，`queuedScans>=1` 暂停 ingest、2ms 轮询待空（唯一 feeder → 队列不溢出），尾部等队列空 + native stop drain；实际速度=SLAM 吞吐（最快且完整）；`fastReplaySpeed=8.0` 仅上报/请求值，直连不限速；普通回放不变。
+- **验证**：Java 仿真（200 扫描/2.22× SLAM/队列 3）：开环 8× 53/200、丢 147；直连背压 200/200、0 丢、2.15×；stub 编译通过；Flutter 598 pass（task 26、fast UI 3、bridge 11）；analyze clean、format 148；证据 `p2-27-fast-pcd-direct-flow/`。
+- **限制**：未真机/未完整 APK；直连依赖 PCAP 有序（native 20ms）；实际速度可能<4×；仿真非真机；真机看 `observedScanDrops=0`/`inputDropped` 不增长/PCD 完整。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -384,6 +391,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **v0.46 快速出图**：开环盲速→原生直连+扫描队列背压；最快且完整（实际速度=SLAM 吞吐）；未真机验证；普通回放不变。
 - **v0.45 体验**：特征按钮/模式已移除（模块未接线保留）；快速出图 4×（未真机验证）；计时已改 ticker+同相位重建修复；快速屏极简；UDP 存档测试偶发时序波动已记录；精度遗留同前。
 - **选点 v0.44**：测量入口已统一，页面零 raw 直调；旧 `pickCandidatesAt` 仅兼容/测试保留，可后续移除；版本守卫/特征优先/单次扫描缓存已接入；性能仅桌面 VM；精度遗留同 v0.43；未真机。
 - **选点 v0.43**：LOCKED 局部几何吸附已接入；仅局部平面；实测精度见 accuracy-report（不承诺固定毫米）；质量门不按置信度回退；未真机/性能基准；轨道 pan 未反投影；P2 特征/AUTO 旧 raw 回退例外同前。

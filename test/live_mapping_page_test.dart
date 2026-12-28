@@ -87,6 +87,7 @@ class _FakeBridge implements MappingBridge {
   int setReplaySpeedCount = 0;
   double? lastReplaySpeedSet;
   double? lastStartReplaySpeed;
+  bool? lastStartReplayDirect;
   String? lastEngine;
   String? lastArchivePath;
   String? lastTrajectoryPath;
@@ -153,11 +154,16 @@ class _FakeBridge implements MappingBridge {
   }
 
   @override
-  Future<void> startReplay({required String path, double speed = 0.5}) async {
+  Future<void> startReplay({
+    required String path,
+    double speed = 0.5,
+    bool direct = false,
+  }) async {
     calls.add('startReplay');
     replayPaths.add(path);
     startReplayCount++;
     lastStartReplaySpeed = speed;
+    lastStartReplayDirect = direct;
     active = true;
     replay = ReplayStatus(running: true, sent: 0, total: 10, speed: speed);
   }
@@ -2608,12 +2614,17 @@ void main() {
 
   group('v0.29 快速出 PCD — 文件页一键极速出图、不出现建模过程、直接打开结果', () {
     _liveTest(
-      '文件 → 录包 → 快速出 PCD: 4× 快速档、极简进度屏（正在建图/请耐心等待/计时）、无建模界面/无 live viewer → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
+      '文件 → 录包 → 快速出 PCD: 原生直连全速（自适应，8× 上限）、极简进度屏（正在建图/请耐心等待/计时）、无建模界面/无 live viewer → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
       (tester, h) async {
         await _startFastPcdFromFiles(tester, h);
         expect(h.task.isReplay, isTrue);
         expect(h.task.isFastPcdMode, isTrue);
-        expect(h.bridge.lastStartReplaySpeed, 4.0);
+        expect(h.bridge.lastStartReplaySpeed, 8.0);
+        expect(
+          h.bridge.lastStartReplayDirect,
+          isTrue,
+          reason: 'fast PCD must use native-direct replay + scan-queue pacing',
+        );
         expect(h.bridge.startReplayCount, 1);
         expect(h.task.phase, TaskPhase.capturing);
 
@@ -2681,7 +2692,7 @@ void main() {
           total: 10,
           pointSent: 8,
           imuSent: 2,
-          speed: 4.0,
+          speed: 8.0,
         );
         await _drive(
           tester,
