@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -34,7 +35,7 @@ import '../ui/live/live_mapping_page.dart';
 /// re-enters fullscreen and starts the replay.
 ///
 /// **快速出 PCD (v0.29)**: `onFastPcdFile` lets a `.zz / .pcap` record run the
-/// same SLAM pipeline at the safe fast replay speed (2×; 8× was removed after
+/// same SLAM pipeline at the fast replay speed (4× per v0.45; 8× was removed after
 /// it produced outlier points on device) with **no modeling UI**
 /// — a dedicated lightweight progress screen replaces the whole shell; no
 /// live preview, snapshot, viewer or HUD is built. When the replay finishes
@@ -107,7 +108,18 @@ class _AppShellState extends State<AppShell> {
   /// `退出全屏` during the previous task, the next task still starts large.
   void _onTaskChanged() {
     final phase = widget.task.phase;
-    if (phase == _lastPhase) return;
+    if (phase == _lastPhase) {
+      // v0.45 fast-output progress screen: 100 ms poll notifications must
+      // rebuild the progress bar / elapsed clock even though the phase is
+      // unchanged. (Previously this early return froze the elapsed clock at
+      // the starting→capturing transition — typically ~2 s after launch.)
+      if (widget.task.isFastPcdMode &&
+          (phase == TaskPhase.capturing || phase == TaskPhase.stopping) &&
+          mounted) {
+        setState(() {});
+      }
+      return;
+    }
     final wasIdle = _lastPhase == TaskPhase.idle;
     final isIdle = phase == TaskPhase.idle;
     _lastPhase = phase;
@@ -419,13 +431,19 @@ class _AppShellState extends State<AppShell> {
   }
 }
 
-/// Lightweight full-screen progress for 「快速出 PCD」 (v0.29).
+/// Minimal full-screen progress for 「快速出 PCD」 (v0.45).
 ///
-/// Deliberately contains **no** point-cloud canvas, HUD, metrics, replay-speed
-/// chips or any modeling chrome: just file name, progress, elapsed time, a
-/// short note and 取消 / 重试 / 返回文件. The replay runs at 2× in the
-/// background; on success AppShell opens [PcdViewerPage] directly.
-class _FastPcdScreen extends StatelessWidget {
+/// Per the user's request the fast-output screen only says 正在建图 / 请耐心等待
+/// with a progress bar, elapsed time and a cancel button. Verbose package
+/// counters, speed chips, file-name meta, explanatory paragraphs and the
+/// “processing complete” prose were removed. Failure still shows the error +
+/// retry/back; success opens the resulting PCD directly.
+///
+/// v0.45 timer fix: this screen owns a lightweight 250 ms ticker so `已用时`
+/// advances even if the task poll notifications pause (e.g. stopping/finish);
+/// the shell also rebuilds on fast-mode same-phase task notifications so the
+/// progress bar updates. Both are cancelled/disposed with the widget.
+class _FastPcdScreen extends StatefulWidget {
   const _FastPcdScreen({
     required this.task,
     required this.error,
@@ -443,13 +461,36 @@ class _FastPcdScreen extends StatelessWidget {
   final VoidCallback onBack;
 
   @override
+  State<_FastPcdScreen> createState() => _FastPcdScreenState();
+}
+
+class _FastPcdScreenState extends State<_FastPcdScreen> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _ticker = null;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final task = widget.task;
     final phase = task.phase;
     final rs = task.replayStatus;
     // Derive a failure message from the task too, so the error UI is still
     // correct if the shell was rebuilt after the task had already failed.
     final err =
-        error ??
+        widget.error ??
         ((phase == TaskPhase.failed || task.error != null)
             ? (task.error?.trim().isNotEmpty == true
                   ? task.error
@@ -459,20 +500,15 @@ class _FastPcdScreen extends StatelessWidget {
     final stopping = phase == TaskPhase.stopping;
     final done =
         !failed &&
-        (phase == TaskPhase.completed || (opening && !task.isActive));
+        (phase == TaskPhase.completed || (widget.opening && !task.isActive));
     final total = rs.total;
     final progress = total > 0 ? (rs.sent / total).clamp(0.0, 1.0) : null;
-    final speed = rs.speed > 0
-        ? rs.speed
-        : MappingTaskController.fastReplaySpeed;
-    final fileName = task.replayFileName ?? '录包';
     final title = failed
         ? '快速出 PCD 失败'
         : done
-        ? 'PCD 已生成'
-        : stopping
-        ? '正在停止…'
-        : '正在快速生成 PCD';
+        ? '正在打开结果…'
+        : '正在建图';
+    final waitText = stopping ? '正在停止…' : '请耐心等待…';
     return PopScope(
       canPop: false,
       child: Scaffold(
@@ -483,7 +519,7 @@ class _FastPcdScreen extends StatelessWidget {
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
+                constraints: const BoxConstraints(maxWidth: 380),
                 child: Container(
                   key: const ValueKey<String>('fast-pcd-card'),
                   padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
@@ -522,7 +558,7 @@ class _FastPcdScreen extends StatelessWidget {
                               color: failed ? PtColors.danger : PtColors.accent,
                             ),
                           ),
-                          const SizedBox(width: 11),
+                          const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -532,32 +568,34 @@ class _FastPcdScreen extends StatelessWidget {
                                   title,
                                   key: const ValueKey<String>('fast-pcd-title'),
                                   style: const TextStyle(
-                                    fontSize: 18,
+                                    fontSize: 19,
                                     fontWeight: FontWeight.w700,
                                     height: 1.25,
                                     color: PtColors.text,
                                   ),
                                 ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  fileName,
-                                  key: const ValueKey<String>('fast-pcd-file'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.3,
-                                    color: PtColors.muted,
+                                if (!failed && !done) ...<Widget>[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    waitText,
+                                    key: const ValueKey<String>(
+                                      'fast-pcd-wait',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.3,
+                                      color: PtColors.muted,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 16),
                       if (failed) ...<Widget>[
+                        const SizedBox(height: 16),
                         Text(
                           err,
                           key: const ValueKey<String>('fast-pcd-error'),
@@ -573,7 +611,7 @@ class _FastPcdScreen extends StatelessWidget {
                             Expanded(
                               child: OutlinedButton(
                                 key: const ValueKey<String>('fast-pcd-back'),
-                                onPressed: onBack,
+                                onPressed: widget.onBack,
                                 style: OutlinedButton.styleFrom(
                                   minimumSize: const Size.fromHeight(44),
                                   foregroundColor: PtColors.textSoft,
@@ -588,7 +626,7 @@ class _FastPcdScreen extends StatelessWidget {
                             Expanded(
                               child: FilledButton(
                                 key: const ValueKey<String>('fast-pcd-retry'),
-                                onPressed: onRetry,
+                                onPressed: widget.onRetry,
                                 style: FilledButton.styleFrom(
                                   minimumSize: const Size.fromHeight(44),
                                   backgroundColor: PtColors.accent,
@@ -600,67 +638,40 @@ class _FastPcdScreen extends StatelessWidget {
                           ],
                         ),
                       ] else ...<Widget>[
-                        if (done)
-                          const _FastDoneRow()
-                        else ...<Widget>[
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              key: const ValueKey<String>('fast-pcd-progress'),
-                              value: stopping ? null : progress,
-                              minHeight: 7,
-                              backgroundColor: PtColors.accentSurface,
-                              valueColor: const AlwaysStoppedAnimation<Color>(
-                                PtColors.accent,
-                              ),
+                        const SizedBox(height: 20),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            key: const ValueKey<String>('fast-pcd-progress'),
+                            value: done || stopping ? null : progress,
+                            minHeight: 6,
+                            backgroundColor: PtColors.accentSurface,
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                              PtColors.accent,
                             ),
                           ),
-                          const SizedBox(height: 10),
-                          Row(
-                            key: const ValueKey<String>('fast-pcd-stats'),
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  total > 0
-                                      ? '已处理 ${formatThousands(rs.sent)} / ${formatThousands(total)} 包'
-                                      : '正在启动算法…',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: PtColors.textSoft,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '${speed.toStringAsFixed(0)}× 快速 · ${formatClock(task.elapsed)}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: PtColors.accent,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                        ),
                         if (!done) ...<Widget>[
                           const SizedBox(height: 12),
-                          const Text(
-                            '后台直接运行 SLAM 算法，不显示实时点云与建模界面。\n完成后自动打开生成的 PCD 结果。',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              height: 1.45,
-                              color: PtColors.muted,
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              '已用时 ${formatClock(task.elapsed)}',
+                              key: const ValueKey<String>('fast-pcd-elapsed'),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: PtColors.accent,
+                                fontFeatures: <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
                           ),
                           const SizedBox(height: 14),
                           OutlinedButton(
                             key: const ValueKey<String>('fast-pcd-cancel'),
-                            onPressed: stopping ? null : onCancel,
+                            onPressed: stopping ? null : widget.onCancel,
                             style: OutlinedButton.styleFrom(
                               minimumSize: const Size.fromHeight(42),
                               foregroundColor: PtColors.textSoft,
@@ -668,7 +679,7 @@ class _FastPcdScreen extends StatelessWidget {
                                 color: PtColors.borderStrong,
                               ),
                             ),
-                            child: Text(stopping ? '正在停止…' : '取消'),
+                            child: const Text('取消'),
                           ),
                         ],
                       ],
@@ -679,40 +690,6 @@ class _FastPcdScreen extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _FastDoneRow extends StatelessWidget {
-  const _FastDoneRow();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: <Widget>[
-          SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(
-              strokeWidth: 2.2,
-              color: PtColors.accent,
-            ),
-          ),
-          SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              '处理完成，正在打开 PCD 结果…',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: PtColors.textSoft,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

@@ -841,7 +841,7 @@ void main() {
     );
 
     test(
-      '快速出 PCD: runs at safe 2× with no preview/snapshot/viewer work, drains tail, auto-saves PCD, keeps user speed for normal replay',
+      '快速出 PCD: runs at 4× with no preview/snapshot/viewer work, drains tail, auto-saves PCD, keeps user speed for normal replay',
       () async {
         buildTask();
         await task.bootstrap();
@@ -857,15 +857,15 @@ void main() {
           bridge.lastReplaySpeed,
           MappingTaskController.fastReplaySpeed,
           reason:
-              'fast mode is capped at the safe 2× (8× dropped packets on device)',
+              'fast mode runs at 4× per v0.45 (2× was the earlier conservative cap; 8× was rejected on device)',
         );
-        expect(MappingTaskController.fastReplaySpeed, 2.0);
+        expect(MappingTaskController.fastReplaySpeed, 4.0);
         expect(
           task.replaySpeed,
           0.75,
           reason: 'user speed selection is untouched',
         );
-        expect(task.replayStatus.speed, 2.0);
+        expect(task.replayStatus.speed, 4.0);
         expect(task.phase, TaskPhase.capturing);
 
         // Long enough for the normal preview (80 ms) / snapshot (20 ms) timers
@@ -897,7 +897,7 @@ void main() {
           total: 100,
           pointSent: 90,
           imuSent: 10,
-          speed: 2.0,
+          speed: 4.0,
         );
         await Future<void>.delayed(const Duration(milliseconds: 160));
         expect(
@@ -960,7 +960,7 @@ void main() {
     );
 
     test(
-      '快速出 PCD failure: retryReplay keeps fast mode (2×); failure message + fast flag survive until clear',
+      '快速出 PCD failure: retryReplay keeps fast mode (4×); failure message + fast flag survive until clear',
       () async {
         buildTask();
         await task.bootstrap();
@@ -982,7 +982,7 @@ void main() {
           reason: 'retryReplay starts fast run again',
         );
         expect(bridge.startReplayCount, 2);
-        expect(bridge.lastReplaySpeed, 2.0);
+        expect(bridge.lastReplaySpeed, 4.0);
         expect(task.isFastPcdMode, isTrue);
         expect(task.statusLabel, '快速出图中');
 

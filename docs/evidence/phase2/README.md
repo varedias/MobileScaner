@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 推荐/切换；v0.42 表面锁定状态机；v0.43 局部平面几何吸附+精度；v0.44 新旧选点完整集成（统一入口/单次扫描/raw 由服务拥有/版本守卫/特征优先修复/大点云性能）。** 全量测试最终 **599 pass**（v0.43 后 591；v0.44 +8），format 148 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 推荐/切换；v0.42 表面锁定状态机；v0.43 局部平面几何吸附+精度；v0.44 新旧选点完整集成；v0.45 特征按钮移除 + 快速出 PCD 4×、计时修复（250ms ticker + 同相位重建）与极简进度屏。** 全量测试最终 **598 pass**（v0.44 后 599；v0.45 -2 特征测试 +1 缺席测试），format 148 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -242,6 +242,15 @@
 - **旧直接路径**：生产 `lib/ui`、`lib/picking` 零 `pickCandidatesAt` 调用；旧 API 仅兼容/测试保留（viewer_measure_candidates_test 等直接调用），可后续迁移测试后删除；raw fallback 已由 service 从同一 pool 统一提供；P2 特征为显式几何特征优先级（非普通 raw 旁路）。
 - **精度遗留**：同 v0.43（局部平面、参考面自参照、浅视角可劣于原始点、无固定毫米承诺、轨道 pan 射线未反投影、未真机）；性能仅桌面测试 VM。
 - **未单独验证**：数据重载 widget 测试（代码路径+invalidateLock 单测）；辅助小屏独立耗时；真机长期稳定性。
+
+## 27. v0.45 — 测量「特征」按钮移除 + 快速出 PCD 4× / 计时修复 / 极简进度屏
+
+- **特征按钮移除**：页面删 `measure-feature`（特征/回准星）及 P2 特征选点模式（`_pickFeatures/_featurePick/_featureCursor`、`_ensurePickFeatures/_applyFeaturePick/_toggleFeaturePick/_cycleFeaturePick/_resetFeatureState`、确认 feature 分支、换一个 feature 循环、aux/overlay features 入参、`_pickMode.feature`）；`_pickMode`=surfacePreview>surfaceUnavailable>rawFallback>none；`pick_features.dart` + aux 可选 `features/activeFeature` API 保留未接线；OBB/体积/其它测量未动。删除 v0.38/v0.44 两个特征模式 widget 测试，新增 v0.45 特征按钮缺席测试（表面/锁定）；measure 22→21。
+- **快速出 PCD 4×**：`MappingTaskController.fastReplaySpeed` 2.0→4.0；startFastPcd/startReplay fast 分支、ReplayStatus、retry 均 4×；普通回放 0.5–2× 默认 0.75 不变；注释/文件页说明更新为 4×；**4× 未真机验证**（8× 历史丢包、2× 原保守；无自适应背压）。测试断言更新为 4.0。
+- **计时修复**：根因=快速模式只启 `_pollTimer` 无 `_tickTimer`；`AppShell._onTaskChanged` 同相位 early-return 不 setState；`_FastPcdScreen` Stateless 无自计时 → 只有 starting→capturing 那次重建（约 2s）后卡住。修复=`_FastPcdScreen` 改 Stateful + 250ms `Timer.periodic` 只 setState 刷新 `已用时 mm:ss`（dispose 取消）；`_onTaskChanged` 快速模式 capturing/stopping 同相位也 setState（poll 100ms 更新进度条）。新 key `fast-pcd-elapsed`；测试 fake clock +5s→`已用时 00:05`、+3s→`00:08`。
+- **极简快速屏**：仅图标 + `正在建图`（`fast-pcd-title`）+ `请耐心等待…`（`fast-pcd-wait`）+ 进度条（`fast-pcd-progress`）+ `已用时 mm:ss`（`fast-pcd-elapsed`）+ `取消`；stopping 文案 `正在停止…`/indeterminate/取消禁用；完成瞬间 `正在打开结果…` + indeterminate 后自动开结果页；移除文件名（fast-pcd-file）、已处理包数（fast-pcd-stats）、速度 chip、解释段、`_FastDoneRow` 长文案；失败保留 `快速出 PCD 失败`/错误/返回文件/重试。
+- **测试**：measure 21、live_mapping 快速组 3（4×/极简/计时）、mapping task 26；全量 **598 pass**、analyze clean、format 148；首次全量遇 `udp_capture_service_test` 存档时序波动（期望 6000 实际 5991），单独重跑与全量重跑均通过（非本次路径）；证据 `p2-26-measure-hud-fast-pcd-polish/`。
+- **限制**：4× 未真机验证；计时为墙钟（含 stopping/收尾）；特征模块/aux API 未接线保留；极简屏保留失败/取消；精度遗留同前。
 
 ## 8. 归档
 

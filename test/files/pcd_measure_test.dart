@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pointtrail_flutter/measure/g1_geometry.dart';
 import 'package:pointtrail_flutter/measure/measure_geometry.dart';
 import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_pick_aux_views.dart';
@@ -1158,81 +1157,6 @@ void main() {
     },
   );
 
-  testWidgets('v0.38 P2 特征候选并入主界面：特征→最高→换一个最低→回准星；特征→OBB 1 确认；主 3D 仍可用', (
-    tester,
-  ) async {
-    final points = <List<double>>[
-      <double>[0, 0, 0],
-      <double>[2, 0, 0],
-      <double>[2, 1, 0],
-      <double>[0, 1, 0],
-      <double>[0, 0, 0.5],
-      <double>[2, 0, 0.5],
-      <double>[2, 1, 0.5],
-      <double>[0, 1, 0.5],
-    ];
-    final h = await _pumpViewer(tester, points);
-    final controller = h.controller;
-    final obb = measureObbVolume(<vm.Vector3>[
-      for (final p in points) vm.Vector3(p[0], p[1], p[2]),
-    ], up: vm.Vector3(0, 0, 1));
-    expect(obb, isNotNull);
-    await _openMeasure(tester);
-    await tester.pump(const Duration(milliseconds: 160));
-    expect(find.byType(PointCloudViewer), findsOneWidget);
-    expect(_pillText(tester, 'measure-feature'), '特征');
-
-    // Enter feature picking: 最高.
-    await _tapKey(tester, 'measure-feature');
-    expect(_pillText(tester, 'measure-feature'), '回准星');
-    expect(_text(tester, 'measure-candidate'), '特征 · 最高');
-    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect((aux.center - vm.Vector3(0, 0, 0.5)).length, lessThan(1e-6));
-    expect(aux.activeFeature?.label, '最高');
-    expect(_k('measure-cycle'), findsOneWidget);
-
-    // 换一个 → 最低.
-    await _tapKey(tester, 'measure-cycle');
-    expect(_text(tester, 'measure-candidate'), '特征 · 最低');
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect((aux.center - vm.Vector3(0, 0, 0)).length, lessThan(1e-6));
-    expect(aux.activeFeature?.label, '最低');
-
-    // 回准星 → feature cleared, crosshair candidates restored (aux recentres).
-    await _tapKey(tester, 'measure-feature');
-    expect(_pillText(tester, 'measure-feature'), '特征');
-    expect(_text(tester, 'measure-candidate'), isNot(startsWith('特征')));
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.activeFeature, isNull);
-
-    // 特征 again → 最高; 换一个 ×2 → OBB 1 (highest, lowest, OBB1, ...).
-    await _tapKey(tester, 'measure-feature');
-    expect(_text(tester, 'measure-candidate'), '特征 · 最高');
-    await _tapKey(tester, 'measure-cycle');
-    expect(_text(tester, 'measure-candidate'), '特征 · 最低');
-    await _tapKey(tester, 'measure-cycle');
-    expect(_text(tester, 'measure-candidate'), '特征 · OBB 1');
-    final c0 = obb!.corners[0];
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect((aux.center - c0).length, lessThan(1e-6));
-
-    // Confirm the synthetic OBB corner as length point 1; feature mode ends,
-    // normal 3D pick completes the length (c0 → (2,1,0.5)).
-    await _tapKey(tester, 'measure-confirm');
-    expect(_pillText(tester, 'measure-feature'), '特征');
-    expect(_text(tester, 'measure-step'), '第 2 点');
-    await _pivotTo(tester, controller, vm.Vector3(2, 1, 0.5));
-    await _tapKey(tester, 'measure-confirm');
-    final expected = (c0 - vm.Vector3(2, 1, 0.5)).length;
-    expect(_text(tester, 'measure-result-name'), '长度 1');
-    expect(
-      _text(tester, 'measure-result-value'),
-      '${expected.toStringAsFixed(3)} m',
-    );
-    expect(tester.takeException(), isNull);
-    await _flushSnackBars(tester);
-  });
-
   testWidgets(
     'v0.41 Auto Surface Snap：自动选前表面→HUD 表面 1/2→下一/上一表面立即换预览→确认用所选表表面点→自动回推荐',
     (tester) async {
@@ -1690,6 +1614,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 180));
     await _pivotTo(tester, controller, vm.Vector3.zero());
     expect(_text(tester, 'measure-candidate'), startsWith('候选 1/'));
+    expect(
+      _k('measure-feature'),
+      findsNothing,
+      reason: '特征按钮已移除；raw 回退仅有换一个/选点',
+    );
     expect(_text(tester, 'measure-surface-note'), '无可靠表面');
 
     // Run 1 — quick tap at B's screen while the crosshair is at A. The unified
@@ -1727,77 +1656,6 @@ void main() {
           'quick tap must behave exactly like crosshair 选点 (same raw candidate, not tap position)',
     );
     expect(tapValue, isNot('0.000 m'));
-    expect(tester.takeException(), isNull);
-    await _flushSnackBars(tester);
-  });
-
-  testWidgets('v0.44 P2 特征优先于锁定表面：特征确认不被几何吸附覆盖；回准星后锁定仍保留并可用', (tester) async {
-    // Dense box: top/bottom 9×9 grids (z=1 / z=0), spacing .1 → reliable
-    // surface(s) AND 最高/最低/OBB features available.
-    final cloud = <List<double>>[];
-    for (final z in <double>[0.0, 1.0]) {
-      for (var iy = 0; iy < 9; iy++) {
-        for (var ix = 0; ix < 9; ix++) {
-          cloud.add(<double>[(ix - 4) * 0.1, (iy - 4) * 0.1, z]);
-        }
-      }
-    }
-    await _pumpViewer(tester, cloud);
-    await _openMeasure(tester);
-    await tester.pump(const Duration(milliseconds: 240));
-    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
-    await _tapKey(tester, 'measure-lock');
-    final lockedLabel = _text(tester, 'measure-candidate');
-    expect(lockedLabel, startsWith('已锁定 · 表面'));
-    expect(_pillText(tester, 'measure-lock'), '解锁');
-    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    final lockedPos = aux.center;
-    final wantLowest =
-        lockedPos.z > 0.5; // locked top → pick 最低; locked bottom → 最高
-
-    // Enter feature mode: explicit geometric feature overrides lock preview.
-    await _tapKey(tester, 'measure-feature');
-    expect(_pillText(tester, 'measure-feature'), '回准星');
-    if (wantLowest) await _tapKey(tester, 'measure-cycle'); // 最高 → 最低
-    expect(
-      _text(tester, 'measure-candidate'),
-      wantLowest ? '特征 · 最低' : '特征 · 最高',
-    );
-    expect(
-      _k('measure-lock'),
-      findsNothing,
-      reason: 'surface lock control hidden while explicit feature mode wins',
-    );
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    // The feature point is the explicit geometric feature from the range
-    // (e.g. 最高 is the real top-grid feature point, not necessarily (0,0,1));
-    // it must lie on the opposite plane from the locked preview.
-    final featurePos = aux.center;
-    expect((featurePos.z - lockedPos.z).abs(), greaterThan(0.5));
-
-    // Feature confirm uses the feature point (NOT the locked surface point).
-    await _tapKey(tester, 'measure-confirm');
-    expect(_text(tester, 'measure-step'), '第 2 点');
-    expect(_pillText(tester, 'measure-feature'), '特征');
-    expect(
-      _text(tester, 'measure-candidate'),
-      lockedLabel,
-      reason: 'feature mode ends; lock survives and is shown again',
-    );
-    expect(_pillText(tester, 'measure-lock'), '解锁');
-
-    // Second point via the locked surface preview; result distance must be
-    // feature→locked preview (if feature had been overwritten by geometry,
-    // the two points would coincide and no result would be produced).
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    final lockedAfter = aux.center;
-    await _tapKey(tester, 'measure-confirm');
-    expect(_text(tester, 'measure-result-name'), '长度 1');
-    final expected = (featurePos - lockedAfter).length;
-    expect(
-      _text(tester, 'measure-result-value'),
-      '${expected.toStringAsFixed(3)} m',
-    );
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
@@ -1846,6 +1704,46 @@ void main() {
     expect(_text(tester, 'measure-result-name'), '面积 1');
     expect(_text(tester, 'measure-result-value'), '0.040 m²');
     expect(_text(tester, 'measure-result-detail'), contains('3D 0.040 m²'));
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.45 特征按钮已移除：表面/锁定状态下无 measure-feature / 回准星；普通选点与锁定仍正常', (
+    tester,
+  ) async {
+    final cloud = <List<double>>[
+      for (final y in <double>[-0.1, 0.0, 0.1])
+        for (final z in <double>[-0.1, 0.0, 0.1]) <double>[3.0, y, z],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    expect(_k('measure-feature'), findsNothing);
+    expect(find.text('特征'), findsNothing);
+    expect(find.text('回准星'), findsNothing);
+    expect(_k('measure-cycle'), findsNothing);
+    // lock/unlock still works; feature remains absent in LOCKED.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
+    expect(_k('measure-feature'), findsNothing);
+    expect(find.text('回准星'), findsNothing);
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });

@@ -540,7 +540,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
     }
   }
 
-  /// 快速出 PCD：把录包路径交给宿主（后台 2× 快速出图、不显示建模过程）。
+  /// 快速出 PCD：把录包路径交给宿主（后台 4× 快速出图、不显示建模过程）。
   Future<void> _fastPcd(RecordedFile file) async {
     final callback = widget.onFastPcdFile;
     if (callback == null || !file.isArchive) return;

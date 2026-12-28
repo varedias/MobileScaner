@@ -285,15 +285,14 @@ class MappingTaskController extends ChangeNotifier {
 
   /// Replay speed used by 「快速出 PCD」.
   ///
-  /// v0.29 originally used the native ceiling 8×. Real-device validation of a
-  /// 379 s / 1.1 GB recording showed that 8× (~24 MB/s, ~18k packets/s) pushed
-  /// the radar → Dart reorder/forward → native ingest chain past its safe
-  /// capacity: packets were lost/mis-timed and the saved PCD contained sparse
-  /// wrong outlier points (the map otherwise looked correct). The fast path is
-  /// therefore capped at **2×** — the highest speed the regular replay UI has
-  /// always offered — while still skipping every preview/render path. Higher
-  /// speeds need backpressure/adaptive pacing + device validation first.
-  static const double fastReplaySpeed = 2.0;
+  /// History: v0.29 first used 8×; a 379 s / 1.1 GB device run at 8× lost /
+  /// mis-timed packets and produced sparse wrong outlier points, so it was
+  /// lowered to 2×. Per the user's v0.45 request the fast path now runs at
+  /// **4×** (still skipping every preview/render/snapshot path). 4× sits
+  /// between the validated 2× and the rejected 8×; no real-device validation
+  /// at 4× has been performed in this change, so verify generated PCDs on the
+  /// target device (and add adaptive pacing if packet loss appears).
+  static const double fastReplaySpeed = 4.0;
 
   /// True while the current/last task is a 「快速出 PCD」 recording run: the
   /// replay feeds SLAM at [fastReplaySpeed] with **no live preview, no
@@ -630,7 +629,7 @@ class MappingTaskController extends ChangeNotifier {
   /// auto-stop at end of recording). Returns false when it cannot start.
   ///
   /// With [fast] true this becomes 「快速出 PCD」: the same SLAM pipeline and
-  /// PCD save run at [fastReplaySpeed] (safe 2×) with **no live preview / snapshot /
+  /// PCD save run at [fastReplaySpeed] (4× per v0.45) with **no live preview / snapshot /
   /// viewer updates**, no modeling UI, fast status polling, and the caller
   /// (AppShell) opens the result directly. Auto-stop at end of recording.
   Future<bool> startReplay(String pcapPath, {bool fast = false}) async {

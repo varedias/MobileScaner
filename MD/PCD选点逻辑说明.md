@@ -856,3 +856,8 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 - 新增测试：`surface_pick_integration_test.dart` 3（raw 同 pool/排序/cap12、displayIndex 对账/消失重置、可靠表面/锁定禁用 raw、revision/grouping 清 raw）；`pcd_measure_test.dart` +4（共 22）；`surface_pick_perf_test.dart` 1。全量 **599 pass**、picking **95**、measure **22**、analyze clean、format **148**。
 - **旧直接路径**：生产 `lib/ui`、`lib/picking` **零 `pickCandidatesAt` 调用**；旧 API 仅保留为低层兼容/测试（`viewer_measure_candidates_test`、`viewer_pick_pool_test`、部分旧测量测试直接调用它断言）；raw fallback 由 service 从同一 pool 统一提供。**可以安全移除生产旧直接点选路径**；本次未删 API 以兼容旧测试/外部调用，建议迁移这些直接调用测试后再删除/弃用 `pickCandidatesAt`。详细清单见证据 §9。
 - 未解精度：局部平面 only（无曲面/边/角点/圆柱）；实际样本参考平面自参照（~10mm）、浅视角几何可劣于原始点；无固定毫米承诺；轨道 pan 未反投影；无外部标定/真机验证。
+
+
+### 23.5 后续 v0.45：测量「特征」按钮移除
+
+用户 2026-12-28 23:13 要求去掉测量 HUD 的「特征」按钮。v0.45 已从 `pcd_viewer_page.dart` 移除 `measure-feature`（特征/回准星）及 P2 特征选点模式（`_featurePick/_pickFeatures/_ensurePickFeatures/_toggleFeaturePick/_cycleFeaturePick/_applyFeaturePick/_resetFeatureState`、确认 feature 分支、循环分支、aux/overlay features 入参、`_pickMode.feature`）。现在 `_pickMode` 优先级为 surfacePreview > surfaceUnavailable > rawFallback > none；测量入口仅剩准星 `选点`、环绕快速点击（=选点）、`换一个`（raw fallback）、表面 `上一个/下一个`、锁定/解锁。`lib/measure/pick_features.dart` 与 `PcdPickAuxViews.features/activeFeature` 可选 API 作为未接线代码保留；OBB 体积/其它测量工具未动。对应测试：删除 v0.38 特征选点与 v0.44 特征优先两个 widget 测试，新增 v0.45 特征按钮缺席测试；`pcd_measure_test.dart` 22→21 项，全量 598；详见证据 `p2-26-measure-hud-fast-pcd-polish/README.md`。选点/锁定/几何/回退业务逻辑未变；精度遗留问题同 §22。

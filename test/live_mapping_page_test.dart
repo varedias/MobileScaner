@@ -2608,12 +2608,12 @@ void main() {
 
   group('v0.29 快速出 PCD — 文件页一键极速出图、不出现建模过程、直接打开结果', () {
     _liveTest(
-      '文件 → 录包 → 快速出 PCD: 2× 安全档、无建模界面/无 live viewer、进度屏 → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
+      '文件 → 录包 → 快速出 PCD: 4× 快速档、极简进度屏（正在建图/请耐心等待/计时）、无建模界面/无 live viewer → 自动结束 → 直接 PcdViewerPage；返回后回文件页',
       (tester, h) async {
         await _startFastPcdFromFiles(tester, h);
         expect(h.task.isReplay, isTrue);
         expect(h.task.isFastPcdMode, isTrue);
-        expect(h.bridge.lastStartReplaySpeed, 2.0);
+        expect(h.bridge.lastStartReplaySpeed, 4.0);
         expect(h.bridge.startReplayCount, 1);
         expect(h.task.phase, TaskPhase.capturing);
 
@@ -2623,10 +2623,17 @@ void main() {
         expect(_k('fast-pcd-card'), findsOneWidget);
         expect(_k('fast-pcd-progress'), findsOneWidget);
         expect(_k('fast-pcd-cancel'), findsOneWidget);
-        expect(_text(tester, 'fast-pcd-title'), '正在快速生成 PCD');
-        expect(_text(tester, 'fast-pcd-file'), 'fast_scan.zz');
-        expect(find.textContaining('2× 快速'), findsOneWidget);
-        expect(find.textContaining('不显示实时点云与建模界面'), findsOneWidget);
+        expect(_text(tester, 'fast-pcd-title'), '正在建图');
+        expect(_text(tester, 'fast-pcd-wait'), '请耐心等待…');
+        expect(_k('fast-pcd-elapsed'), findsOneWidget);
+        // v0.45 simplified screen: no file meta, package counters, speed chip
+        // or explanatory paragraphs — only 正在建图 / 请耐心等待 / timer / cancel.
+        expect(_k('fast-pcd-file'), findsNothing);
+        expect(_k('fast-pcd-stats'), findsNothing);
+        expect(find.textContaining('正在快速'), findsNothing);
+        expect(find.textContaining('× 快速'), findsNothing);
+        expect(find.textContaining('不显示实时点云'), findsNothing);
+        expect(find.textContaining('已处理'), findsNothing);
         expect(_k('app-top-tabs'), findsNothing);
         expect(_k('nav-files'), findsNothing);
         expect(_k('nav-live'), findsNothing);
@@ -2648,6 +2655,21 @@ void main() {
         expect(h.viewer.hasData, isFalse);
         expect(_k('fast-pcd-screen'), findsOneWidget);
 
+        // v0.45 elapsed-clock regression: the fast screen owns a 250 ms ticker
+        // and the shell rebuilds on fast-mode poll notifications, so elapsed
+        // time must keep advancing past the old ~2 s freeze.
+        final elapsedBefore = _text(tester, 'fast-pcd-elapsed');
+        h.clock.now = h.clock.now.add(const Duration(seconds: 5));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(_text(tester, 'fast-pcd-elapsed'), '已用时 00:05');
+        expect(_text(tester, 'fast-pcd-elapsed'), isNot(elapsedBefore));
+        h.clock.now = h.clock.now.add(const Duration(seconds: 3));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(_text(tester, 'fast-pcd-elapsed'), '已用时 00:08');
+        expect(_text(tester, 'fast-pcd-title'), '正在建图');
+        expect(_text(tester, 'fast-pcd-wait'), '请耐心等待…');
+        expect(_k('fast-pcd-cancel'), findsOneWidget);
+
         // End of recording → auto stop/save PCD. Put a valid PCD at the path
         // the bridge reports so AppShell can open it directly.
         final pcdPath = h.task.pcdPath!;
@@ -2659,7 +2681,7 @@ void main() {
           total: 10,
           pointSent: 8,
           imuSent: 2,
-          speed: 2.0,
+          speed: 4.0,
         );
         await _drive(
           tester,
@@ -2778,7 +2800,7 @@ void main() {
         total: 10,
         pointSent: 8,
         imuSent: 2,
-        speed: 2.0,
+        speed: 4.0,
       );
       await _drive(
         tester,
