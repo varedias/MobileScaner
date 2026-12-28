@@ -94,6 +94,18 @@ enum _ViewerPanel { display, mapTools }
 ///    输入或分析器；[_loadTrajectory] 只负责轨迹 + 第一人称激活 / 重置；
 ///  * 加载 / 失败 / 空点云状态用浅色占位（无长说明），失败可重试；
 ///  * 页面自建控制器（测试可注入 [controller]），不触碰实时任务的查看器。
+/// v0.44 (phase 6): explicit pick-mode priority for every measurement entry:
+/// P2 feature (explicit geometric feature) > surface preview (AUTO/LOCKED/
+/// SWITCH geometry or raw fallback) > surface unavailable (confirm disabled) >
+/// sparse raw fallback (AUTO with no reliable surface) > none.
+enum _MeasurePickMode {
+  feature,
+  surfacePreview,
+  surfaceUnavailable,
+  rawFallback,
+  none,
+}
+
 class PcdViewerPage extends StatefulWidget {
   const PcdViewerPage({
     super.key,
@@ -259,29 +271,25 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     // A confirmed P2 feature pick is kept (projected by source) until the user
     // returns to the crosshair, confirms it, or changes tool/selection.
     if (_featurePick != null) return;
+    if (!_measurePickerActive) return;
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) return;
-    final list = _viewer.pickCandidatesAt(
-      size.center(Offset.zero),
-      radius: _measureSnapRadius.toDouble(),
-      maxCandidates: 12,
+    // v0.44: ONE unified service call / ONE full-display scan per refresh. The
+    // service groups the pool, picks the surface/geometry preview AND returns
+    // the legacy-ordered raw fallback candidates from the same pool; the page
+    // no longer calls pickCandidatesAt (no second scan, no bypass path).
+    // force=false allows the tiny-motion preview cache; confirm forces fresh.
+    final st = _surfacePickService.updateFromController(
+      _viewer,
+      center: size.center(Offset.zero),
+      poolRadius: _measureSnapRadius.toDouble(),
+      maxPoolCandidates: 512,
+      maxScanPoints: 500000,
     );
-    if (_measurePickerActive) {
-      // Auto Surface Snap: same crosshair centre / snap radius; pool is not
-      // pre-truncated to 12. Service owns grouping, ordering, auto & manual
-      // reconciliation; UI only reads its state below.
-      _surfacePickService.updateFromController(
-        _viewer,
-        center: size.center(Offset.zero),
-        poolRadius: _measureSnapRadius.toDouble(),
-        maxPoolCandidates: 512,
-        maxScanPoints: 500000,
-      );
-    }
     if (!mounted || !_measuring) return;
     setState(() {
-      _measureCandidates = list;
-      if (_measureCandidateIndex >= list.length) _measureCandidateIndex = 0;
+      _measureCandidates = st.rawCandidates;
+      _measureCandidateIndex = st.rawCandidateIndex;
     });
   }
 
@@ -409,14 +417,36 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   bool get _surfacePreview =>
       _surfaceModeActive && _surfaceState.preview != null;
 
-  /// Whether the 选点 FAB is enabled. In surface-managed states a reliable
-  /// preview is mandatory (no raw fallback/bypass); P2 feature confirm and the
-  /// explicit sparse raw fallback (AUTO without reliable surface) stay usable.
+  /// Preview to show in overlay/aux after explicit feature priority: in P2
+  /// feature mode the locked/auto surface preview must NOT leak into the UI or
+  /// overwrite the feature point (lock state itself is preserved in service).
+  SurfaceSnapPreview? get _uiPreview =>
+      _featurePick != null ? null : _surfaceState.preview;
+
+  /// Explicit pick priority for all measurement entries (phase 6). P2 feature
+  /// is a geometric feature selection and always wins while active; the
+  /// surface-managed states (AUTO/LOCKED/SWITCH) expose only the service
+  /// preview; raw fallback is only used when AUTO found no reliable surface;
+  /// `none` keeps the legacy "tap 选点 → 无候选点 hint" behaviour.
+  _MeasurePickMode get _pickMode {
+    if (_featurePick != null) return _MeasurePickMode.feature;
+    if (_surfaceModeActive) {
+      return _surfaceState.preview != null
+          ? _MeasurePickMode.surfacePreview
+          : _MeasurePickMode.surfaceUnavailable;
+    }
+    if (_surfaceState.rawCandidates.isNotEmpty) {
+      return _MeasurePickMode.rawFallback;
+    }
+    return _MeasurePickMode.none;
+  }
+
+  /// Whether the 选点 FAB is enabled. Surface-managed states require a
+  /// reliable preview (disabled + reason otherwise); P2 feature confirm and
+  /// the sparse raw fallback / empty legacy hint stay usable.
   bool get _confirmMeasurementEnabled {
     if (!_measurePickerActive) return false;
-    if (_featurePick != null) return true;
-    if (_surfaceModeActive) return _surfaceState.preview != null;
-    return true; // legacy raw fallback (AUTO + no reliable surface)
+    return _pickMode != _MeasurePickMode.surfaceUnavailable;
   }
 
   String get _surfaceHudLabel {
@@ -442,16 +472,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       return st.previewErrorMessage ?? '无可靠预览';
     }
     if (st.hasReliableSurface) return null;
-    if (_measureCandidates.isEmpty) return null;
+    if (st.rawCandidates.isEmpty) return null;
     return '无可靠表面';
   }
 
   String get _measureCandidateLabel {
     if (_featurePick != null) return '特征 · ${_featurePick!.label}';
     if (_surfaceModeActive) return _surfaceHudLabel;
-    if (_measureCandidates.isEmpty) return '未对准';
-    final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
-    return '候选 ${i + 1}/${_measureCandidates.length}';
+    final raw = _surfaceState.rawCandidates;
+    if (raw.isEmpty) return '未对准';
+    final i = _surfaceState.rawCandidateIndex.clamp(0, raw.length - 1);
+    return '候选 ${i + 1}/${raw.length}';
   }
 
   void _cycleMeasureCandidate() {
@@ -463,10 +494,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _selectNextSurface();
       return;
     }
-    if (_measureCandidates.length <= 1) return;
+    // Raw fallback ("换一个"): selection is owned by the unified service; the
+    // chosen displayIndex is preserved across refresh when still present.
+    if (!_surfacePickService.selectNextRawCandidate()) return;
     setState(() {
-      _measureCandidateIndex =
-          (_measureCandidateIndex + 1) % _measureCandidates.length;
+      _measureCandidates = _surfaceState.rawCandidates;
+      _measureCandidateIndex = _surfaceState.rawCandidateIndex;
       _measureHint = null;
     });
   }
@@ -511,6 +544,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
           poolRadius: _measureSnapRadius.toDouble(),
           maxPoolCandidates: 512,
           maxScanPoints: 500000,
+          force: true,
         );
       }
       final out = _surfacePickService.lockSurface();
@@ -1013,95 +1047,70 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _scheduleMeasureCandidates(immediate: true);
       return;
     }
-    // v0.42 surface-managed states (AUTO with reliable surface / LOCKED /
-    // SWITCH): re-run the unified service with the current camera ray, then use
-    // ONLY its fresh preview result. No reliable preview → hint + no point;
-    // never fall back to raw candidates here (no bypass of surface/lock).
-    final surfaceManaged =
-        _surfaceState.mode != SurfaceSnapMode.auto ||
-        _surfaceState.hasReliableSurface;
-    if (surfaceManaged) {
-      final s = _viewer.viewerSize;
-      if (s.width <= 0 || s.height <= 0) {
-        _showMeasureHint('画布未就绪');
-        return;
-      }
-      final fresh = _surfacePickService.updateFromController(
-        _viewer,
-        center: s.center(Offset.zero),
-        poolRadius: _measureSnapRadius.toDouble(),
-        maxPoolCandidates: 512,
-        maxScanPoints: 500000,
-      );
-      final preview = fresh.preview;
-      if (preview == null) {
-        if (mounted) setState(() {});
-        _showMeasureHint(
-          fresh.previewErrorMessage ??
-              _surfacePickService.lastActionMessage ??
-              '无可靠预览',
-        );
-        return;
-      }
+    // v0.44 phase 6: EVERY ordinary confirm — AUTO reliable, LOCKED, SWITCH,
+    // and the sparse raw fallback — resolves through the SAME unified service
+    // with force=true (bypasses the tiny-motion preview cache). The page never
+    // calls pickCandidatesAt and never trusts the debounced preview.
+    final s = _viewer.viewerSize;
+    if (s.width <= 0 || s.height <= 0) {
+      _showMeasureHint('画布未就绪');
+      return;
+    }
+    final priorRevision = _surfaceState.revision;
+    final fresh = _surfacePickService.updateFromController(
+      _viewer,
+      center: s.center(Offset.zero),
+      poolRadius: _measureSnapRadius.toDouble(),
+      maxPoolCandidates: 512,
+      maxScanPoints: 500000,
+      force: true,
+    );
+    // Version guard: a forced refresh must produce a strictly newer state than
+    // the preview that was on screen. If not, refuse to commit a stale pick.
+    if (fresh.revision <= priorRevision) {
+      if (mounted) setState(() {});
+      _showMeasureHint('选点结果已过期，请重试');
+      return;
+    }
+    _measureCandidates = fresh.rawCandidates;
+    _measureCandidateIndex = fresh.rawCandidateIndex;
+    final preview = fresh.preview;
+    if (preview != null) {
+      // AUTO: current auto/manual surface anchor; LOCKED/SWITCH: local plane
+      // geometry or validated raw fallback of the locked surface.
       _addMeasurePoint(preview.result.position);
       _scheduleMeasureCandidates(immediate: true);
       return;
     }
-    // AUTO without any reliable surface → explicit legacy raw fallback
-    // (`无可靠表面` note): keep raw candidate confirmation for sparse clouds.
-    final size = _viewer.viewerSize;
-    if (size.width <= 0 || size.height <= 0) {
-      _showMeasureHint('画布未就绪');
+    if (fresh.isRawFallbackMode) {
+      // AUTO with no reliable surface: sparse raw fallback, same service state.
+      final raw = fresh.selectedRawCandidate!;
+      _addMeasurePoint(raw.sourcePosition);
+      _scheduleMeasureCandidates(immediate: true);
       return;
     }
-    final fresh = _viewer.pickCandidatesAt(
-      size.center(Offset.zero),
-      radius: _measureSnapRadius.toDouble(),
-      maxCandidates: 12,
-    );
-    if (fresh.isEmpty) {
-      setState(() {
-        _measureCandidates = const <ViewerPickCandidate>[];
-        _measureCandidateIndex = 0;
-        _measureHint = '无候选点';
-      });
-      return;
-    }
-    final i = _measureCandidateIndex.clamp(0, fresh.length - 1);
-    _addMeasurePoint(
-      fresh[i].sourcePosition,
-      candidates: fresh,
-      candidateIndex: i,
+    // No reliable preview and no raw fallback: surface-managed failure reason or
+    // legacy empty-candidate hint (`无候选点`); never pick a rear raw point.
+    if (mounted) setState(() {});
+    final managed =
+        fresh.mode != SurfaceSnapMode.auto || fresh.hasReliableSurface;
+    _showMeasureHint(
+      managed
+          ? (fresh.previewErrorMessage ??
+                _surfacePickService.lastActionMessage ??
+                '无可靠预览')
+          : '无候选点',
     );
   }
 
-  /// Quick tap in orbit mode. v0.42: whenever a surface/feature governs the
-  /// pick (AUTO reliable / LOCKED / SWITCH / P2 feature), a quick tap behaves
-  /// EXACTLY like the crosshair 选点 button (`_confirmMeasurePoint`) — it can
-  /// never bypass the surface/lock constraint to pick a rear raw point.
-  /// Only the explicit sparse legacy raw fallback (AUTO, no reliable surface,
-  /// no feature) keeps the old tap-to-nearest-raw behaviour.
+  /// Quick tap in orbit mode. v0.44 phase 6: ALWAYS behaves exactly like the
+  /// crosshair 选点 button (`_confirmMeasurePoint`) — same service, same forced
+  /// fresh resolution, same surface/lock/feature/raw constraints. No raw
+  /// pickCandidatesAt shortcut at the tap position exists anymore. In fly mode
+  /// the look layer swallows taps; use 选点.
   void _onMeasureTapAt(Offset localPosition) {
     if (!_measuring || _measureFly || !_measurePickerActive) return;
-    final surfaceManaged =
-        _featurePick != null ||
-        _surfaceState.mode != SurfaceSnapMode.auto ||
-        _surfaceState.hasReliableSurface;
-    if (surfaceManaged) {
-      _confirmMeasurePoint();
-      return;
-    }
-    final hits = _viewer.pickCandidatesAt(
-      localPosition,
-      radius: 28.0,
-      maxCandidates: 1,
-    );
-    if (hits.isEmpty) {
-      _showMeasureHint('此处无点');
-      return;
-    }
-    _addMeasurePoint(hits.first.sourcePosition);
-    _scheduleMeasureCandidates(immediate: true);
+    _confirmMeasurePoint();
   }
 
   void _undoMeasure() {
@@ -1429,9 +1438,32 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// CSV）→ 再读同目录的 `<base>_trajectory.csv`（小文件快读，见
   /// [_loadTrajectory]）。过期请求（seq 变化 / 已销毁）直接丢弃。失败信息
   /// 由控制器 `lastError` 暴露。
-  Future<void> _load() async {
-    // PCD reload: lock constraint / surface preview belong to the old data set.
+  /// v0.44: data reload invalidates every pick artifact of the old data set:
+  /// lock constraint, surface preview, raw fallback list/selection, feature
+  /// mode, aux/feature caches and the in-progress point draft. Records already
+  /// committed stay (they are explicit results); a new pick starts from fresh
+  /// data only. Called before loadSnapshot (initial load is a no-op for drafts).
+  void _invalidateMeasurePicksForReload() {
+    _measurePickTimer?.cancel();
+    _measurePickTimer = null;
     _resetSurfacePick();
+    _resetFeatureState();
+    _auxRangeKey = null;
+    _auxRangePoints = const <vm.Vector3>[];
+    _pickFeaturesKey = null;
+    _pickFeatures = const <PickFeature>[];
+    _measureCandidates = const <ViewerPickCandidate>[];
+    _measureCandidateIndex = 0;
+    if (_measuring) {
+      _measureDraft.clear();
+      _measureHint = null;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _load() async {
+    // PCD reload: every pick artifact belongs to the old data set.
+    _invalidateMeasurePicksForReload();
     final seq = ++_loadSeq;
     if (_loadCompleted && mounted) {
       setState(() => _loadCompleted = false);
@@ -1807,31 +1839,21 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 tool: _activeTool,
                                 draft: _measureDraft,
                                 records: _measureRecords,
-                                candidates: _surfaceState.preview != null
-                                    ? _surfaceState
-                                          .preview!
-                                          .surface
-                                          .rawCandidates
+                                candidates: _uiPreview != null
+                                    ? _uiPreview!.surface.rawCandidates
                                     : (_surfaceModeActive
                                           ? const <ViewerPickCandidate>[]
                                           : _measureCandidates),
-                                candidateIndex: _surfaceState.preview != null
-                                    ? _previewAnchorIndex(
-                                        _surfaceState.preview!,
-                                      )
+                                candidateIndex: _uiPreview != null
+                                    ? _previewAnchorIndex(_uiPreview!)
                                     : _measureCandidateIndex,
                                 flyMode: _measureFly,
                                 showPicker: _measurePickerActive,
                                 sectionPreview: _sectionPreview,
-                                surfacePreviewSources:
-                                    _surfaceState.preview != null
-                                    ? _surfaceState
-                                          .preview!
-                                          .surface
-                                          .sourcePoints
+                                surfacePreviewSources: _uiPreview != null
+                                    ? _uiPreview!.surface.sourcePoints
                                     : const <vm.Vector3>[],
-                                surfaceSnapSource:
-                                    _surfaceState.preview?.result.position,
+                                surfaceSnapSource: _uiPreview?.result.position,
                                 surfaceLabel: _surfacePreview
                                     ? _surfaceHudLabel
                                     : null,
@@ -1881,7 +1903,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                             _measurePickerActive &&
                                             (_surfacePreview ||
                                                 _featurePick != null ||
-                                                _measureCandidates.isNotEmpty),
+                                                (!_surfaceModeActive &&
+                                                    _measureCandidates
+                                                        .isNotEmpty)),
                                         hint: _measureHint,
                                         note: _surfaceNote,
                                       ),
@@ -1975,7 +1999,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   child: Center(
                                     child: Builder(
                                       builder: (_) {
-                                        final preview = _surfaceState.preview;
+                                        final preview = _uiPreview;
                                         if (preview != null) {
                                           final st = _surfaceState;
                                           return PcdPickAuxViews(

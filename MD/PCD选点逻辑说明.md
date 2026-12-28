@@ -820,3 +820,39 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 
 - `test/picking/surface_geometry_snap_test.dart` 9 项（稠密、稀疏 4 点、倾斜 30°+三视角、σ=.01/.02 噪声、退化共线/3 点、service 稠密 planeSnap 字段、bump 回退、边缘回退+远处明确失败、近并行回退）；`surface_geometry_accuracy_test.dart` 2 项（合成/实际）；`pcd_measure_test.dart` +1 v0.43（共 18）。
 - 全量 **591 pass**、picking **91**、measure **18**、analyze clean、format 146；phase-4 单测 `snapResult.model` 断言更新为局部 `PlaneModel`（kind 仍 planeProjection、position 仍射线∩平面、rough 切换失败/quick tap 同选点不变）。
+
+
+---
+
+## 23. v0.44 第六阶段：新旧选点系统完整集成与回归
+
+> 证据：[p2-25-pick-system-integration-regression](../docs/evidence/phase2/p2-25-pick-system-integration-regression/README.md)（新旧对照、模块职责、完整调用链、兼容表、状态一致性、性能、精度遗留、旧路径移除结论）。不新增复杂算法；测量业务层未重写；精度问题沿用 v0.43。
+
+### 23.1 统一入口（所有普通入口同一 service）
+
+- **刷新**：`_refreshMeasureCandidates` 仅一次 `SurfaceSnapService.updateFromController(force:false)` → 一次 `collectPickCandidatesAt`（全 display；选区/pose 过滤；budget 500k；cap 512）→ 同 pool 分组/auto/锁定预览 + legacy raw fallback 候选（inner/depth/screen 排序、cap12）；页面不再调用 `pickCandidatesAt`（去掉第二遍全 display 扫描）。页面 `_measureCandidates/_measureCandidateIndex` 仅作显示镜像，与 `SurfaceSnapState.rawCandidates/rawCandidateIndex` 同步；非 picker 工具不扫描。
+- **候选切换 / 换一个**：`_cycleMeasureCandidate` → 特征循环 | surface `selectNextSurface` | raw `selectNextRawCandidate`（service 拥有选中，`rawSelectedDisplayIndex` 对账：同视图/换一个后保留；消失→最近项；显著相机/枢轴移动→重置到新准星最近候选）。raw 列表/循环仅在 `AUTO && options.isEmpty && rawCandidates.isNotEmpty`（`isRawFallbackMode`）有效；可靠表面/LOCKED 下 `select*RawCandidate` 返回 false。
+- **表面切换/锁定/解锁**：`_selectNext/PreviousSurface` → service；`_toggleSurfaceLock`（AUTO→force fresh→`lockSurface`；LOCKED/SWITCH→`unlockSurface`）；`可切换`、label、目标/顺序全由 service。
+- **确认**：`_confirmMeasurePoint`：特征优先（显式几何特征，原分支）；否则 `priorRevision=_surfaceState.revision` → `updateFromController(force:true)`（绕过缓存）→ **版本守卫** `fresh.revision<=priorRevision` → `选点结果已过期，请重试` 不提交；`fresh.preview != null` → `_addMeasurePoint(preview.result.position)`；else `fresh.isRawFallbackMode` → `_addMeasurePoint(fresh.selectedRawCandidate.sourcePosition)`；else 表面管理失败原因 hint / 无可靠表面空 raw 的 `无候选点`；不添点。**无任何页面 raw 直取分支**。
+- **环绕快速点击**：`_onMeasureTapAt` 始终 `_confirmMeasurePoint()`（与准星选点同 service/fresh/约束/raw/版本）；旧 28px tap 位置原始点捷径删除；飞行模式仍由 look 层吞 tap，用选点 FAB。
+- **P2 特征优先级**：`_pickMode`：feature > surfacePreview > surfaceUnavailable > rawFallback > none；特征模式 `_uiPreview = null`，overlay/aux/雷达/标签只用特征点（修复 v0.43 锁定态下特征模式泄漏 surface preview 的 bug）；`_surfaceModeActive=false` 隐藏 lock；service 的 LOCKED 状态/约束原样保留；特征确认不动约束，确认后 feature 清空 + immediate refresh 恢复锁预览；`回准星` 同；特征为显式几何选择，不属普通 raw 旁路。
+
+### 23.2 状态一致性
+
+- `SurfaceSnapState.revision`：真实 `_buildState`（每次 `_update`/强制 refresh/lock/unlock/switch 等重算）递增；raw 选择 `withRawSelection` +1；tiny-motion 缓存命中不变。`confirm` 强制 fresh 并要求 `fresh.revision > priorRevision`；旧预览（90ms debounce 未触发）不会被提交；stale 测试：移动准星 D/E 后不等防抖立即确认，使用 D/E 最新结果（C→D→E 长度正确；若复用旧 D 则重复无结果）。
+- raw 选中的对账与重置见 §23.1；表面 ID/层重排：稳定世界 key + 成员重叠≥50% 关联（v0.42/v0.43 测试保持）；锁定离开支持 → preview null+原因（仍 LOCKED）；重载 → `_invalidateMeasurePicksForReload`：取消 timer、reset service/feature/aux/features/镜像、清草稿/提示（records 保留）；选区 actions/工具切换/退出 → reset；相机模式/飞行 → 保留 lock + 新射线重算；数据重新加载后 `_lastView` 清空、`force` 确认。
+- 90ms 防抖期间 UI 旧预览仅显示；`选点`/快速点击不读旧镜像或缓存预览。非 picker（OBB/自动高度场等）刷新短路，不扫描/不更新 service。
+
+### 23.3 性能（Windows 桌面测试 VM，合成大点云；非真机）
+
+- 121,225 源点（局部 35×35 y=0 平面 + 120k 远景随机点）→ display **117,579**；viewer 800×360；snapRadius 16；pool 512、validOptions 3、raw 12、局部平面 n=41。
+- 强制全量刷新（单次全 display 扫描+分组+AUTO）：中位 **11.40 ms**（max 81.10，n=6，含一次 JIT/GC 峰）；同视图 tiny-motion 缓存 **2.92 µs/次**（n=100，revision 不变，0 扫描/0 分组/0 拟合）；confirm force 中位 **12.22 ms**（max 20.80）；显著相机移动 cache miss 中位 **9.80 ms**（n=3）；LOCKED 几何强制刷新中位 **11.65 ms**（max 12.49，n=5；planeSnap，support=9，fittingError≈0，confidence=.764）。90ms debounce 理论 ≤11.1 次/s，桌面预算充足。
+- 优化：单次扫描；`_ViewSignature` tiny-motion 缓存（数据/选区/参数一致且眼<0.5mm、视角<0.09° → 返回旧 state；confirm/lock force 绕过）；90ms debounce；aux range/features 按 key 缓存、aux widget 局部缓存；无 build 期重型计算；锁定模型/成员间距缓存；局部几何只在 LOCKED/SWITCH。
+- 未单独微基准 aux 刷新；未真机/长期稳定性/不同设备测试。详见证据 §7。
+
+### 23.4 兼容性 / 测试 / 旧路径
+
+- 兼容：长度、角度、面积、高度场三点基准、OBB/特征、选区过滤、撤销/清除/草稿、结果展示/完成全部原测试通过；新增可靠表面多工具（角度 45.0°、面积 0.040 m²）；特征+锁定优先级；raw 快速点击=选点等价；旧预览过期。`_addMeasurePoint`/测量计算/记录代码未改。
+- 新增测试：`surface_pick_integration_test.dart` 3（raw 同 pool/排序/cap12、displayIndex 对账/消失重置、可靠表面/锁定禁用 raw、revision/grouping 清 raw）；`pcd_measure_test.dart` +4（共 22）；`surface_pick_perf_test.dart` 1。全量 **599 pass**、picking **95**、measure **22**、analyze clean、format **148**。
+- **旧直接路径**：生产 `lib/ui`、`lib/picking` **零 `pickCandidatesAt` 调用**；旧 API 仅保留为低层兼容/测试（`viewer_measure_candidates_test`、`viewer_pick_pool_test`、部分旧测量测试直接调用它断言）；raw fallback 由 service 从同一 pool 统一提供。**可以安全移除生产旧直接点选路径**；本次未删 API 以兼容旧测试/外部调用，建议迁移这些直接调用测试后再删除/弃用 `pickCandidatesAt`。详细清单见证据 §9。
+- 未解精度：局部平面 only（无曲面/边/角点/圆柱）；实际样本参考平面自参照（~10mm）、浅视角几何可劣于原始点；无固定毫米承诺；轨道 pan 未反投影；无外部标定/真机验证。

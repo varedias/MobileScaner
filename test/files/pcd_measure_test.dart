@@ -1625,6 +1625,231 @@ void main() {
     await _flushSnackBars(tester);
   });
 
+  testWidgets('v0.44 旧预览过期：移动准星后未等 90ms 防抖立即确认 → force fresh 结果，不提交旧候选', (
+    tester,
+  ) async {
+    final cloud = <List<double>>[
+      for (var iy = 0; iy < 11; iy++)
+        for (var ix = 0; ix < 11; ix++)
+          <double>[(ix - 5) * 0.1, (iy - 5) * 0.1, 0],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    final controller = h.controller;
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+
+    Future<void> jump(vm.Vector3 target) async {
+      final screen = controller.projectSourceToScreen(target);
+      expect(screen, isNotNull);
+      controller.pickPivotAt(screen!);
+      await tester
+          .pump(); // zero duration: the 90ms refresh timer has NOT fired
+    }
+
+    // Settle preview at C via the normal debounce.
+    await jump(vm.Vector3(0, 0.2, 0));
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    final c0 = controller.pivotSource;
+
+    // Move crosshair D and immediately confirm: must use D's fresh preview.
+    await jump(vm.Vector3(0.2, 0.2, 0));
+    final c1 = controller.pivotSource;
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_k('measure-record-1'), findsNothing);
+
+    // Move crosshair E and immediately confirm: must use E (not stale D) →
+    // if a stale candidate were reused this would be a duplicate/no result.
+    await jump(vm.Vector3(0.2, 0.4, 0));
+    final c2 = controller.pivotSource;
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    final expected = (c1 - c2).length;
+    expect(
+      _text(tester, 'measure-result-value'),
+      '${expected.toStringAsFixed(3)} m',
+    );
+    expect((c0 - c1).length, greaterThan(0.05));
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.44 环绕快速点击统一入口：无可靠表面 raw 回退时，快速点击与准星选点结果一致', (tester) async {
+    final sparse = <List<double>>[
+      <double>[0, 0, 0],
+      <double>[1.5, 0, 0],
+      <double>[0, 1.5, 0],
+      <double>[6, 8, 0],
+      <double>[2, 0, 4],
+    ];
+    final h = await _pumpViewer(tester, sparse);
+    final controller = h.controller;
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 180));
+    await _pivotTo(tester, controller, vm.Vector3.zero());
+    expect(_text(tester, 'measure-candidate'), startsWith('候选 1/'));
+    expect(_text(tester, 'measure-surface-note'), '无可靠表面');
+
+    // Run 1 — quick tap at B's screen while the crosshair is at A. The unified
+    // entry resolves the crosshair candidate (NOT the tapped raw point).
+    final canvas = tester.getRect(find.byType(PointCloudViewer));
+    final bScreen = controller.projectSourceToScreen(vm.Vector3(1.5, 0, 0));
+    expect(bScreen, isNotNull);
+    await tester.tapAt(canvas.topLeft + bScreen!);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 140));
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    await _pivotTo(tester, controller, vm.Vector3(1.5, 0, 0));
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    final tapValue = _text(tester, 'measure-result-value');
+
+    // Run 2 — identical geometry/selection using only the crosshair 选点
+    // button (no tap shortcut). Results must match exactly.
+    await _openMeasureWindow(tester);
+    await _tapKey(tester, 'measure-clear');
+    await _closeMeasureWindow(tester);
+    await tester.pump(const Duration(milliseconds: 160));
+    await _pivotTo(tester, controller, vm.Vector3.zero());
+    expect(_text(tester, 'measure-candidate'), startsWith('候选 1/'));
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    await _pivotTo(tester, controller, vm.Vector3(1.5, 0, 0));
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    final buttonValue = _text(tester, 'measure-result-value');
+    expect(
+      tapValue,
+      buttonValue,
+      reason:
+          'quick tap must behave exactly like crosshair 选点 (same raw candidate, not tap position)',
+    );
+    expect(tapValue, isNot('0.000 m'));
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.44 P2 特征优先于锁定表面：特征确认不被几何吸附覆盖；回准星后锁定仍保留并可用', (tester) async {
+    // Dense box: top/bottom 9×9 grids (z=1 / z=0), spacing .1 → reliable
+    // surface(s) AND 最高/最低/OBB features available.
+    final cloud = <List<double>>[];
+    for (final z in <double>[0.0, 1.0]) {
+      for (var iy = 0; iy < 9; iy++) {
+        for (var ix = 0; ix < 9; ix++) {
+          cloud.add(<double>[(ix - 4) * 0.1, (iy - 4) * 0.1, z]);
+        }
+      }
+    }
+    await _pumpViewer(tester, cloud);
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    await _tapKey(tester, 'measure-lock');
+    final lockedLabel = _text(tester, 'measure-candidate');
+    expect(lockedLabel, startsWith('已锁定 · 表面'));
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    final lockedPos = aux.center;
+    final wantLowest =
+        lockedPos.z > 0.5; // locked top → pick 最低; locked bottom → 最高
+
+    // Enter feature mode: explicit geometric feature overrides lock preview.
+    await _tapKey(tester, 'measure-feature');
+    expect(_pillText(tester, 'measure-feature'), '回准星');
+    if (wantLowest) await _tapKey(tester, 'measure-cycle'); // 最高 → 最低
+    expect(
+      _text(tester, 'measure-candidate'),
+      wantLowest ? '特征 · 最低' : '特征 · 最高',
+    );
+    expect(
+      _k('measure-lock'),
+      findsNothing,
+      reason: 'surface lock control hidden while explicit feature mode wins',
+    );
+    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    // The feature point is the explicit geometric feature from the range
+    // (e.g. 最高 is the real top-grid feature point, not necessarily (0,0,1));
+    // it must lie on the opposite plane from the locked preview.
+    final featurePos = aux.center;
+    expect((featurePos.z - lockedPos.z).abs(), greaterThan(0.5));
+
+    // Feature confirm uses the feature point (NOT the locked surface point).
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_pillText(tester, 'measure-feature'), '特征');
+    expect(
+      _text(tester, 'measure-candidate'),
+      lockedLabel,
+      reason: 'feature mode ends; lock survives and is shown again',
+    );
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+
+    // Second point via the locked surface preview; result distance must be
+    // feature→locked preview (if feature had been overwritten by geometry,
+    // the two points would coincide and no result would be produced).
+    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    final lockedAfter = aux.center;
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    final expected = (featurePos - lockedAfter).length;
+    expect(
+      _text(tester, 'measure-result-value'),
+      '${expected.toStringAsFixed(3)} m',
+    );
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.44 多工具集成：可靠表面上角度 45.0°、面积 0.040 m²（统一选点/锁定均不回归）', (
+    tester,
+  ) async {
+    final cloud = <List<double>>[
+      for (var iy = 0; iy < 11; iy++)
+        for (var ix = 0; ix < 11; ix++)
+          <double>[(ix - 5) * 0.1, (iy - 5) * 0.1, 0],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    final controller = h.controller;
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    await _openMeasureWindow(tester);
+
+    // Angle A(0,0)-B(.2,0)-C(0,.2): 45.0° at B, all picks via surface mode.
+    await _tapKey(tester, 'measure-tool-angle');
+    await _closeMeasureWindow(tester);
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _pivotTo(tester, controller, vm.Vector3(0.2, 0, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _pivotTo(tester, controller, vm.Vector3(0, 0.2, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _openMeasureWindow(tester);
+    expect(_text(tester, 'measure-result-name'), '角度 1');
+    expect(_text(tester, 'measure-result-value'), '45.0°');
+
+    // Area rectangle .2 × .2 = 0.040 m²; finish closes the polygon.
+    await _tapKey(tester, 'measure-tool-area');
+    await _closeMeasureWindow(tester);
+    await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _pivotTo(tester, controller, vm.Vector3(0.2, 0, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _pivotTo(tester, controller, vm.Vector3(0.2, 0.2, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _pivotTo(tester, controller, vm.Vector3(0, 0.2, 0));
+    await _tapKey(tester, 'measure-confirm');
+    await _tapKey(tester, 'measure-finish');
+    await _openMeasureWindow(tester);
+    expect(_text(tester, 'measure-result-name'), '面积 1');
+    expect(_text(tester, 'measure-result-value'), '0.040 m²');
+    expect(_text(tester, 'measure-result-detail'), contains('3D 0.040 m²'));
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
   testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
     tester,
   ) async {

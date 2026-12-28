@@ -17,7 +17,8 @@
 //
 // All surface choice/order/preview/confirm targets come from this service;
 // page/widgets only read the immutable SurfaceSnapState and call its actions.
-import 'dart:ui' show Offset;
+import 'dart:math' as math;
+import 'dart:ui' show Offset, Size;
 
 import 'package:vector_math/vector_math_64.dart' as vm;
 
@@ -118,6 +119,9 @@ class SurfaceSnapState {
     this.previewErrorMessage,
     this.snapNotice,
     this.switchableTargetCount = 0,
+    this.rawCandidates = const <ViewerPickCandidate>[],
+    this.rawCandidateIndex = 0,
+    this.revision = 0,
   });
 
   const SurfaceSnapState.empty()
@@ -132,7 +136,10 @@ class SurfaceSnapState {
       previewIssue = null,
       previewErrorMessage = null,
       snapNotice = null,
-      switchableTargetCount = 0;
+      switchableTargetCount = 0,
+      rawCandidates = const <ViewerPickCandidate>[],
+      rawCandidateIndex = 0,
+      revision = 0;
 
   /// Phase-3 AUTO data: valid options front-to-back, evaluations, auto/manual
   /// target ids, adaptive grouping stats.
@@ -161,6 +168,55 @@ class SurfaceSnapState {
   final String? switchTargetSurfaceId;
   final String? switchTargetLabel;
   final int switchableTargetCount;
+
+  /// v0.44 (phase 6): legacy raw candidates for the sparse "无可靠表面" fallback,
+  /// derived from the SAME collected pool (legacy inner/depth/screen ordering,
+  /// cap 12) — the page no longer calls pickCandidatesAt directly. The list is
+  /// empty when there were no raw candidates near the crosshair.
+  final List<ViewerPickCandidate> rawCandidates;
+
+  /// Index of the selected raw fallback candidate (0 when list empty).
+  final int rawCandidateIndex;
+
+  /// Monotonic state revision: incremented on every real recompute/action, kept
+  /// unchanged on the tiny-motion cache hit. Confirm always forces a fresh
+  /// update and rejects a result that is not newer than the rendered revision.
+  final int revision;
+
+  bool get isRawFallbackMode =>
+      mode == SurfaceSnapMode.auto &&
+      options.isEmpty &&
+      !hasReliableSurface &&
+      rawCandidates.isNotEmpty;
+
+  ViewerPickCandidate? get selectedRawCandidate {
+    if (rawCandidates.isEmpty) return null;
+    return rawCandidates[rawCandidateIndex.clamp(0, rawCandidates.length - 1)];
+  }
+
+  /// Copy with another raw fallback selection; increments [revision].
+  SurfaceSnapState withRawSelection(int index) {
+    final i = rawCandidates.isEmpty
+        ? 0
+        : index.clamp(0, rawCandidates.length - 1);
+    return SurfaceSnapState(
+      autoState: autoState,
+      mode: mode,
+      preview: preview,
+      lockedConstraint: lockedConstraint,
+      lockedSurfaceId: lockedSurfaceId,
+      lockedSurfaceLabel: lockedSurfaceLabel,
+      switchTargetSurfaceId: switchTargetSurfaceId,
+      switchTargetLabel: switchTargetLabel,
+      previewIssue: previewIssue,
+      previewErrorMessage: previewErrorMessage,
+      snapNotice: snapNotice,
+      switchableTargetCount: switchableTargetCount,
+      rawCandidates: rawCandidates,
+      rawCandidateIndex: i,
+      revision: revision + 1,
+    );
+  }
 
   // ---- delegated AUTO data ----
   List<SurfacePickOption> get options => autoState.options;
@@ -232,6 +288,73 @@ class SurfaceSnapState {
       'manual=$manualSelectedSurfaceId)';
 }
 
+class _ViewSignature {
+  const _ViewSignature({
+    required this.eye,
+    required this.forward,
+    required this.viewerSize,
+    required this.center,
+    required this.poolRadius,
+    required this.maxPoolCandidates,
+    required this.maxScanPoints,
+    required this.displayPointCount,
+    required this.selectedCount,
+    required this.hasSelection,
+  });
+
+  factory _ViewSignature.capture(
+    PointCloudViewerController c, {
+    required vm.Vector3 eye,
+    required vm.Vector3 forward,
+    required Offset center,
+    required double poolRadius,
+    required int maxPoolCandidates,
+    required int maxScanPoints,
+  }) => _ViewSignature(
+    eye: eye,
+    forward: forward,
+    viewerSize: c.viewerSize,
+    center: center,
+    poolRadius: poolRadius,
+    maxPoolCandidates: maxPoolCandidates,
+    maxScanPoints: maxScanPoints,
+    displayPointCount: c.displayPointCount,
+    selectedCount: c.selectedCount,
+    hasSelection: c.hasSelection,
+  );
+
+  final vm.Vector3 eye;
+  final vm.Vector3 forward;
+  final Size viewerSize;
+  final Offset center;
+  final double poolRadius;
+  final int maxPoolCandidates;
+  final int maxScanPoints;
+  final int displayPointCount;
+  final int selectedCount;
+  final bool hasSelection;
+
+  /// Same data/selection/params and only an imperceptible camera motion:
+  /// eye moved < 0.5 mm and view direction rotated < 0.09°. Such a hit keeps
+  /// the previous preview (hysteresis) without scanning/regrouping; confirm
+  /// always bypasses this cache with force=true.
+  bool nearlySame(_ViewSignature o) {
+    if (viewerSize != o.viewerSize ||
+        center != o.center ||
+        poolRadius != o.poolRadius ||
+        maxPoolCandidates != o.maxPoolCandidates ||
+        maxScanPoints != o.maxScanPoints ||
+        displayPointCount != o.displayPointCount ||
+        selectedCount != o.selectedCount ||
+        hasSelection != o.hasSelection) {
+      return false;
+    }
+    if ((eye - o.eye).length > 0.0005) return false;
+    final dot = forward.dot(o.forward);
+    return dot >= math.cos(0.0016); // ~0.09 degrees
+  }
+}
+
 class _LockedAttempt {
   const _LockedAttempt.preview(SurfaceSnapPreview this.preview, {this.notice})
     : issue = null,
@@ -274,6 +397,11 @@ class SurfaceSnapService {
   String? _switchTargetLabel;
   CameraRay? _lastRay;
   String? _lastActionMessage;
+  List<ViewerPickCandidate> _rawCandidates = const <ViewerPickCandidate>[];
+  int _rawIndex = 0;
+  int? _rawSelectedDisplayIndex;
+  int _revision = 0;
+  _ViewSignature? _lastView;
 
   SurfaceSnapState get state => _state;
   String? get lastActionMessage => _lastActionMessage;
@@ -294,6 +422,10 @@ class SurfaceSnapService {
     _switchTargetLabel = null;
     _lastRay = null;
     _lastActionMessage = null;
+    _rawCandidates = const <ViewerPickCandidate>[];
+    _rawIndex = 0;
+    _rawSelectedDisplayIndex = null;
+    _lastView = null;
     _state = const SurfaceSnapState.empty();
   }
 
@@ -305,26 +437,57 @@ class SurfaceSnapService {
     double poolRadius = 16.0,
     int maxPoolCandidates = 512,
     int maxScanPoints = 500000,
+    bool force = false,
   }) {
     final c = center ?? controller.viewerSize.center(Offset.zero);
+    final eye = controller.cameraWorldPositionSource;
+    final forward = controller.cameraForwardSource;
+    final sig = _ViewSignature.capture(
+      controller,
+      eye: eye,
+      forward: forward,
+      center: c,
+      poolRadius: poolRadius,
+      maxPoolCandidates: maxPoolCandidates,
+      maxScanPoints: maxScanPoints,
+    );
+    // Preview hysteresis: skip the full display scan + grouping + local fit
+    // when nothing but an imperceptible camera jitter changed. Confirm/lock
+    // always pass force=true so no stale preview can ever be committed.
+    if (!force &&
+        _lastView != null &&
+        _lastView!.nearlySame(sig) &&
+        _state.revision > 0) {
+      return _state;
+    }
     final pool = controller.collectPickCandidatesAt(
       c,
       radius: poolRadius,
       maxCandidates: maxPoolCandidates,
       maxScanPoints: maxScanPoints,
     );
-    final eye = controller.cameraWorldPositionSource;
-    final forward = controller.cameraForwardSource;
     final axis = CameraDepthAxis(originSource: eye, forwardSource: forward);
     final ray = CameraRay(originSource: eye, directionSource: forward);
-    return _update(pool, axis, ray);
+    // "换一个" raw selection is preserved only while the view is effectively
+    // unchanged. A significant camera/pivot move resets it to the candidate
+    // nearest the NEW crosshair (index 0) — never keeps a stale old-view
+    // candidate position/index as the target.
+    final preserveRaw = _lastView != null && _lastView!.nearlySame(sig);
+    _lastView = sig;
+    return _update(
+      pool,
+      axis,
+      ray,
+      rawRadius: poolRadius,
+      preserveRawSelection: preserveRaw,
+    );
   }
 
   SurfaceSnapState updateFromCandidates(
     List<ViewerPickCandidate> candidates, {
     required CameraDepthAxis camera,
     CameraRay? ray,
-  }) => _update(candidates, camera, ray);
+  }) => _update(candidates, camera, ray, rawRadius: 16.0);
 
   /// Fixture/dynamic-group entry: use an already computed grouping result.
   SurfaceSnapState updateFromGrouping(
@@ -332,6 +495,9 @@ class SurfaceSnapService {
     CameraRay? ray,
   }) {
     if (ray != null) _lastRay = ray;
+    _rawCandidates = const <ViewerPickCandidate>[];
+    _rawIndex = 0;
+    _rawSelectedDisplayIndex = null;
     _pick.updateFromGrouping(grouping);
     _state = _buildState();
     return _state;
@@ -340,18 +506,98 @@ class SurfaceSnapService {
   SurfaceSnapState _update(
     List<ViewerPickCandidate> candidates,
     CameraDepthAxis camera,
-    CameraRay? ray,
-  ) {
+    CameraRay? ray, {
+    required double rawRadius,
+    bool preserveRawSelection = true,
+  }) {
     if (ray != null) _lastRay = ray;
+    _rebuildRawCandidates(
+      candidates,
+      rawRadius,
+      preserveSelection: preserveRawSelection,
+    );
     _pick.updateFromCandidates(candidates, camera: camera);
     _state = _buildState();
     return _state;
+  }
+
+  /// Legacy raw fallback ordering (same as the old pickCandidatesAt): inner
+  /// radius (min(6px, 0.4×radius)) first by depth then screen distance, then
+  /// screen distance then depth; cap 12. Built from the SAME pool as grouping —
+  /// one full-display scan per real refresh, not two.
+  void _rebuildRawCandidates(
+    List<ViewerPickCandidate> pool,
+    double radius, {
+    required bool preserveSelection,
+  }) {
+    final r = radius.isFinite ? radius.clamp(1.0, 200.0).toDouble() : 16.0;
+    final innerR = math.min(6.0, 0.4 * r);
+    final sorted = List<ViewerPickCandidate>.of(pool);
+    sorted.sort((a, b) {
+      final ai = a.screenDistance <= innerR;
+      final bi = b.screenDistance <= innerR;
+      if (ai != bi) return ai ? -1 : 1;
+      if (ai) {
+        final d = a.depth.compareTo(b.depth);
+        if (d != 0) return d;
+        return a.screenDistance.compareTo(b.screenDistance);
+      }
+      final sd = a.screenDistance.compareTo(b.screenDistance);
+      if (sd != 0) return sd;
+      return a.depth.compareTo(b.depth);
+    });
+    final take = math.min(12, sorted.length);
+    _rawCandidates = List<ViewerPickCandidate>.unmodifiable(sorted.take(take));
+    if (_rawCandidates.isEmpty) {
+      _rawIndex = 0;
+      _rawSelectedDisplayIndex = null;
+      return;
+    }
+    final prevId = preserveSelection ? _rawSelectedDisplayIndex : null;
+    var idx = prevId == null
+        ? 0
+        : _rawCandidates.indexWhere((c) => c.displayIndex == prevId);
+    if (idx < 0) idx = 0;
+    _rawIndex = idx;
+    _rawSelectedDisplayIndex = _rawCandidates[idx].displayIndex;
+  }
+
+  // ---- raw fallback candidate selection (only in AUTO no-reliable mode) ----
+
+  bool selectNextRawCandidate() => _stepRaw(1);
+  bool selectPreviousRawCandidate() => _stepRaw(-1);
+
+  bool selectRawCandidate(int index) {
+    if (_rawCandidates.isEmpty) return false;
+    if (_mode != SurfaceSnapMode.auto || _pick.state.options.isNotEmpty) {
+      return false;
+    }
+    final i = index.clamp(0, _rawCandidates.length - 1);
+    _rawIndex = i;
+    _rawSelectedDisplayIndex = _rawCandidates[i].displayIndex;
+    _state = _state.withRawSelection(i);
+    _revision = _state.revision;
+    return true;
+  }
+
+  bool _stepRaw(int delta) {
+    if (_rawCandidates.isEmpty) return false;
+    if (_mode != SurfaceSnapMode.auto || _pick.state.options.isNotEmpty) {
+      return false;
+    }
+    final n = _rawCandidates.length;
+    final next = (_rawIndex + delta + n) % n;
+    return selectRawCandidate(next);
   }
 
   /// Recompute the whole state from the phase-3 options/auto data + the current
   /// mode/lock/pending switch + latest camera ray.
   SurfaceSnapState _buildState() {
     final auto = _pick.state;
+    final rev = ++_revision;
+    final rawIdx = _rawCandidates.isEmpty
+        ? 0
+        : _rawIndex.clamp(0, _rawCandidates.length - 1);
     if (_mode == SurfaceSnapMode.locked) {
       final constraint = _lockConstraint;
       if (constraint == null) {
@@ -384,6 +630,9 @@ class SurfaceSnapService {
             auto.options,
             constraint.memberDisplayIndices,
           ),
+          rawCandidates: _rawCandidates,
+          rawCandidateIndex: rawIdx,
+          revision: rev,
         );
       }
     }
@@ -435,6 +684,9 @@ class SurfaceSnapService {
           auto.options,
           _pendingSwitchSurface?.displayIndices.toSet(),
         ),
+        rawCandidates: _rawCandidates,
+        rawCandidateIndex: rawIdx,
+        revision: rev,
       );
     }
     // AUTO
@@ -458,6 +710,9 @@ class SurfaceSnapService {
       previewErrorMessage: preview == null && auto.options.isEmpty
           ? SurfacePreviewIssue.noReliableSurface.label
           : null,
+      rawCandidates: _rawCandidates,
+      rawCandidateIndex: rawIdx,
+      revision: rev,
     );
   }
 
