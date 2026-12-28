@@ -699,3 +699,33 @@ v0.38 最近一次验证（本地）：`flutter test --no-pub` → **483 tests a
 - 新增 32 项：service 13、result 5、quality 2、candidate +2、collector/facade 10；全量 **548 pass**；analyze clean；format 138。
 - 未接入页面/确认/HUD；无表面锁定 UI；无平面拟合/RANSAC（kind=unknown、planeResidual=null）。
 - 1D 深度空档对“倾斜且深度范围重叠的两平行面”不保证分开；孤立噪点可成低质量小组；collector cap 优先近 screenDistance，极大候选时可能优先前层；scan budget 可能漏稀疏点；未真机。
+
+
+---
+
+## 20. v0.41 第三阶段：Auto Surface Snap 自动推荐 + 人工表面切换
+
+> 状态：已接入 PCD 查看器测量选点（点选类工具）；**未实现正式锁定**（`SurfacePickState.isLocked` 恒为 `false`）；未改测量草稿结构/工具业务；P2 特征、原始 `ViewerPickCandidate`、旧原始点回退保留。证据：[p2-22-auto-surface-snap](../docs/evidence/phase2/p2-22-auto-surface-snap/README.md)。
+
+### 20.1 交互状态（统一由 `SurfacePickService` 提供）
+
+| 字段/概念 | 含义 |
+|---|---|
+| `autoRecommendedSurfaceId` | 当前自动推荐（每次候选更新重算；与人工选择独立保留） |
+| `manualSelectedSurfaceId` | 当前人工切换选择（null=未人工切；`next/prev/selectSurface` 设置；`clearManualSelection`/`自动` 清空） |
+| `isLocked` | 当前是否锁定表面 —— 阶段 3 **恒 false**（字段/状态已预留，无锁定 UI/方法） |
+| `activeSurfaceId` | `manual ?? auto`；实际预览/确认所用的表面 |
+| `origin` | `none` / `auto` / `manual` |
+| `activeIndex` / `validSurfaceCount` / `canSwitch` | HUD `表面 activeIndex+1/N`；`canSwitch = valid>1`（单面不显示切换器；≤1 有效清 manual） |
+| `activeOption.snapResult` | 选点服务的最终候选：`GeometricPickResult`（无 model→surfacePoint=该面 anchor 原始点；附 PlaneModel/SurfaceModel→投影，PlaneModel=planeProjection，residual=anchor→投影距离） |
+| `SurfacePickEvaluation` | 每组：depth/support/continuity/clusterQuality/fitQuality?/frontness?/score?/rejectionReasons |
+
+- **有效性（噪点/弱组过滤）**：support ≥ max(6, ceil(5%×分析候选))；continuity ≥ .5（组内成员在 phase-2 clusterRadius 内邻居数 cap4/4 的均值）；clusterQuality ≥ .30；若有 planeResidualMeters → fitQuality=clamp(1−residual/.05) ≥ .2。不满足者仅留在 `evaluations`（带原因），不进入 `options`，不会被自动推荐。
+- **自动推荐**：`frontness=1−(d−minValidDepth)/max(depthSpan, spacing, .01)`；`supportScore=clamp(support/(3×minSupport),0,1)`；`score=Σ(factor×weight)/Σ可用weight`（depth .40/support .20/continuity .15/cluster .15/fit .10，fit 不可用不计）；auto=最高分，tie-break frontness→support→近 depth→id。→ 默认倾向最前有效面，但同深度/接近深度时支持、连续性、质量可决定（不是单纯按代表性深度排序）。
+- **表面顺序**：`options` 仅有效面，按 representativeDepth 升序（同深度 score↓/support↓/id↑）；UI 仅读此顺序，不自行排序。
+- **人工切换**：`selectNextSurface` / `selectPreviousSurface`（循环）；`selectSurface(id)`；`clearManualSelection`（HUD `自动`）。切换只更新 service state；页面 setState 后主屏/雷达/俯侧小屏即时刷新，不重算分组。
+- **动态候选组**：自动每次重算（前表面消失→后移；仅噪点/空→auto=null/options 空，不随意选）；人工按**成员 displayIndex 重叠**跟随（新有效组保留旧手动成员 ≥50% → 跟到新 ID/新序号，即使层/ID 重排；旧面消失、变无效或 valid≤1 → 清 manual 回 auto/ none）。
+- **确认语义**：`选点` 顺序：特征选择（旧）→ 表面模式（fresh `updateFromController` 后取 `snapResult.position` → 原 `_addMeasurePoint` 草稿/重复/完成/记录逻辑）→ 无可靠表面回退旧 fresh 原始点候选。锚点 = 当前表面成员中 screenDistance 最小（再 legacy depth/displayIndex）。
+- **回退**：无可靠表面但有原始候选 → HUD 仍 `候选 i/N` + 持久 note `无可靠表面`；旧 `换一个`、辅助小屏、`选点` raw 保留；不冒充表面。空候选→`未对准`。表面模式 HUD：`表面 i/N`（auto）/`表面 i/N · 手动`（manual）；切换器仅 valid>1；manual 时 `自动`。
+- **UI**：主屏 overlay 青色表面成员点（≤160 采样）+ snap 环/`表面 i/N` 标签 + 雷达表面成员（≤56+anchor 强制包含）；俯/侧小屏当前成员青环、其它有效面 snap 橙环；十字/雷达/小屏/特征胶囊/选区/选点 FAB 全部保留；P2 特征激活优先，表面切换器隐藏；回准星恢复表面模式。快速点击仍旧 raw 快捷点（非表面）。
+- **测试**：`surface_pick_service_test.dart` 13 项 + `pcd_measure_test.dart` v0.41 3 项（含 1.3× 双面切换、确认跟随表面 0.600m、单面无切换、无可靠提示+raw 回退）；全量 **564 pass**、analyze clean、format 140。限制：未锁定/无平面拟合/分组在刷新时同步运行（未真机性能重测）/倾斜且深度重叠双面不保证分离。

@@ -31,6 +31,9 @@ class PcdMeasureOverlay extends StatelessWidget {
     required this.flyMode,
     required this.showPicker,
     this.sectionPreview,
+    this.surfacePreviewSources = const <vm.Vector3>[],
+    this.surfaceSnapSource,
+    this.surfaceLabel,
   });
 
   final PointCloudViewerController controller;
@@ -46,6 +49,13 @@ class PcdMeasureOverlay extends StatelessWidget {
   /// horizontal and section show only their records/preview.
   final bool showPicker;
   final SectionMeasurement? sectionPreview;
+
+  /// v0.41 Auto Surface Snap preview: members of the active surface (drawn as
+  /// cyan dots), the final snap position (ring/label) and its HUD label.
+  /// Empty sources = legacy raw-candidate / P2 feature mode (unchanged).
+  final List<vm.Vector3> surfacePreviewSources;
+  final vm.Vector3? surfaceSnapSource;
+  final String? surfaceLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -68,6 +78,9 @@ class PcdMeasureOverlay extends StatelessWidget {
             flyMode: flyMode,
             showPicker: showPicker,
             sectionPreview: sectionPreview,
+            surfacePreviewSources: surfacePreviewSources,
+            surfaceSnapSource: surfaceSnapSource,
+            surfaceLabel: surfaceLabel,
           ),
           child: const SizedBox.expand(),
         ),
@@ -87,6 +100,9 @@ class _MeasureOverlayPainter extends CustomPainter {
     required this.flyMode,
     required this.showPicker,
     required this.sectionPreview,
+    required this.surfacePreviewSources,
+    required this.surfaceSnapSource,
+    required this.surfaceLabel,
   });
 
   final PointCloudViewerController controller;
@@ -98,6 +114,9 @@ class _MeasureOverlayPainter extends CustomPainter {
   final bool flyMode;
   final bool showPicker;
   final SectionMeasurement? sectionPreview;
+  final List<vm.Vector3> surfacePreviewSources;
+  final vm.Vector3? surfaceSnapSource;
+  final String? surfaceLabel;
 
   static const Color _cyan = kMeasureAccent;
   static const Color _draftColor = kMeasureDraft;
@@ -385,9 +404,10 @@ class _MeasureOverlayPainter extends CustomPainter {
     }
 
     final cand = showPicker ? _activeCandidate() : null;
-    final cp = cand == null
+    final pickSource = surfaceSnapSource ?? cand?.sourcePosition;
+    final cp = pickSource == null
         ? null
-        : (_project(cand.sourcePosition) ?? cand.screenPosition);
+        : (_project(pickSource) ?? cand?.screenPosition);
 
     // Draft markers/preview for the active point-picking tool.
     if (draft.isNotEmpty) {
@@ -395,10 +415,10 @@ class _MeasureOverlayPainter extends CustomPainter {
         final first = _project(draft.first);
         if (first != null) {
           _marker(canvas, first, _draftColor, text: '1');
-          if (cand != null && cp != null) {
+          if (pickSource != null && cp != null) {
             final preview = measurePointPair(
               draft.first,
-              cand.sourcePosition,
+              pickSource,
               up: controller.upSource,
             );
             canvas.drawLine(
@@ -433,7 +453,7 @@ class _MeasureOverlayPainter extends CustomPainter {
         for (var i = 1; i < projected.length; i++) {
           canvas.drawLine(projected[i - 1], projected[i], pathPaint);
         }
-        if (cand != null && cp != null) {
+        if (pickSource != null && cp != null) {
           if (projected.isNotEmpty) {
             canvas.drawLine(
               projected.last,
@@ -444,11 +464,7 @@ class _MeasureOverlayPainter extends CustomPainter {
             );
           }
           if (tool == MeasureTool.angle && draft.length == 2) {
-            final preview = measureAngle(
-              draft[0],
-              draft[1],
-              cand.sourcePosition,
-            );
+            final preview = measureAngle(draft[0], draft[1], pickSource);
             if (!preview.isDegenerate) {
               _label(
                 canvas,
@@ -460,7 +476,7 @@ class _MeasureOverlayPainter extends CustomPainter {
           } else if (tool == MeasureTool.area && draft.length >= 2) {
             final preview = measurePolygonArea(<vm.Vector3>[
               ...draft,
-              cand.sourcePosition,
+              pickSource,
             ], up: controller.upSource);
             if (!preview.isDegenerate) {
               _label(
@@ -477,7 +493,19 @@ class _MeasureOverlayPainter extends CustomPainter {
 
     if (!showPicker) return;
 
-    if (cand != null && cp != null) {
+    // v0.41 active surface preview: cyan dots for surface members, then the
+    // snap ring/label. (Empty in legacy raw / P2 feature mode.)
+    if (surfacePreviewSources.isNotEmpty) {
+      final stride = math.max(1, (surfacePreviewSources.length / 160).ceil());
+      final p = Paint()..color = _cyan.withValues(alpha: 0.75);
+      for (var i = 0; i < surfacePreviewSources.length; i += stride) {
+        final s = _project(surfacePreviewSources[i]);
+        if (s == null) continue;
+        canvas.drawCircle(s, 2.2, p);
+      }
+    }
+
+    if (pickSource != null && cp != null) {
       if ((cp - center).distance > 2.2) {
         canvas.drawLine(
           center,
@@ -508,9 +536,12 @@ class _MeasureOverlayPainter extends CustomPainter {
           ..strokeWidth = 2
           ..color = _cyan,
       );
+      if (surfaceLabel != null) {
+        _label(canvas, cp + const Offset(0, -27), surfaceLabel!, _cyan);
+      }
     }
 
-    final crossColor = cand != null
+    final crossColor = cand != null || surfaceSnapSource != null
         ? _cyan
         : (flyMode ? Colors.white : const Color(0xFFCBD5E1));
     void cross(Paint paint) {
@@ -578,7 +609,18 @@ class _MeasureOverlayPainter extends CustomPainter {
         ..strokeWidth = 1;
       canvas.drawLine(Offset(lc.dx - r, lc.dy), Offset(lc.dx + r, lc.dy), grid);
       canvas.drawLine(Offset(lc.dx, lc.dy - r), Offset(lc.dx, lc.dy + r), grid);
-      for (final c in candidates) {
+      // Radar keeps all legacy candidates; for large surface member lists it
+      // samples to <=56 dots and always includes the active anchor.
+      final radarStep = candidates.length > 56
+          ? (candidates.length / 56).ceil()
+          : 1;
+      final radarList = <ViewerPickCandidate>[
+        for (var i = 0; i < candidates.length; i += radarStep) candidates[i],
+      ];
+      if (cand != null && !radarList.any((c) => identical(c, cand))) {
+        radarList.add(cand);
+      }
+      for (final c in radarList) {
         final cScreen = _project(c.sourcePosition) ?? c.screenPosition;
         var p = lc + (cScreen - center) * 3.2;
         final off = p - lc;
@@ -1320,12 +1362,17 @@ class PcdMeasureStatusPill extends StatelessWidget {
     required this.candidateText,
     required this.hasCandidate,
     this.hint,
+    this.note,
   });
 
   final String stepText;
   final String candidateText;
   final bool hasCandidate;
   final String? hint;
+
+  /// v0.41 persistent state note (e.g. `无可靠表面` while raw fallback picking
+  /// continues). Displayed under the pill; separate from transient [hint].
+  final String? note;
 
   @override
   Widget build(BuildContext context) {
@@ -1375,6 +1422,26 @@ class PcdMeasureStatusPill extends StatelessWidget {
             ],
           ),
         ),
+        if (note != null) ...<Widget>[
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: const Color(0xCC0B1220),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+            ),
+            child: Text(
+              note!,
+              key: const ValueKey<String>('measure-surface-note'),
+              style: const TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.white70,
+              ),
+            ),
+          ),
+        ],
         if (hint != null) ...<Widget>[
           const SizedBox(height: 4),
           Container(
@@ -1564,6 +1631,54 @@ class PcdMeasureCycleButton extends StatelessWidget {
               Icons.swap_horiz_rounded,
               size: 21,
               color: CaptureColors.primary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// v0.41 surface switcher circular button (prev/next). Keys are put on the
+/// InkWell via [buttonKey] so tests can tap `measure-surface-prev/next`.
+class PcdSurfaceSwitchButton extends StatelessWidget {
+  const PcdSurfaceSwitchButton({
+    super.key,
+    required this.buttonKey,
+    required this.icon,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  final Key buttonKey;
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: Material(
+        color: enabled
+            ? const Color(0xF2FFFFFF)
+            : const Color(0xCCFFFFFF).withValues(alpha: 0.6),
+        shape: const CircleBorder(),
+        elevation: 1,
+        shadowColor: Colors.black.withValues(alpha: 0.35),
+        child: InkWell(
+          key: buttonKey,
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(
+              icon,
+              size: 21,
+              color: enabled ? CaptureColors.primary : Colors.black38,
             ),
           ),
         ),

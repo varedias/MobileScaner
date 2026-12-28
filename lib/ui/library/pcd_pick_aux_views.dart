@@ -77,6 +77,7 @@ class PcdPickAuxViews extends StatefulWidget {
     required this.otherCandidates,
     this.features = const <PickFeature>[],
     this.activeFeature,
+    this.highlightedSurfaceSources = const <vm.Vector3>[],
     this.halfExtent = 0.8,
   });
 
@@ -87,6 +88,10 @@ class PcdPickAuxViews extends StatefulWidget {
   final List<vm.Vector3> otherCandidates;
   final List<PickFeature> features;
   final PickFeature? activeFeature;
+
+  /// Optional v0.41 surface preview: source positions of the active surface's
+  /// members; drawn as cyan rings inside the local ±halfExtent window.
+  final List<vm.Vector3> highlightedSurfaceSources;
   final double halfExtent;
 
   @override
@@ -100,6 +105,8 @@ class _PcdPickAuxViewsState extends State<PcdPickAuxViews> {
   List<Offset> _sideOthers = const <Offset>[];
   List<({Offset top, Offset side, PickFeature feature})> _featureOffsets =
       const [];
+  List<Offset> _topSurface = const <Offset>[];
+  List<Offset> _sideSurface = const <Offset>[];
   late vm.Vector3 _up;
   late vm.Vector3 _e1;
   late vm.Vector3 _e2;
@@ -125,6 +132,7 @@ class _PcdPickAuxViewsState extends State<PcdPickAuxViews> {
       widget.halfExtent,
       identityHashCode(widget.otherCandidates),
       identityHashCode(widget.features),
+      identityHashCode(widget.highlightedSurfaceSources),
     );
     if (key != _cacheKey) _rebuild();
   }
@@ -169,6 +177,16 @@ class _PcdPickAuxViewsState extends State<PcdPickAuxViews> {
           feature: f,
         ),
     ];
+    _topSurface = <Offset>[
+      for (final p in widget.highlightedSurfaceSources)
+        if ((p.dot(e1) - _uc).abs() <= r && (p.dot(e2) - _vc).abs() <= r)
+          Offset(p.dot(e1) - _uc, p.dot(e2) - _vc),
+    ];
+    _sideSurface = <Offset>[
+      for (final p in widget.highlightedSurfaceSources)
+        if ((p.dot(e1) - _uc).abs() <= r && (p.dot(up) - _hc).abs() <= r)
+          Offset(p.dot(e1) - _uc, p.dot(up) - _hc),
+    ];
     _cacheKey = Object.hash(
       identityHashCode(widget.points),
       widget.center.x,
@@ -177,6 +195,7 @@ class _PcdPickAuxViewsState extends State<PcdPickAuxViews> {
       widget.halfExtent,
       identityHashCode(widget.otherCandidates),
       identityHashCode(widget.features),
+      identityHashCode(widget.highlightedSurfaceSources),
     );
   }
 
@@ -209,6 +228,7 @@ class _PcdPickAuxViewsState extends State<PcdPickAuxViews> {
             others: _topOthers,
             features: _featureOffsets,
             activeFeature: widget.activeFeature,
+            surface: _topSurface,
             topView: true,
             halfExtent: widget.halfExtent,
             e1: _e1,
@@ -224,6 +244,7 @@ class _PcdPickAuxViewsState extends State<PcdPickAuxViews> {
             others: _sideOthers,
             features: _featureOffsets,
             activeFeature: widget.activeFeature,
+            surface: _sideSurface,
             topView: false,
             halfExtent: widget.halfExtent,
             e1: _e1,
@@ -245,6 +266,7 @@ class _AuxPanel extends StatelessWidget {
     required this.others,
     required this.features,
     required this.activeFeature,
+    required this.surface,
     required this.topView,
     required this.halfExtent,
     required this.e1,
@@ -258,6 +280,7 @@ class _AuxPanel extends StatelessWidget {
   final List<Offset> others;
   final List<({Offset top, Offset side, PickFeature feature})> features;
   final PickFeature? activeFeature;
+  final List<Offset> surface;
   final bool topView;
   final double halfExtent;
   final vm.Vector3 e1;
@@ -284,6 +307,7 @@ class _AuxPanel extends StatelessWidget {
                 others: others,
                 features: features,
                 activeFeature: activeFeature,
+                surface: surface,
                 topView: topView,
                 halfExtent: halfExtent,
               ),
@@ -325,6 +349,7 @@ class _AuxPainter extends CustomPainter {
     required this.others,
     required this.features,
     required this.activeFeature,
+    required this.surface,
     required this.topView,
     required this.halfExtent,
   });
@@ -333,6 +358,7 @@ class _AuxPainter extends CustomPainter {
   final List<Offset> others;
   final List<({Offset top, Offset side, PickFeature feature})> features;
   final PickFeature? activeFeature;
+  final List<Offset> surface;
   final bool topView;
   final double halfExtent;
 
@@ -383,6 +409,20 @@ class _AuxPainter extends CustomPainter {
         ..strokeWidth = 1.6
         ..strokeCap = StrokeCap.round,
     );
+    // v0.41 active surface preview: cyan rings over the active surface's
+    // members inside the local window (other surfaces remain orange rings).
+    for (final local in surface) {
+      final p = _toScreen(local, size);
+      canvas.drawCircle(p, 4.2, Paint()..color = const Color(0xE60B1220));
+      canvas.drawCircle(
+        p,
+        3.2,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = _kAccent.withValues(alpha: 0.95),
+      );
+    }
     // Feature candidates (amber diamonds; active one cyan & larger).
     for (final f in features) {
       final local = topView ? f.top : f.side;

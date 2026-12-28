@@ -11,6 +11,7 @@ import '../../measure/g1_geometry.dart';
 import '../../measure/measure_geometry.dart';
 import '../../measure/measurement_models.dart';
 import '../../measure/pick_features.dart';
+import '../../picking/picking.dart';
 import '../../viewer/first_person_camera.dart';
 import '../../viewer/pcd_file_parser.dart';
 import '../../viewer/point_cloud_viewer.dart';
@@ -176,6 +177,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   int _featureCursor = -1;
   List<ViewerPickCandidate> _measureCandidates = const <ViewerPickCandidate>[];
   int _measureCandidateIndex = 0;
+  // v0.41 Auto Surface Snap: unified recommendation/manual-switch state. The
+  // UI only reads this service's state/order — it never sorts surfaces itself.
+  final SurfacePickService _surfacePickService = SurfacePickService();
   String? _measureHint;
   Timer? _measurePickTimer;
   Timer? _measureFlyHoldTimer;
@@ -262,6 +266,18 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       radius: _measureSnapRadius.toDouble(),
       maxCandidates: 12,
     );
+    if (_measurePickerActive) {
+      // Auto Surface Snap: same crosshair centre / snap radius; pool is not
+      // pre-truncated to 12. Service owns grouping, ordering, auto & manual
+      // reconciliation; UI only reads its state below.
+      _surfacePickService.updateFromController(
+        _viewer,
+        center: size.center(Offset.zero),
+        poolRadius: _measureSnapRadius.toDouble(),
+        maxPoolCandidates: 512,
+        maxScanPoints: 500000,
+      );
+    }
     if (!mounted || !_measuring) return;
     setState(() {
       _measureCandidates = list;
@@ -296,6 +312,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _sectionAxis = 'X';
       _sectionThickness = 0.05;
       _resetFeatureState();
+      _resetSurfacePick();
       _auxRangePoints = const <vm.Vector3>[];
       _auxRangeKey = null;
       _measureDraft.clear();
@@ -330,6 +347,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _activeTool = MeasureTool.length;
       _sectionPreview = null;
       _resetFeatureState();
+      _resetSurfacePick();
       _auxRangePoints = const <vm.Vector3>[];
       _auxRangeKey = null;
       _measureDraft.clear();
@@ -377,8 +395,38 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     }
   }
 
+  SurfacePickState get _surfaceState => _surfacePickService.state;
+
+  /// True only when Auto Surface Snap governs the pick (point-picking tool, no
+  /// P2 feature override, and at least one reliable valid surface).
+  bool get _surfacePreview =>
+      _measurePickerActive &&
+      _featurePick == null &&
+      _surfaceState.hasReliableSurface &&
+      _surfaceState.activeOption != null;
+
+  SurfacePickOption? get _activeSurfaceOption =>
+      _surfacePreview ? _surfaceState.activeOption : null;
+
+  String get _surfaceHudLabel {
+    final st = _surfaceState;
+    if (!st.hasReliableSurface || st.activeIndex < 0) return '';
+    final base = '表面 ${st.activeIndex + 1}/${st.validSurfaceCount}';
+    return st.isManualOverride ? '$base · 手动' : base;
+  }
+
+  /// Persistent note when raw fallback is active because no reliable surface
+  /// exists (empty raw candidate area keeps legacy `未对准`).
+  String? get _surfaceNote {
+    if (!_measurePickerActive || _featurePick != null) return null;
+    if (_surfaceState.hasReliableSurface) return null;
+    if (_measureCandidates.isEmpty) return null;
+    return '无可靠表面';
+  }
+
   String get _measureCandidateLabel {
     if (_featurePick != null) return '特征 · ${_featurePick!.label}';
+    if (_surfacePreview) return _surfaceHudLabel;
     if (_measureCandidates.isEmpty) return '未对准';
     final i = _measureCandidateIndex.clamp(0, _measureCandidates.length - 1);
     return '候选 ${i + 1}/${_measureCandidates.length}';
@@ -389,12 +437,45 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _cycleFeaturePick();
       return;
     }
+    if (_surfacePreview) {
+      _selectNextSurface();
+      return;
+    }
     if (_measureCandidates.length <= 1) return;
     setState(() {
       _measureCandidateIndex =
           (_measureCandidateIndex + 1) % _measureCandidates.length;
       _measureHint = null;
     });
+  }
+
+  // v0.41 manual surface switching: all order/next/prev logic is owned by
+  // SurfacePickService; these handlers only call it and rebuild.
+  void _selectNextSurface() {
+    if (!_measuring || !_measurePickerActive || _featurePick != null) return;
+    if (!_surfacePickService.selectNextSurface()) return;
+    setState(() => _measureHint = null);
+  }
+
+  void _selectPreviousSurface() {
+    if (!_measuring || !_measurePickerActive || _featurePick != null) return;
+    if (!_surfacePickService.selectPreviousSurface()) return;
+    setState(() => _measureHint = null);
+  }
+
+  void _clearManualSurfaceSelection() {
+    if (!_measuring || !_measurePickerActive || _featurePick != null) return;
+    if (!_surfacePickService.clearManualSelection()) return;
+    setState(() => _measureHint = null);
+  }
+
+  void _resetSurfacePick() => _surfacePickService.reset();
+
+  int _surfaceAnchorIndex(SurfacePickOption option) {
+    final idx = option.surface.rawCandidates.indexWhere(
+      (c) => identical(c, option.anchor),
+    );
+    return idx < 0 ? 0 : idx;
   }
 
   void _cycleMeasureSnap() {
@@ -554,6 +635,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _measureCandidateIndex = 0;
       _sectionPreview = null;
       _resetFeatureState();
+      _resetSurfacePick();
       _auxRangePoints = const <vm.Vector3>[];
       _auxRangeKey = null;
     });
@@ -580,6 +662,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _measureHint = null;
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
+      _resetSurfacePick();
     });
     _scheduleMeasureCandidates(immediate: true);
   }
@@ -590,6 +673,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _heightBaseMode = mode;
       _measureDraft.clear();
       _measureHint = null;
+      _resetSurfacePick();
       if (mode == HeightBaseMode.horizontal) _heightBaseOverride = null;
     });
     _scheduleMeasureCandidates(immediate: true);
@@ -860,6 +944,28 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       }
       _scheduleMeasureCandidates(immediate: true);
       return;
+    }
+    // v0.41 Auto Surface Snap: when reliable surfaces exist, confirm the snap
+    // target supplied by the unified SurfacePickService after a fresh update
+    // (so the confirmed position matches the latest grouping / manual choice).
+    // No reliable surface → fall through to the legacy fresh raw-point query.
+    if (_measurePickerActive) {
+      final s = _viewer.viewerSize;
+      if (s.width > 0 && s.height > 0) {
+        final freshSurfaceState = _surfacePickService.updateFromController(
+          _viewer,
+          center: s.center(Offset.zero),
+          poolRadius: _measureSnapRadius.toDouble(),
+          maxPoolCandidates: 512,
+          maxScanPoints: 500000,
+        );
+        final snap = freshSurfaceState.snapResult;
+        if (freshSurfaceState.hasReliableSurface && snap != null) {
+          _addMeasurePoint(snap.position);
+          _scheduleMeasureCandidates(immediate: true);
+          return;
+        }
+      }
     }
     final size = _viewer.viewerSize;
     if (size.width <= 0 || size.height <= 0) {
@@ -1146,6 +1252,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _measureRegionAction() {
     if (!_measuring) return;
     if (_featurePick != null) _resetFeatureState();
+    _resetSurfacePick();
     if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
       _cancelMeasureRegionSelection();
       return;
@@ -1166,6 +1273,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _clearMeasureRegion() {
     if (!_measuring) return;
     if (_featurePick != null) _resetFeatureState();
+    _resetSurfacePick();
     if (_viewer.hasSelection ||
         _viewer.selectionModeEnabled ||
         _viewer.isSelectingRegion) {
@@ -1181,6 +1289,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _cancelMeasureRegionSelection() {
     if (!_measuring) return;
     if (_featurePick != null) _resetFeatureState();
+    _resetSurfacePick();
     if (_viewer.selectionModeEnabled || _viewer.isSelectingRegion) {
       _viewer.cancelSelectionMode();
     }
@@ -1604,11 +1713,26 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 tool: _activeTool,
                                 draft: _measureDraft,
                                 records: _measureRecords,
-                                candidates: _measureCandidates,
-                                candidateIndex: _measureCandidateIndex,
+                                candidates: _activeSurfaceOption != null
+                                    ? _activeSurfaceOption!
+                                          .surface
+                                          .rawCandidates
+                                    : _measureCandidates,
+                                candidateIndex: _activeSurfaceOption != null
+                                    ? _surfaceAnchorIndex(_activeSurfaceOption!)
+                                    : _measureCandidateIndex,
                                 flyMode: _measureFly,
                                 showPicker: _measurePickerActive,
                                 sectionPreview: _sectionPreview,
+                                surfacePreviewSources:
+                                    _activeSurfaceOption != null
+                                    ? _activeSurfaceOption!.surface.sourcePoints
+                                    : const <vm.Vector3>[],
+                                surfaceSnapSource:
+                                    _activeSurfaceOption?.snapPosition,
+                                surfaceLabel: _activeSurfaceOption != null
+                                    ? _surfaceHudLabel
+                                    : null,
                               ),
                             if (_measuring && _measureFly && !_measureSelecting)
                               PcdMeasureFlyControls(
@@ -1653,8 +1777,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                             : '',
                                         hasCandidate:
                                             _measurePickerActive &&
-                                            _measureCandidates.isNotEmpty,
+                                            (_surfacePreview ||
+                                                _featurePick != null ||
+                                                _measureCandidates.isNotEmpty),
                                         hint: _measureHint,
+                                        note: _surfaceNote,
                                       ),
                                       if (_measureFly) ...<Widget>[
                                         const SizedBox(height: 5),
@@ -1708,11 +1835,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onPressed: _calculateActiveTool,
                                   ),
                                 ),
-                              // v0.38: 俯/侧 两个小辅助视图放在底部中央（D-pad 右侧、
-                              // 选点 FAB 左侧，不遮挡主 3D 准星/十字）。显示当前候选 ±0.8m
-                              // 局部俯视/侧视；其它候选橙色、特征菱形；只读不拦截手势。
+                              // v0.38/0.41: 俯/侧 两个小辅助视图留在底部中央。表面
+                              // 预览模式：中心=当前表面 snap 点；青色环=当前表面成员；
+                              // 橙环=其它有效表面的 snap 点；特征菱形/回退原始候选不变。
                               if (_measurePickerActive &&
-                                  _measureCandidates.isNotEmpty)
+                                  (_surfacePreview ||
+                                      _measureCandidates.isNotEmpty))
                                 Positioned(
                                   left: 0,
                                   right: 0,
@@ -1720,6 +1848,26 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   child: Center(
                                     child: Builder(
                                       builder: (_) {
+                                        final opt = _activeSurfaceOption;
+                                        if (opt != null) {
+                                          final st = _surfaceState;
+                                          return PcdPickAuxViews(
+                                            points: _getAuxRange(),
+                                            up: _viewer.upSource,
+                                            center: opt.snapPosition,
+                                            otherCandidates: <vm.Vector3>[
+                                              for (final o in st.options)
+                                                if (o.surface.id !=
+                                                    opt.surface.id)
+                                                  o.snapPosition,
+                                            ],
+                                            features: _pickFeatures,
+                                            activeFeature: _featurePick,
+                                            highlightedSurfaceSources:
+                                                opt.surface.sourcePoints,
+                                            halfExtent: 0.8,
+                                          );
+                                        }
                                         final activeIdx = _measureCandidateIndex
                                             .clamp(
                                               0,
@@ -1769,14 +1917,66 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onPressed: _finishAreaMeasurement,
                                   ),
                                 ),
+                              // Legacy raw-candidate / P2 feature cycling stays
+                              // only outside reliable-surface mode.
                               if (_measurePickerActive &&
-                                  (_measureCandidates.length > 1 ||
-                                      _featurePick != null))
+                                  (_featurePick != null ||
+                                      (!_surfacePreview &&
+                                          _measureCandidates.length > 1)))
                                 Positioned(
                                   right: 90,
                                   bottom: 22,
                                   child: PcdMeasureCycleButton(
                                     onTap: _cycleMeasureCandidate,
+                                  ),
+                                ),
+                              // v0.41 surface switcher: prev/next are SurfaceCandidate
+                              // steps supplied by SurfacePickService (UI never sorts).
+                              // Shown only with >1 valid surfaces; manual choice also
+                              // exposes a compact 自动 (back to auto) pill.
+                              if (_surfacePreview &&
+                                  _surfaceState.validSurfaceCount > 1)
+                                Positioned(
+                                  right: 90,
+                                  bottom: 22,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      PcdSurfaceSwitchButton(
+                                        buttonKey: const ValueKey<String>(
+                                          'measure-surface-prev',
+                                        ),
+                                        icon: Icons.chevron_left_rounded,
+                                        semanticLabel: '上一个表面',
+                                        onTap: _selectPreviousSurface,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      PcdSurfaceSwitchButton(
+                                        buttonKey: const ValueKey<String>(
+                                          'measure-surface-next',
+                                        ),
+                                        icon: Icons.chevron_right_rounded,
+                                        semanticLabel: '下一个表面',
+                                        onTap: _selectNextSurface,
+                                      ),
+                                      if (_surfaceState
+                                          .isManualOverride) ...<Widget>[
+                                        const SizedBox(width: 6),
+                                        CapturePillButton(
+                                          key: const ValueKey<String>(
+                                            'measure-surface-auto',
+                                          ),
+                                          label: '自动',
+                                          icon: Icons.auto_mode_rounded,
+                                          tone: CaptureButtonTone.surface,
+                                          height: 32,
+                                          fontSize: 11,
+                                          radius: 11,
+                                          onPressed:
+                                              _clearManualSurfaceSelection,
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
                               // P2 特征候选：首次点按进入（最高），再点回准星；

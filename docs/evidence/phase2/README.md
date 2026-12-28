@@ -1,6 +1,6 @@
 # PointTrail Phase 2 — 实时建模动态显示优化（PCD 查看器 → live mapping display）
 
-状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 第二阶段深度分层 + 局部空间聚类服务 + collector 池（未接入 UI/确认）。** 全量测试最终 **548 pass**（v0.39 后 516；v0.40 +32），format 138 files；未在手机重新测试（用户要求），需用户真机体感验收。
+状态：**P2-0 … P2-6 已完成；P2.7（P0 诊断 → P1 稳定选点 → P2 视觉平滑）已实现/测试（P3 相机 pose 插值/更高重绘率待用户体感确认）；v0.27 显示界面整理（蓝线/控制→显示/视野模式）已完成；v0.28 按用户更正恢复实时建模聚焦、全屏停止回右下角；v0.29 新增「快速出 PCD」（录包 8× 后台直出、无建模界面、直接打开 PCD 结果）；v0.30 实现选点（环绕准星磁吸 P0 + 漫游飞行 P1）、两点长度、测量浮窗（其余工具占位，后续添加）；**v0.29-fix**：快速出 PCD 的 8× 真机出现保存 PCD 离散错误点 → 改 **2× 安全档 + 停止前排空尾部**（见 p2-12）；v0.31 实时/事后查看器分离（live 无测量、事后完整静态+冻结颜色、去除适配）；v0.32 事后交互均匀稀疏 + 测量紧凑 HUD/小悬浮窗/选点 FAB/雷达左上/漫游速度可调；v0.33 事后默认不显示轨迹 + 测量自由选区 + 近看 1m；v0.34 选区可多次叠加、选区按钮右中、移除近看 1m、漫游视野可调；v0.35 继续选改为交集缩小、漫游默认速度/转向灵敏度下调；v0.36 G1 五项（角度、面积、OBB/AABB、高度场、截面，内存记录）；v0.37 全屏三视图 + 特征候选；v0.38 主 3D + 局部俯/侧小屏、特征并入 HUD；v0.39 新增 picking 数据层（SurfaceCandidate/GeometricPickResult/PlaneModel，未接入）；v0.40 深度分层 + 局部聚类服务 + collector；v0.41 Auto Surface Snap 自动推荐与人工表面切换（已接入 HUD/overlay/辅助小屏，未实现正式锁定）。** 全量测试最终 **564 pass**（v0.40 后 548；v0.41 +16），format 140 files；未在手机重新测试（用户要求），需用户真机体感验收。
 
 > **方向调整（用户 19:17 指示）**：不再在真机上测试，重点从独立 PCD 查看器转向**实时建模过程中的动态显示**；先把代码推 GitHub，再继续。已执行：`b804612`（P2-1）时推送到 GitHub `main` + `feature/live-capture-fusion`；后续 P2-2… 也会在收尾前再推一次（见 §6）。**P2-2 起未再跑手机测试**；P2-0/P2-1 的手机数据保留作基线/量级参考；P2-2…P2-5 由自动化测试 + headless live/pick 基准验证。手机端性能结论不冒充；真实设备 FPS 未采。
 
@@ -206,6 +206,14 @@
 - **collector 测试**（`viewer_pick_pool_test.dart` 10）：25 选点保留>12（旧 cap24）；第一人称 behind 点剔除+源坐标；选区 mask（25→15）；cap/scan budget；空区；端到端；1600 点→512 候选（≈4ms standalone）；1500→1024 服务（≈36–93ms standalone；checks≈1.22M）。
 - **验证**：全量 **548 pass**；analyze clean；format **138 files**；日志 `p2-21-pick-depth-clustering/`。
 - **限制**：未接入页面/确认/HUD；无表面锁定 UI；无平面拟合（kind=unknown/model=null）；1D 深度空档对“倾斜且深度重叠的双面”不保证分离；孤立点可成低质量小组；collector cap 优先近 screenDistance、scan budget 可能漏稀疏点；O(n²) 以 cap 1024 为界；未真机/未 1M 全量扫描基准。
+
+## 23. v0.41 — 第三阶段 Auto Surface Snap：自动表面推荐 + 人工切换
+
+- **服务**：`lib/picking/surface_pick_service.dart`：`SurfacePickConfig`（minSupport 6+5%、minContinuity .5、minClusterQuality .30、fitTolerance .05/minFit .2、权重 depth .40/support .20/continuity .15/cluster .15/fit .10 可用才归一化）；`SurfacePickEvaluation`+`SurfaceRejectionReason`；`SurfacePickOption`（surface/eval/anchor/snapResult）；`SurfacePickState`（autoRecommendedSurfaceId / manualSelectedSurfaceId / isLocked=false / activeSurfaceId / activeIndex / validSurfaceCount / canSwitch / origin / activeOption / snapResult）；`selectNextSurface/selectPreviousSurface/selectSurface/clearManualSelection`；`updateFromController/Candidates/Grouping`；按 displayIndex 重叠对账 manual（≥.5 旧成员保留）；≤1 valid 清 manual。
+- **评分**：有效性=深度+支持+连续性+聚类质量+可用拟合质量；frontness=1−(d−min)/max(span,spacing,.01)；score 归一化加权；auto 最高分 tie-break frontness→support→near depth→id。真实场景：前 2.0/后 2.4 → 前；同深度左9/右25 → 右（support）；2 点前噪点→拒；fit .01→fitQ .8。
+- **UI**：`_refreshMeasureCandidates` 同步 `SurfacePickService.updateFromController`；HUD `measure-candidate`=`表面 i/N`/`表面 i/N · 手动`；`measure-surface-prev/next`（valid>1），manual 时 `measure-surface-auto`；`measure-cycle` 仅回退原始/P2 特征；overlay 青色表面成员点/表面标签/雷达表面成员（≤56+anchor）；aux `highlightedSurfaceSources` 青环、center=snap、其它面 snap 橙环；`measure-surface-note`=`无可靠表面`（raw fallback 保留）；`选点` 特征优先→表面 fresh recompute→snapResult.position（surfacePoint；有 model 则投影）→原 `_addMeasurePoint`；无可靠→旧 raw fresh；草稿/工具/记录未改；`_pivotTo` 接受表面文本。
+- **测试**：service 13（自动前置/同深度支持优先/噪点过滤/空/仅噪点/连续性/质量/拟合/投影/三面切换/单面/动态 ID 重排跟随、消失/单面清 manual、无效清 manual）；widget +3（双面 1.3× 自动→next→prev→自动→后面前面确认→0.600m；单面无切换；无可靠显式提示+raw 回退）；全量 **564 pass**、analyze clean、format 140；证据 `p2-22-auto-surface-snap/`。
+- **限制**：未实现正式锁定（isLocked 恒 false）；无平面拟合（model null，snap=anchor）；表面分组在刷新时同步执行（collector 第二遍扫描 + O(n²)），未真机/性能重测；快速点击仍原始点；倾斜且深度重叠双面不保证分离。
 
 ## 8. 归档
 

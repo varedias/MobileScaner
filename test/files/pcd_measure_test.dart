@@ -9,6 +9,7 @@ import 'package:pointtrail_flutter/theme.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_pick_aux_views.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
+import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
@@ -186,9 +187,10 @@ Future<void> _pivotTo(
   );
   await tester.pump(const Duration(milliseconds: 160));
   await _flushSnackBars(tester);
+  final candidateLabel = _text(tester, 'measure-candidate');
   expect(
-    _text(tester, 'measure-candidate'),
-    contains('候选'),
+    candidateLabel,
+    anyOf(contains('候选'), contains('表面'), contains('特征')),
     reason: 'crosshair should have a candidate at the centred point',
   );
 }
@@ -1230,6 +1232,176 @@ void main() {
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
+
+  testWidgets(
+    'v0.41 Auto Surface Snap：自动选前表面→HUD 表面 1/2→下一/上一表面立即换预览→确认用所选表表面点→自动回推荐',
+    (tester) async {
+      // First-person origin pose looks along +X. Two parallel 3×3 planes:
+      // x=3.0 (front) and x=3.6 (back); 0.1m spacing (> 0.08m display voxel)
+      // puts all 9 points of each plane inside the 16px crosshair disk.
+      final cloud = <List<double>>[];
+      for (final x in <double>[3.0, 3.6]) {
+        for (final y in <double>[-0.1, 0.0, 0.1]) {
+          for (final z in <double>[-0.1, 0.0, 0.1]) {
+            cloud.add(<double>[x, y, z]);
+          }
+        }
+      }
+      final h = await _pumpViewer(tester, cloud, textScale: 1.3);
+      final controller = h.controller;
+      expect(
+        controller.activatePostDevicePose(
+          ViewerDevicePose(
+            position: vm.Vector3.zero(),
+            orientation: vm.Quaternion.identity(),
+            gravityWorld: vm.Vector3(0, 0, -9.81),
+            timestamp: 0,
+          ),
+        ),
+        isTrue,
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+      await _openMeasure(tester);
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Auto recommendation: frontmost valid plane → 表面 1/2; both switch
+      // directions are available; legacy raw 换一个 / auto pill are not.
+      expect(_text(tester, 'measure-candidate'), '表面 1/2');
+      expect(_k('measure-surface-prev'), findsOneWidget);
+      expect(_k('measure-surface-next'), findsOneWidget);
+      expect(_k('measure-surface-auto'), findsNothing);
+      expect(_k('measure-cycle'), findsNothing);
+      expect(_k('measure-surface-note'), findsNothing);
+      var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+      expect(aux.center.x, closeTo(3.0, 0.03));
+      expect(aux.center.y, closeTo(0, 0.02));
+      expect(aux.center.z, closeTo(0, 0.02));
+      expect(aux.highlightedSurfaceSources, hasLength(9));
+      expect(aux.otherCandidates, hasLength(1));
+      expect(aux.otherCandidates.single.x, closeTo(3.6, 0.03));
+
+      // 下一个表面: manual selection of SurfaceCandidate #2; preview + HUD
+      // update immediately; auto pill appears; identity is still surface-based.
+      await _tapKey(tester, 'measure-surface-next');
+      expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
+      expect(_k('measure-surface-auto'), findsOneWidget);
+      expect(_k('measure-cycle'), findsNothing);
+      aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+      expect(aux.center.x, closeTo(3.6, 0.03));
+      expect(aux.highlightedSurfaceSources, hasLength(9));
+      expect(aux.otherCandidates.single.x, closeTo(3.0, 0.03));
+
+      // 上一个表面 goes back (still an explicit manual choice).
+      await _tapKey(tester, 'measure-surface-prev');
+      expect(_text(tester, 'measure-candidate'), '表面 1/2 · 手动');
+      expect(
+        (tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews))).center.x,
+        closeTo(3.0, 0.03),
+      );
+
+      // 自动 → back to auto recommendation (no longer manual).
+      await _tapKey(tester, 'measure-surface-auto');
+      expect(_text(tester, 'measure-candidate'), '表面 1/2');
+      expect(_k('measure-surface-auto'), findsNothing);
+
+      // Manual back surface, confirm point 1 → must use the BACK surface's
+      // anchor (3.6,0,0), not the legacy nearest raw front candidate.
+      await _tapKey(tester, 'measure-surface-next');
+      expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-step'), '第 2 点');
+      // Surface state/preview survives after the point; manual choice remains.
+      expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
+      aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+      expect(aux.center.x, closeTo(3.6, 0.03));
+
+      // Switch to front surface and confirm point 2 → length = 0.600 m
+      // (back anchor → front anchor). 选点 follows the current surface.
+      await _tapKey(tester, 'measure-surface-prev');
+      expect(_text(tester, 'measure-candidate'), '表面 1/2 · 手动');
+      await _tapKey(tester, 'measure-confirm');
+      expect(_text(tester, 'measure-result-name'), '长度 1');
+      expect(_text(tester, 'measure-result-value'), '0.600 m');
+      expect(tester.takeException(), isNull);
+      await _flushSnackBars(tester);
+    },
+  );
+
+  testWidgets('v0.41 Auto Surface Snap：单一表面显示 表面 1/1 但不显示切换按钮', (tester) async {
+    // —— A) Single valid surface: 3×3 plane at x=3.0 (first-person +X) ——
+    final one = <List<double>>[
+      for (final y in <double>[-0.1, 0.0, 0.1])
+        for (final z in <double>[-0.1, 0.0, 0.1]) <double>[3.0, y, z],
+    ];
+    final h1 = await _pumpViewer(tester, one);
+    expect(
+      h1.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    expect(_k('measure-surface-prev'), findsNothing);
+    expect(_k('measure-surface-next'), findsNothing);
+    expect(_k('measure-surface-auto'), findsNothing);
+    expect(_k('measure-cycle'), findsNothing);
+    expect(_k('measure-surface-note'), findsNothing);
+    final aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
+    expect(aux.center.x, closeTo(3.0, 0.03));
+    expect(aux.highlightedSurfaceSources, hasLength(9));
+    expect(aux.otherCandidates, isEmpty);
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets(
+    'v0.41 Auto Surface Snap：无可靠表面 → 显式「无可靠表面」提示、无表面切换；原始点回退（换一个/选点）保留',
+    (tester) async {
+      final sparse = <List<double>>[
+        <double>[0, 0, 0],
+        <double>[0.15, 0, 0],
+        <double>[0, 0.15, 0],
+        <double>[0, 0, 0.15],
+        <double>[3, 4, 0],
+        <double>[1, 0, 2],
+      ];
+      final h = await _pumpViewer(tester, sparse);
+      await _openMeasure(tester);
+      await tester.pump(const Duration(milliseconds: 200));
+      final rawLabel = _text(tester, 'measure-candidate');
+      expect(rawLabel, startsWith('候选 1/'));
+      expect(_text(tester, 'measure-surface-note'), '无可靠表面');
+      expect(_k('measure-surface-prev'), findsNothing);
+      expect(_k('measure-surface-next'), findsNothing);
+      expect(_k('measure-surface-auto'), findsNothing);
+      expect(
+        _k('measure-cycle'),
+        findsOneWidget,
+        reason: 'no reliable surface → legacy raw cycling remains',
+      );
+      final rawAux = tester.widget<PcdPickAuxViews>(
+        find.byType(PcdPickAuxViews),
+      );
+      expect(rawAux.highlightedSurfaceSources, isEmpty);
+      await _tapKey(tester, 'measure-cycle');
+      expect(_text(tester, 'measure-candidate'), isNot(rawLabel));
+      expect(_text(tester, 'measure-surface-note'), '无可靠表面');
+      expect(tester.takeException(), isNull);
+      await _flushSnackBars(tester);
+      expect(h.controller.hasData, isTrue);
+    },
+  );
 
   testWidgets('v0.31 事后查看器：静态展示完整数据（>25k 全量）· 仅移动时降采样 · 颜色不随相机变化 · 无适配按钮', (
     tester,

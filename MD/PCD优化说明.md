@@ -1,6 +1,6 @@
 # PointTrail PCD 优化说明（查看器 + 实时建模动态显示）
 
-> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务
+> 更新时间：2026-12-26 · 代码基线：`4cfaff7`（Phase 2.7 P1+P2） + 显示界面整理（v0.27，含 v0.28 用户更正：恢复实时聚焦、停止按钮回右下角） + v0.29 快速出 PCD（录包极速直出） + v0.30 选点测量（准星磁吸/漫游飞行/两点长度） + v0.31 事后查看分离（完整静态/冻结颜色/去适配） + v0.32 均匀稀疏/紧凑测量 HUD/速度可调 + v0.33 默认无轨迹/测量自由选区/近看 1m + v0.34 选区多次叠加/去近看/选区右中/漫游视野可调 + v0.35 继续选=交集缩小/漫游灵敏度下调 + v0.36 G1 角度/面积/OBB·AABB/高度场/截面 + v0.37 三视图选点/特征候选 + v0.38 主屏不变+俯侧小屏/特征并入主界面 + v0.39 picking 数据层 + v0.40 深度分层/局部聚类服务 + v0.41 Auto Surface Snap 自动推荐/表面切换
 > 适用：PCD 点云加载/浏览、实时建模（live mapping）动态显示、拾取/选区/Focus 性能与稳定性。
 > 说明：本文是面向使用/维护/审计的汇总；逐项原始日志与截图见 [docs/evidence/phase2/README.md](../docs/evidence/phase2/README.md)、[docs/evidence/phase1/README.md](../docs/evidence/phase1/README.md)。
 > **性能口径**：手机数据仅来自 P2-0/P2-1 的 vivo V2301A Profile probe；之后按用户要求未再真机测试。其余为 Windows host 的 headless（Dart JIT / flutter_tester）基准，**不是设备 FPS**，单次运行噪声大，应看相对趋势 + 计数器 + 自动化测试。
@@ -273,6 +273,13 @@
 - **性能**（standalone Windows VM debug test）：collector 1600 display→512 候选 ≈4ms；服务 1200→1024 ≈88ms；1500→1024 ≈36–93ms（checks≈1.22M）；小场景 0.2–10ms；全量并行时峰值 ≈333ms。未真机/未 1M 全量扫描基准。
 - **未做**：页面/确认/HUD 接入；表面锁定 UI；平面拟合/RANSAC；倾斜且深度重叠双面的分离保证。全量 **548 pass**、analyze clean、format 138；证据 `p2-21-pick-depth-clustering/`。
 
+### 3.21 v0.41 — 第三阶段 Auto Surface Snap：自动推荐 + 人工表面切换
+
+- **服务** `SurfacePickService`：有效性（支持≥max(6,5%)、连续性≥.5、聚类质量≥.30、可用拟合质量）；综合评分（depth .40/support .20/continuity .15/cluster .15/fit .10 可归一化；frontness=1−(d−min)/max(span,spacing,.01)）；auto 最高分；`SurfacePickState{autoRecommendedSurfaceId, manualSelectedSurfaceId, isLocked=false, activeSurfaceId/index, validSurfaceCount, canSwitch, origin, activeOption.snapResult}`；next/prev/select/clear；manual 按 displayIndex 重叠跟随组重排、消失/无效/单面清除；`updateFromController/Candidates/Grouping`。
+- **UI**：HUD `表面 i/N`/`· 手动`；`measure-surface-prev/next`（valid>1），manual 时 `measure-surface-auto`；主屏表面成员青点+标签+雷达表面成员；俯/侧小屏青环成员、其它面橙环；`选点` fresh 表面 snapResult.position（surfacePoint=anchor；有模型→投影）；无可靠→`无可靠表面` note+旧 raw 回退；P2 特征优先；旧 12 点/特征/草稿/工具流程保留。
+- **测试**：service 13 + widget 3（含 1.3× 双面切换/确认 0.600m、单面无切换、无可靠回退）；全量 **564 pass**、analyze clean、format 140；证据 `p2-22-auto-surface-snap/`。
+- **限制**：未实现正式锁定；无平面拟合；分组在每次刷新同步运行（未真机/性能重测）；快速点击仍原始点；倾斜重叠双面不保证分离。
+
 ---
 
 ## 4. 参数与开关（构建期 `--dart-define`）
@@ -312,7 +319,7 @@
 
 ## 6. 验证与测试
 
-- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **548 tests all pass**（v0.40：516 + 分层/聚类/collector 32；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
+- **自动检查**（本次）：`flutter analyze --no-pub` clean；`dart format --output=none --set-exit-if-changed lib test tool/phase1_bench tool/phase2_bench` 0 changed；`flutter test --no-pub` **564 tests all pass**（v0.41：548 + 自动推荐/切换 16；P2.7 优化相关：稳定采样 scheduler 4 + live controller 2 + visual smoothing 3 + picking parity 2 + live source storage 2 + cadence 3 + interaction deferral 3 + LOD 2 等；v0.27 UI 新测试见 §3.8）。
 - **证据**：`docs/evidence/phase2/p2-7-p0/`、`p2-7-p1/`、`p2-7-p2/`（README + 原始日志）；`docs/evidence/phase2/README.md` 总览；`docs/evidence/phase0.5`、`phase1` 为早期证据；`tool/phase2_bench/` 基准脚本（`live_display_bench.dart`、`live_stability_bench.dart`、`pick_selection_bench.dart`、`alpha_fade_probe_test.dart`）；`tool/phase1_bench/` 为 Phase 1 基准。
 - **验证范围**：Windows host Flutter/Dart tests + headless 基准已跑；**手机仅 P2-0/P2-1（vivo V2301A Profile）**；P2-2 之后未真机/模拟器复测（用户要求）；iOS/Web/桌面/鸿蒙未运行；5M+ 未测。未采集新设备 FrameTiming/FPS。
 
@@ -345,6 +352,7 @@
 - **frontier 10% 取舍**：combined 场景中为让新点出现，仍会裁掉上一批 frontier/最大配额 chunk 的尾部（候选旧留存 real .956 / synth .941）；靠 fade-out 平滑。可调 `PT_LIVE_FRONTIER_PERMILLE`。
 - **淡出 overlay** 不占 25k 预算但占同次 draw 顶点（显式 `transitionPointCount` ≤4096）；若审计要求总写入严格 ≤预算，需改为预算内交叉替换。
 - **未做**：`setPointWidth` O(1)（仍重建 Point3D/色表）、height/flat 静态色表去对象、体素化/Chunk 构建后台 isolate（初始 load 仍重）、trajectory CSV 增量 tail 读（仅 stat 跳过）、选区 `Uint32List`/空间预筛、5M+ 压测、live legacy 12 列节流。
+- **选点 v0.41**：Auto Surface Snap 已接入 UI；未实现锁定/平面拟合；无可靠→提示+raw 回退；快速点击仍 raw；未真机/性能重测。
 - **选点 v0.40**：新增深度分层/聚类服务与 collector 池（未接入 UI/确认）；cap 512/1024、scan budget 500k；未真机；无平面拟合；深度重叠双面不保证分离；教程未做。
 - **选点 v0.39**：新增 picking 数据层（未接入）。
 - **选点 v0.38**：全屏三视图已移除；主 3D + 局部 ±0.8m 俯/侧小屏（只读）；特征胶囊并入主 HUD；未真机；记录仍内存；教程未做。
