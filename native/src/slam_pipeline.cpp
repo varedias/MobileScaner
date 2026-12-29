@@ -71,10 +71,12 @@ bool PreviewFrame::savePcd(const std::string& path) const {
     return bool(file);
 }
 
-SlamPipeline::SlamPipeline(const EngineRegistry& registry):registry_(registry){auto engines=registry_.list();if(!engines.empty())selected_=engines.front().id;resetOutput();}
+SlamPipeline::SlamPipeline(const EngineRegistry& registry,PointFilterConfig pointFilter):registry_(registry),pointFilter_(pointFilter){auto engines=registry_.list();if(!engines.empty())selected_=engines.front().id;resetOutput();}
 SlamPipeline::~SlamPipeline(){stop();}
 void SlamPipeline::resetOutput(){
-    ++session_;processed_=0;dropped_=0;previewDropped_=0;imuGaps_=0;error_.clear();scans_.clear();imus_.clear();results_.clear();
+    ++session_;processed_=0;dropped_=0;previewDropped_=0;imuGaps_=0;
+    overRangePoints_=unsupportedFarPoints_=invalidInputPoints_=0;
+    error_.clear();scans_.clear();imus_.clear();results_.clear();
     std::atomic_store(&latest_,std::make_shared<const SlamResult>());
     auto empty=std::make_shared<PreviewFrame>();empty->session=session_;empty->engineId=selected_;
     std::atomic_store(&preview_,std::shared_ptr<const PreviewFrame>(std::move(empty)));
@@ -164,8 +166,18 @@ int SlamPipeline::openArchive(const std::string& path,const std::string& engineI
     return recovered?1:0;
 }
 bool SlamPipeline::submit(const Scan& scan){
+    // Common sensor-domain filter for LIVE / ordinary replay / fast PCD and
+    // every engine. It runs before the scan enters registration, so far
+    // isolated returns cannot pollute the map or the final PCD. The raw
+    // recording (PcapRecorder) has already received the untouched packets.
+    Scan filtered=scan;
+    const auto filter=filterScanPoints(filtered,pointFilter_);
     std::lock_guard<std::mutex> lock(input_);if(!active_)return false;
-    if(scans_.size()>=3){scans_.pop_front();++dropped_;}scans_.push_back(scan);inputReady_.notify_one();return true;
+    overRangePoints_+=filter.overRangePoints;
+    unsupportedFarPoints_+=filter.unsupportedFarPoints;
+    invalidInputPoints_+=filter.invalidPoints;
+    if(scans_.size()>=3){scans_.pop_front();++dropped_;}
+    scans_.push_back(std::move(filtered));inputReady_.notify_one();return true;
 }
 bool SlamPipeline::submit(ImuSample::ConstPtr imu){
     std::lock_guard<std::mutex> lock(input_);if(!active_)return false;
@@ -243,7 +255,9 @@ void SlamPipeline::previewLoop(){
 }
 PipelineStats SlamPipeline::stats() const{
     PipelineStats s;
-    s.running=active_;{std::lock_guard<std::mutex> lock(input_);s.queued=scans_.size();s.inputDropped=dropped_;}
+    s.running=active_;{std::lock_guard<std::mutex> lock(input_);s.queued=scans_.size();s.inputDropped=dropped_;
+        s.overRangePoints=overRangePoints_;s.unsupportedFarPoints=unsupportedFarPoints_;
+        s.invalidInputPoints=invalidInputPoints_;}
     {std::lock_guard<std::mutex> lock(output_);s.engineId=selected_;s.session=session_;s.processed=processed_;s.previewDropped=previewDropped_;s.imuGaps=imuGaps_;s.error=error_;}
     s.latest=std::atomic_load(&latest_);return s;
 }

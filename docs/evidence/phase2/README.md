@@ -266,6 +266,14 @@
 - **验证**：新增 17 纯策略 + 1 controller + 1 page 测试；全量 **617 pass**（原 598 + 19）；analyze clean；format 150；本地 debug APK 构建成功（仅构建，无 adb/真机操作）。
 - **限制**：按用户要求**未真机验证**（阈值/300k 默认/体感待日志调参）；完整模式最后仍可能卡（未做方案二分层缓存）；首屏/密度/恢复默认立即到目标（仅手势结束 ramp）；未做逐点 alpha/全局均匀揭示顺序（P2.7 sticky 前缀）；完整模式未量化耗时。
 
+## 30. v0.48 — PCD 漂浮远点修复（公共传感器域回波过滤）
+
+- **根因**：不是快速模式丢包/位姿跳变；原始 LiDAR 远距离/孤立回波被直接送入 SLAM 并保留到 PCD。1.06 GB 录包原始 >40 m 209,320 点、>70 m 7,071 点、最远 99.99 m；旧非快速完整地图 203,081 / 7,009 个；当前快速 10,758,005 点与旧离线 10,758,023 点只差 18 点；旧轨迹相邻有效帧最大位移约 0.16 m。
+- **实现**：`native/include/point_filter.h` / `native/src/point_filter.cpp`、`PointFilterConfig(40,70,1m,3)`；在公共 `SlamPipeline::submit(Scan)` 过滤（≤40 m 保留；40–70 m 需同帧 1 m 内至少 3 个其它点；>70 m 删除；保留顺序/强度/时间）；原始录包不改；实时/普通回放/快速 PCD 共用；查看器不改。
+- **遥测/UI**：`overRangePoints/unsupportedFarPoints/invalidInputPoints/filteredPoints` + 状态面板“回波过滤”。
+- **验证**：原生过滤回归 8/8；`flutter analyze --no-pub` clean；Flutter 全量 **617 pass**（其中 mapping bridge + live 45 项定向通过）；`:app:externalNativeBuildDebug` 双 ABI 成功；证据 [p2-29-range-filter](p2-29-range-filter/README.md)。
+- **限制**：阈值启发式；旧 PCD 需重生成；未真机复测；暂未加 UI 设置。详见 [p2-29-range-filter](p2-29-range-filter/README.md)。
+
 ## 8. 归档
 
 - `p2-0/`：手机 Profile 基线（`baseline.md`、`logs/`、`screenshots/`、`apk.txt`、`scripts/`）。

@@ -319,6 +319,14 @@
 - **验证**：Java 仿真（200 扫描/2.22× SLAM/队列 3）：开环 8× 53/200、丢 147；直连背压 200/200、0 丢、2.15×；stub 编译通过；Flutter 598 pass（task 26、fast UI 3、bridge 11）；analyze clean、format 148；证据 `p2-27-fast-pcd-direct-flow/`。
 - **限制**：未真机/未完整 APK；直连依赖 PCAP 有序（native 20ms）；实际速度可能<4×；仿真非真机；真机看 `observedScanDrops=0`/`inputDropped` 不增长/PCD 完整。
 
+### 3.28 v0.48 — PCD 漂浮远点修复（公共传感器域回波过滤）
+
+- **根因**：`filterScanPoints` 之前没有任何最大距离/孤立回波过滤；解码器仅删 <0.5 m。1.06 GB 录包原始回波中 >40 m 209,320 点、>70 m 7,071 点、最远 99.99 m；旧版非快速完整地图（10,758,023 点）已有 203,081 个 >40 m、7,009 个 >70 m 远点，当前快速结果 10,758,005 点，历史轨迹平稳、没有位姿跳变。
+- **实现**：新增 `native/include/point_filter.h` + `native/src/point_filter.cpp`；`PointFilterConfig` 默认 reliable 40 m / max 70 m / support radius 1 m / min neighbors 3。`SlamPipeline::submit(Scan)` 在进入任意引擎前原地筛选：≤40 m 保留；40–70 m 需同帧至少 3 个其它点在 1 m 内；>70 m 删除；保持点序/强度/时间偏移，超量程点不作为支持。原始 `.zz`/`.pcap` 不修改；实时建模、普通回放、快速 PCD 及所有引擎共用；查看器/测量/显示不变。
+- **可观测**：`PipelineStats`、原生遥测新增 `overRangePoints/unsupportedFarPoints/invalidInputPoints/filteredPoints`；`MappingTelemetry` 解析；原生状态诊断与可选任务状态面板显示“回波过滤”。
+- **验证**：`tool/phase2_bench/point_filter_test.cpp` 8/8；`flutter analyze --no-pub` clean；`mapping_bridge_test` + `live_mapping_page_test` 45 项通过；全量 `flutter test --no-pub` **617 pass**；Android `:app:externalNativeBuildDebug` arm64-v8a + x86_64 成功；证据见 `docs/evidence/phase2/p2-29-range-filter/README.md`。
+- **限制**：40–70 m 的稀疏真实远目标可能被删；>70 m 一律删；≤40 m 无孤立过滤；既有 PCD 需从 `.zz` 重生成；阈值可改但未加 UI；未真机复测。
+
 ### 3.27 v0.47 — 大 PCD 事后查看渐进显示（方案一）
 
 - **根因**：post-view 手势 25k → 松手 180ms 后一次性提交 3.74M 显示点（约 22.4M 顶点/帧；历史基线 279k 38–56ms、1M 312–510ms）；额外 `_currentRenderPoints().toList()` 3.74M 拷贝；单帧数百 ms~秒级 → 突然卡顿。

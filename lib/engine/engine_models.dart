@@ -128,6 +128,9 @@ class MappingTelemetry {
     this.milliseconds = 0,
     this.scanSeconds = 0,
     this.inputDropped = 0,
+    this.overRangePoints = 0,
+    this.unsupportedFarPoints = 0,
+    this.invalidInputPoints = 0,
     this.queuedScans = 0,
     this.previewDropped = 0,
     this.pointAccepted = 0,
@@ -173,6 +176,16 @@ class MappingTelemetry {
 
   /// Scans dropped before the engine (bounded input queue). Some loss is allowed.
   final int inputDropped;
+
+  /// Sensor-domain point returns rejected before any SLAM engine:
+  /// [overRangePoints] beyond the 70 m limits, [unsupportedFarPoints]
+  /// isolated returns in 40–70 m, and [invalidInputPoints] non-finite entries.
+  /// This is point filtering, not packet/scans dropping.
+  final int overRangePoints;
+  final int unsupportedFarPoints;
+  final int invalidInputPoints;
+  int get filteredPoints =>
+      overRangePoints + unsupportedFarPoints + invalidInputPoints;
   final int queuedScans;
   final int previewDropped;
 
@@ -263,6 +276,9 @@ class MappingTelemetry {
       milliseconds: _double(json['milliseconds']),
       scanSeconds: _double(json['scanSeconds']),
       inputDropped: _int(json['inputDropped']),
+      overRangePoints: _int(json['overRangePoints']),
+      unsupportedFarPoints: _int(json['unsupportedFarPoints']),
+      invalidInputPoints: _int(json['invalidInputPoints']),
       queuedScans: _int(json['queuedScans']),
       previewDropped: _int(json['previewDropped']),
       pointAccepted: _int(json['pointAccepted']),

@@ -766,6 +766,9 @@ MappingTelemetry _telem({
   int pointAccepted = 100,
   int queuedScans = 1,
   int inputDropped = 2,
+  int overRangePoints = 0,
+  int unsupportedFarPoints = 0,
+  int invalidInputPoints = 0,
   int invalid = 1,
   int outOfOrder = 3,
   int pointSilenceMs = 120,
@@ -783,6 +786,9 @@ MappingTelemetry _telem({
     pointAccepted: pointAccepted,
     queuedScans: queuedScans,
     inputDropped: inputDropped,
+    overRangePoints: overRangePoints,
+    unsupportedFarPoints: unsupportedFarPoints,
+    invalidInputPoints: invalidInputPoints,
     invalid: invalid,
     outOfOrder: outOfOrder,
     pointSilenceMs: pointSilenceMs,
@@ -1627,6 +1633,7 @@ void main() {
         expect(_text(tester, 'live-status-processed'), '9');
         expect(_text(tester, 'live-status-queued'), '1');
         expect(_text(tester, 'live-status-input-dropped'), '2');
+        expect(_text(tester, 'live-status-filtered'), '0');
         expect(_text(tester, 'live-status-invalid'), '1 / 3');
         expect(_text(tester, 'live-status-tracked'), '跟踪中');
         expect(_text(tester, 'live-status-point-silence'), '120 ms');

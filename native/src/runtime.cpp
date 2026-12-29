@@ -154,6 +154,8 @@ std::string Runtime::status() const{
     if(result->scanEnd>=0)out<<"  时间 "<<std::setprecision(3)<<result->scanEnd<<" s";
     out<<"\n点云包 "<<points<<"  IMU "<<imus<<"  无效 "<<invalid<<"  丢弃 "<<stats.inputDropped<<"  队列 "<<stats.queued;
     auto frame=preview();out<<"\n完整点云 "<<frame->pointCount<<" 点";out<<"\n引擎 "<<stats.engineId<<"  已处理 "<<stats.processed<<"  预览跳帧 "<<stats.previewDropped<<"  会话 "<<frame->session<<" / "<<frame->sequence;
+    const uint64_t filtered=stats.overRangePoints+stats.unsupportedFarPoints+stats.invalidInputPoints;
+    if(filtered)out<<"\n回波过滤 "<<filtered<<" 点（超量程 "<<stats.overRangePoints<<" · 远端孤立 "<<stats.unsupportedFarPoints<<" · 无效 "<<stats.invalidInputPoints<<"）";
     if(crcWarnings)out<<"\nIMU CRC 警告 "<<crcWarnings<<"（校验不匹配，兼容使用）";if(stats.imuGaps)out<<"\nIMU 间隙 "<<stats.imuGaps<<"（50–250 ms，继续处理）";if(!command.empty())out<<'\n'<<command;return out.str();
 }
 std::string Runtime::telemetryJson() const{
@@ -181,6 +183,10 @@ std::string Runtime::telemetryJson() const{
            <<",\"command\":"<<quoted(command_);
     }
     out<<",\"inputDropped\":"<<stats.inputDropped<<",\"queuedScans\":"<<stats.queued
+       <<",\"overRangePoints\":"<<stats.overRangePoints
+       <<",\"unsupportedFarPoints\":"<<stats.unsupportedFarPoints
+       <<",\"invalidInputPoints\":"<<stats.invalidInputPoints
+       <<",\"filteredPoints\":"<<(stats.overRangePoints+stats.unsupportedFarPoints+stats.invalidInputPoints)
        <<",\"recordedPackets\":"<<recorder_.written<<",\"recordingDropped\":"<<recorder_.dropped
        <<",\"recordingFailed\":"<<(recorder_.failed?"true":"false")
        <<",\"scanSeconds\":"<<r->scanEnd<<",\"position\":["<<r->position.x()<<','<<r->position.y()<<','<<r->position.z()<<']'

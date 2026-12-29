@@ -103,6 +103,10 @@ void main() {
                 'milliseconds': 12.5,
                 'processed': 3,
                 'inputDropped': 1,
+                'overRangePoints': 7,
+                'unsupportedFarPoints': 5,
+                'invalidInputPoints': 3,
+                'filteredPoints': 15,
                 'queuedScans': 0,
                 'invalid': 2,
                 'pointAccepted': 456,
@@ -149,6 +153,10 @@ void main() {
       expect(status.telemetry.matches, 9);
       expect(status.telemetry.milliseconds, 12.5);
       expect(status.telemetry.inputDropped, 1);
+      expect(status.telemetry.overRangePoints, 7);
+      expect(status.telemetry.unsupportedFarPoints, 5);
+      expect(status.telemetry.invalidInputPoints, 3);
+      expect(status.telemetry.filteredPoints, 15);
       expect(status.telemetry.invalid, 2);
       expect(status.telemetry.pointAccepted, 456);
       expect(status.telemetry.position, [1.0, 2.0, 3.0]);

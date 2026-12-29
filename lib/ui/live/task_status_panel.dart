@@ -194,6 +194,11 @@ class TaskStatusPanel extends StatelessWidget {
                 valueKey: const ValueKey<String>('live-status-input-dropped'),
               ),
               LiveInfoRow(
+                label: '回波过滤',
+                value: formatThousands(t.filteredPoints),
+                valueKey: const ValueKey<String>('live-status-filtered'),
+              ),
+              LiveInfoRow(
                 label: '无效 / 乱序',
                 value:
                     '${formatThousands(t.invalid)} / '
