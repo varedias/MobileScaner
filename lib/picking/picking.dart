@@ -22,6 +22,7 @@
 export 'camera_depth_axis.dart';
 export 'crosshair_surface_grouper.dart';
 export 'geometric_pick_result.dart';
+export 'robust_plane_fit.dart';
 export 'surface_candidate.dart';
 export 'surface_grouping_result.dart';
 export 'surface_grouping_service.dart';

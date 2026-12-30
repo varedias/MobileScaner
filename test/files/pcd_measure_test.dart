@@ -1,11 +1,12 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:ditredi/ditredi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pointtrail_flutter/measure/measure_geometry.dart';
 import 'package:pointtrail_flutter/theme.dart';
-import 'package:pointtrail_flutter/ui/library/pcd_pick_aux_views.dart';
+import 'package:pointtrail_flutter/ui/library/pcd_measure_widgets.dart';
 import 'package:pointtrail_flutter/ui/library/pcd_viewer_page.dart';
 import 'package:pointtrail_flutter/viewer/point_cloud_viewer.dart';
 import 'package:pointtrail_flutter/viewer/viewer_pose.dart';
@@ -138,16 +139,38 @@ Future<_Harness> _pumpViewer(
 Future<void> _openMeasure(WidgetTester tester) async {
   await _tapKey(tester, 'pcd-viewer-measure');
   await tester.pump(const Duration(milliseconds: 160));
+  // v0.57: entering measurement shows only the five-tool chooser first. Pick
+  // length so the existing measurement flows start from the normal picker HUD.
+  expect(_k('measure-tool-chooser'), findsOneWidget);
+  expect(_k('pcd-measure-overlay'), findsNothing);
+  expect(_k('measure-confirm'), findsNothing);
   // v0.32: compact HUD — big window hidden by default; radar/status/选点 FAB
   // and the top-right result/window pill are the default measurement chrome.
+  await _tapKey(tester, 'measure-tool-length');
+  expect(_k('measure-tool-chooser'), findsNothing);
+  expect(_k('pcd-measure-overlay'), findsOneWidget);
   expect(_k('pcd-measure-window'), findsNothing);
   expect(_k('pcd-measure-panel'), findsNothing);
-  expect(_k('pcd-measure-overlay'), findsOneWidget);
   expect(_k('measure-window-toggle'), findsOneWidget);
   expect(_k('measure-confirm'), findsOneWidget);
   expect(_k('measure-step'), findsOneWidget);
   expect(_k('measure-candidate'), findsOneWidget);
   expect(find.text('测量'), findsWidgets);
+}
+
+/// v0.57: reopen the all-tools chooser from the far-left rail and choose a
+/// tool. The chooser is the only place where all five tool keys exist.
+Future<void> _switchMeasureTool(WidgetTester tester, String toolName) async {
+  await _tapKey(tester, 'measure-tool-switch');
+  expect(_k('measure-tool-chooser'), findsOneWidget);
+  expect(_k('measure-tool-length'), findsOneWidget);
+  expect(_k('measure-tool-angle'), findsOneWidget);
+  expect(_k('measure-tool-area'), findsOneWidget);
+  expect(_k('measure-tool-volume'), findsOneWidget);
+  expect(_k('measure-tool-section'), findsOneWidget);
+  await _tapKey(tester, 'measure-tool-$toolName');
+  expect(_k('measure-tool-chooser'), findsNothing);
+  await tester.pump(const Duration(milliseconds: 160));
 }
 
 /// Opens the small floating measurement window from the top-right pill.
@@ -244,12 +267,11 @@ void main() {
       final controller = h.controller;
 
       await _openMeasure(tester);
-      // Default: clean canvas — big window/panel hidden; no tool strip/camera
-      // chips/snap in the HUD; only radar(top-left), status pill, result pill,
-      // and the separate 选点 FAB (+ 换一个 only when multiple candidates).
+      // After the v0.57 chooser picks length: clean canvas — big window hidden;
+      // tool-specific snap sits on the left rail; no camera chips in the HUD.
       expect(_k('measure-tool-length'), findsNothing);
       expect(_k('measure-camera-orbit'), findsNothing);
-      expect(_k('measure-snap'), findsNothing);
+      expect(_k('measure-snap'), findsOneWidget);
       expect(_k('measure-undo'), findsNothing);
       expect(find.text('选点'), findsOneWidget);
       expect(_k('measure-confirm'), findsOneWidget);
@@ -265,13 +287,14 @@ void main() {
 
       // --- Open the small floating window on demand -------------------------
       await _openMeasureWindow(tester);
-      expect(_k('measure-tool-length'), findsOneWidget);
-      // v0.36 G1: all five tool chips are available in the compact window.
-      expect(_k('measure-tool-angle'), findsOneWidget);
-      expect(_k('measure-tool-area'), findsOneWidget);
-      expect(_k('measure-tool-volume'), findsOneWidget);
-      expect(_k('measure-tool-section'), findsOneWidget);
-      expect(_k('measure-tool-length'), findsOneWidget);
+      // v0.57: the window is secondary controls only. All five tools live in
+      // the chooser, never duplicated inside this window.
+      expect(_k('measure-tool-length'), findsNothing);
+      expect(_k('measure-tool-angle'), findsNothing);
+      expect(_k('measure-tool-area'), findsNothing);
+      expect(_k('measure-tool-volume'), findsNothing);
+      expect(_k('measure-tool-section'), findsNothing);
+      expect(_k('measure-tool-switch'), findsOneWidget);
       expect(_k('measure-camera-orbit'), findsOneWidget);
       expect(_k('measure-camera-fly'), findsOneWidget);
       expect(_k('measure-snap'), findsOneWidget);
@@ -605,6 +628,43 @@ void main() {
     expect(controller.freeFlyPitchDegrees, isNot(closeTo(0, 1e-6)));
     expect(yawAfterLook, isNot(closeTo(0, 1e-6)));
 
+    // v0.59: no ±85° pitch stop. Rotate 200° past the entry pose (through
+    // straight up/down and into an inverted frame), then rotate back.
+    await _tapKey(tester, 'measure-fly-reset');
+    await tester.pump(const Duration(milliseconds: 120));
+    final entryPose = controller.freeFlyPose!;
+    const beyondPole = 200.0 * math.pi / 180.0;
+    controller.freeFlyLookBy(0, 200);
+    await tester.pump(const Duration(milliseconds: 80));
+    final expectedForwardY =
+        entryPose.forward.y * math.cos(beyondPole) +
+        entryPose.up.y * math.sin(beyondPole);
+    final expectedUpY =
+        entryPose.up.y * math.cos(beyondPole) -
+        entryPose.forward.y * math.sin(beyondPole);
+    expect(
+      controller.cameraForwardViewer.y,
+      closeTo(expectedForwardY, 1e-5),
+      reason: 'pitch must pass 180° without clamping at ±85°',
+    );
+    expect(
+      controller.freeFlyPose!.up.y,
+      closeTo(expectedUpY, 1e-5),
+      reason: 'up rotates with forward, so an inverted look stays coherent',
+    );
+    controller.freeFlyLookBy(0, -200);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(
+      (controller.cameraForwardViewer - entryPose.forward).length,
+      lessThan(1e-5),
+      reason: 'reverse pitch returns to the entry direction',
+    );
+    expect(
+      (controller.freeFlyPose!.up - entryPose.up).length,
+      lessThan(1e-5),
+      reason: 'entry roll/up is restored after the full 400° round trip',
+    );
+
     // Reset returns to the entry pose (position + yaw).
     await _tapKey(tester, 'measure-fly-reset');
     await tester.pump(const Duration(milliseconds: 160));
@@ -882,7 +942,7 @@ void main() {
       await _openMeasureWindow(tester);
 
       // —— 角度：A(0,0,0) - B(1,0,0) - C(0,1,0) → 顶点 B 的夹角 45° ——
-      await _tapKey(tester, 'measure-tool-angle');
+      await _switchMeasureTool(tester, 'angle');
       expect(_text(tester, 'measure-empty'), contains('未选点'));
       await _closeMeasureWindow(tester);
       await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
@@ -906,7 +966,7 @@ void main() {
       );
 
       // —— 面积：4×3 矩形 A(0,0,0) B(4,0,0) C(4,3,0) D(0,3,0) ——
-      await _tapKey(tester, 'measure-tool-area');
+      await _switchMeasureTool(tester, 'area');
       await _closeMeasureWindow(tester);
       await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
       await _tapKey(tester, 'measure-confirm');
@@ -968,12 +1028,12 @@ void main() {
           double.parse(RegExp(r'-?[0-9]+\.[0-9]+').firstMatch(s)!.group(0)!);
 
       // —— OBB（默认方法）————
-      await _tapKey(tester, 'measure-tool-volume');
+      await _switchMeasureTool(tester, 'volume');
       expect(_k('measure-volume-obb'), findsOneWidget);
       expect(_k('measure-volume-heightfield'), findsOneWidget);
       expect(_text(tester, 'measure-volume-range'), startsWith('范围 全部'));
       expect(_text(tester, 'measure-step'), 'OBB');
-      await _tapKey(tester, 'measure-calc');
+      await _tapKey(tester, 'measure-calc-fab');
       expect(_k('measure-record-1'), findsOneWidget);
       expect(_text(tester, 'measure-result-name'), '体积 1');
       expect(
@@ -994,7 +1054,7 @@ void main() {
       expect(_k('measure-height-grid-8'), findsOneWidget);
       expect(_k('measure-height-top-90'), findsOneWidget);
       expect(_text(tester, 'measure-height-base-value'), '自动');
-      await _tapKey(tester, 'measure-calc');
+      await _tapKey(tester, 'measure-calc-fab');
       expect(_k('measure-record-2'), findsOneWidget);
       expect(_text(tester, 'measure-result-name'), '体积 2');
       expect(
@@ -1009,6 +1069,26 @@ void main() {
 
       // —— 高度场三点基准：选 3 个地面点 (0,0,0)/(2,0,0)/(0,1,0) → 同一 1m³ ——
       await _tapKey(tester, 'measure-height-base-3pt');
+      // The picker rail (lock/precision/switch/snap) and the volume setup
+      // cards must not overlap when the three-point base turns on picking.
+      final railRight = <double>[
+        tester.getRect(_k('measure-lock')).right,
+        tester.getRect(_k('measure-fit-precision')).right,
+        tester.getRect(_k('measure-tool-switch')).right,
+        tester.getRect(_k('measure-snap')).right,
+      ].reduce(math.max);
+      final setupLeft = tester
+          .getRect(find.byType(PcdMeasureVolumeSetupHud))
+          .left;
+      final gridLeft = tester
+          .getRect(find.byType(PcdMeasureVolumeGridHud))
+          .left;
+      expect(
+        setupLeft,
+        greaterThan(railRight),
+        reason: 'volume setup card must sit beside, not under, the picker rail',
+      );
+      expect(gridLeft, greaterThan(railRight));
       expect(_text(tester, 'measure-step'), '基准 1/3');
       await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
       await _tapKey(tester, 'measure-confirm');
@@ -1051,7 +1131,7 @@ void main() {
       final rangeText = _text(tester, 'measure-volume-range');
       expect(rangeText, contains('选区 ${controller.selectedCount} 点'));
       await _tapKey(tester, 'measure-volume-obb');
-      await _tapKey(tester, 'measure-calc');
+      await _tapKey(tester, 'measure-calc-fab');
       expect(_k('measure-record-4'), findsOneWidget);
       expect(_text(tester, 'measure-result-name'), '体积 4');
       expect(_text(tester, 'measure-result-detail'), contains('OBB'));
@@ -1063,14 +1143,14 @@ void main() {
 
       // —— 截面：X 中段（X=1.00m），厚 10cm → 约 0.5 m²（宽1 × 高0.5）——
       await _openMeasureWindow(tester);
-      await _tapKey(tester, 'measure-tool-section');
+      await _switchMeasureTool(tester, 'section');
       await tester.pump(const Duration(milliseconds: 120));
       expect(_text(tester, 'measure-step'), '截面 X');
       expect(_text(tester, 'measure-section-position'), contains('X 1.00 m'));
       expect(_k('measure-section-count'), findsOneWidget);
       expect(_text(tester, 'measure-section-count'), isNot('0 点'));
       await _tapKey(tester, 'measure-section-thickness-10');
-      await _tapKey(tester, 'measure-calc');
+      await _tapKey(tester, 'measure-calc-fab');
       expect(_k('measure-record-5'), findsOneWidget);
       expect(_text(tester, 'measure-result-name'), '截面 1');
       expect(
@@ -1081,179 +1161,167 @@ void main() {
       expect(secDetail, contains('X 1.00'));
       expect(secDetail, contains('宽 1.00'));
       expect(secDetail, contains('高 0.50'));
+
+      // v0.56: the section plane is a movable frame, not a fixed mid-slice.
+      await _tapKey(tester, 'measure-section-move');
+      expect(_k('measure-section-move-area'), findsOneWidget);
+      expect(_text(tester, 'measure-hint'), contains('拖动画面移动截面'));
+      final s0 = controller.projectSourceToScreen(vm.Vector3(0.9, 0.5, 0.25));
+      final s1 = controller.projectSourceToScreen(vm.Vector3(1.1, 0.5, 0.25));
+      expect(s0, isNotNull);
+      expect(s1, isNotNull);
+      final axisOnScreen = s1! - s0!;
+      expect(axisOnScreen.distance, greaterThan(5));
+      final moveArea = tester.getRect(
+        find.byKey(const ValueKey<String>('measure-section-move-area')),
+      );
+      // Use a fixed 80 px drag along the projected section axis so even a
+      // foreshortened axis passes the framework's touch slop (a raw axis
+      // vector can be only a few pixels long on screen).
+      await tester.dragFrom(
+        moveArea.center,
+        axisOnScreen / axisOnScreen.distance * 80,
+      );
+      await tester.pump();
+      expect(
+        parseValue(_text(tester, 'measure-section-position')),
+        greaterThan(1.02),
+      );
+      expect(_text(tester, 'measure-section-count'), isNot('0 点'));
+      expect(
+        tester
+            .widget<PcdMeasureOverlay>(find.byType(PcdMeasureOverlay))
+            .sectionFrameCorners,
+        hasLength(4),
+      );
+      await _tapKey(tester, 'measure-calc-fab');
+      expect(_k('measure-record-6'), findsOneWidget);
+      expect(
+        _text(tester, 'measure-result-detail'),
+        isNot(contains('X 1.000')),
+        reason: 'calculation must use the moved section plane',
+      );
+      await _tapKey(tester, 'measure-section-move');
+      expect(_k('measure-section-move-area'), findsNothing);
       expect(tester.takeException(), isNull);
       await _flushSnackBars(tester);
     },
   );
 
-  testWidgets(
-    'v0.38 俯/侧辅助小视图：主 3D 与 HUD 不变；辅助视图显示当前候选局部 ±0.8m；换一个候选后中心同步；其它候选作为参照',
-    (tester) async {
-      // 0.15m cluster around origin → several candidates at the crosshair.
-      final points = <List<double>>[
-        <double>[0, 0, 0],
-        <double>[0.15, 0, 0],
-        <double>[0, 0.15, 0],
-        <double>[0, 0, 0.15],
-        <double>[3, 4, 0],
-        <double>[1, 0, 2],
-      ];
-      final h = await _pumpViewer(tester, points);
-      final controller = h.controller;
-      await _openMeasure(tester);
-      await tester.pump(const Duration(milliseconds: 160));
-      final center = Offset(
-        controller.viewerSize.width / 2,
-        controller.viewerSize.height / 2,
-      );
-      final candidates = controller.pickCandidatesAt(
-        center,
-        radius: 16,
-        maxCandidates: 12,
-      );
-      expect(candidates.length, greaterThan(1));
+  testWidgets('v0.52 俯/侧辅助小视图已移除：raw 候选切换和选点仍可用', (tester) async {
+    // 0.15m cluster around origin → several raw candidates at the crosshair.
+    final points = <List<double>>[
+      <double>[0, 0, 0],
+      <double>[0.15, 0, 0],
+      <double>[0, 0.15, 0],
+      <double>[0, 0, 0.15],
+      <double>[3, 4, 0],
+      <double>[1, 0, 2],
+    ];
+    await _pumpViewer(tester, points);
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 160));
+    // The old top/side local views are gone from the measurement overlay.
+    expect(_k('pick-aux-views'), findsNothing);
+    expect(_k('pick-aux-top'), findsNothing);
+    expect(_k('pick-aux-side'), findsNothing);
+    expect(_k('pcd-three-view-picker'), findsNothing);
+    // Raw fallback (no reliable surface) keeps its cycling and picking.
+    expect(_text(tester, 'measure-candidate'), startsWith('候选 1/'));
+    await _tapKey(tester, 'measure-cycle');
+    expect(_text(tester, 'measure-candidate'), startsWith('候选 2/'));
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
 
-      // Main screen unchanged: 3D viewer + normal HUD still there; no full-page
-      // picker / no 三视图 overlay.
-      expect(find.byType(PointCloudViewer), findsOneWidget);
-      expect(_k('measure-confirm'), findsOneWidget);
-      expect(_k('measure-region'), findsOneWidget);
-      expect(_k('measure-window-toggle'), findsOneWidget);
-      expect(_k('measure-finish'), findsNothing);
-      expect(_k('pcd-three-view-picker'), findsNothing);
-
-      // Two small local views appear (top + side), no pointer blocking.
-      expect(_k('pick-aux-views'), findsOneWidget);
-      expect(_k('pick-aux-top'), findsOneWidget);
-      expect(_k('pick-aux-side'), findsOneWidget);
-      expect(find.byType(IgnorePointer), findsWidgets);
-      var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-      expect(aux.halfExtent, 0.8);
-      expect(
-        (aux.center - candidates[0].sourcePosition).length,
-        lessThan(1e-6),
-      );
-      expect(aux.otherCandidates.length, candidates.length - 1);
-
-      // 换一个 → active candidate + aux centre follow the new candidate.
-      await _tapKey(tester, 'measure-cycle');
-      expect(_text(tester, 'measure-candidate'), startsWith('候选 2/'));
-      aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-      expect(
-        (aux.center - candidates[1].sourcePosition).length,
-        lessThan(1e-6),
-      );
-      expect(aux.otherCandidates.length, candidates.length - 1);
-      await _tapKey(tester, 'measure-cycle');
-      aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-      expect(
-        (aux.center - candidates[candidates.length > 2 ? 2 : 0].sourcePosition)
-            .length,
-        lessThan(1e-6),
-      );
-
-      // Normal confirm still feeds the same draft (no regression in picking).
-      await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-step'), '第 2 点');
-      expect(_k('pick-aux-views'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await _flushSnackBars(tester);
-    },
-  );
-
-  testWidgets(
-    'v0.41 Auto Surface Snap：自动选前表面→HUD 表面 1/2→下一/上一表面立即换预览→确认用所选表表面点→自动回推荐',
-    (tester) async {
-      // First-person origin pose looks along +X. Two parallel 3×3 planes:
-      // x=3.0 (front) and x=3.6 (back); 0.1m spacing (> 0.08m display voxel)
-      // puts all 9 points of each plane inside the 16px crosshair disk.
-      final cloud = <List<double>>[];
-      for (final x in <double>[3.0, 3.6]) {
-        for (final y in <double>[-0.1, 0.0, 0.1]) {
-          for (final z in <double>[-0.1, 0.0, 0.1]) {
-            cloud.add(<double>[x, y, z]);
-          }
+  testWidgets('v0.52 两步选点：AUTO 只选平面，锁定后高亮并面内吸点，再切换平面选点', (tester) async {
+    // First-person origin pose looks along +X. Two parallel 3×3 planes:
+    // x=3.0 (front) and x=3.6 (back); 0.1m spacing (> 0.08m display voxel)
+    // puts all 9 points of each plane inside the 16px crosshair disk.
+    final cloud = <List<double>>[];
+    for (final x in <double>[3.0, 3.6]) {
+      for (final y in <double>[-0.1, 0.0, 0.1]) {
+        for (final z in <double>[-0.1, 0.0, 0.1]) {
+          cloud.add(<double>[x, y, z]);
         }
       }
-      final h = await _pumpViewer(tester, cloud, textScale: 1.3);
-      final controller = h.controller;
-      expect(
-        controller.activatePostDevicePose(
-          ViewerDevicePose(
-            position: vm.Vector3.zero(),
-            orientation: vm.Quaternion.identity(),
-            gravityWorld: vm.Vector3(0, 0, -9.81),
-            timestamp: 0,
-          ),
+    }
+    final h = await _pumpViewer(tester, cloud, textScale: 1.3);
+    final controller = h.controller;
+    expect(
+      controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
         ),
-        isTrue,
-      );
-      await tester.pump(const Duration(milliseconds: 120));
-      await _openMeasure(tester);
-      await tester.pump(const Duration(milliseconds: 200));
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 200));
 
-      // Auto recommendation: frontmost valid plane → 表面 1/2; both switch
-      // directions are available; legacy raw 换一个 / auto pill are not.
-      expect(_text(tester, 'measure-candidate'), '表面 1/2');
-      expect(_k('measure-surface-prev'), findsOneWidget);
-      expect(_k('measure-surface-next'), findsOneWidget);
-      expect(_k('measure-surface-auto'), findsNothing);
-      expect(_k('measure-cycle'), findsNothing);
-      expect(_k('measure-surface-note'), findsNothing);
-      var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-      expect(aux.center.x, closeTo(3.0, 0.03));
-      expect(aux.center.y, closeTo(0, 0.02));
-      expect(aux.center.z, closeTo(0, 0.02));
-      expect(aux.highlightedSurfaceSources, hasLength(9));
-      expect(aux.otherCandidates, hasLength(1));
-      expect(aux.otherCandidates.single.x, closeTo(3.6, 0.03));
+    // AUTO: only plane candidates. Point placement is gated until a plane is
+    // selected, and the old aux views are gone.
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_text(tester, 'measure-surface-note'), '先锁定选定平面，再在平面内选点');
+    expect(_k('pick-aux-views'), findsNothing);
+    expect(_k('measure-surface-prev'), findsOneWidget);
+    expect(_k('measure-surface-next'), findsOneWidget);
+    expect(_k('measure-surface-auto'), findsNothing);
+    expect(_k('measure-cycle'), findsNothing);
+    final canvas = tester.getRect(find.byType(PointCloudViewer));
+    await tester.tapAt(canvas.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(_text(tester, 'measure-step'), '第 1 点');
+    expect(_text(tester, 'measure-hint'), contains('请先点“锁定”选定平面'));
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
 
-      // 下一个表面: manual selection of SurfaceCandidate #2; preview + HUD
-      // update immediately; auto pill appears; identity is still surface-based.
-      await _tapKey(tester, 'measure-surface-next');
-      expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
-      expect(_k('measure-surface-auto'), findsOneWidget);
-      expect(_k('measure-cycle'), findsNothing);
-      aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-      expect(aux.center.x, closeTo(3.6, 0.03));
-      expect(aux.highlightedSurfaceSources, hasLength(9));
-      expect(aux.otherCandidates.single.x, closeTo(3.0, 0.03));
+    // AUTO manual target selection still works before selecting a plane.
+    await _tapKey(tester, 'measure-surface-next');
+    expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
+    expect(_k('measure-surface-auto'), findsOneWidget);
+    await _tapKey(tester, 'measure-surface-prev');
+    expect(_text(tester, 'measure-candidate'), '表面 1/2 · 手动');
+    await _tapKey(tester, 'measure-surface-auto');
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_k('measure-surface-auto'), findsNothing);
 
-      // 上一个表面 goes back (still an explicit manual choice).
-      await _tapKey(tester, 'measure-surface-prev');
-      expect(_text(tester, 'measure-candidate'), '表面 1/2 · 手动');
-      expect(
-        (tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews))).center.x,
-        closeTo(3.0, 0.03),
-      );
+    // Select the back plane. Locking is the plane step: it succeeds without
+    // requiring the ray to have snapped a point, highlights the plane and
+    // enables point picking.
+    await _tapKey(tester, 'measure-surface-next');
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
+    expect(_pillText(tester, 'measure-lock'), '解锁');
+    expect(_text(tester, 'measure-surface-note'), contains('拟合质量：'));
+    expect(_text(tester, 'measure-surface-note'), contains('连续区域'));
+    expect(controller.surfaceIsolationActive, isTrue);
+    expect(controller.surfaceIsolationCount, greaterThanOrEqualTo(9));
+    expect(controller.hasSurfaceMesh, isTrue);
+    expect(controller.debugSurfaceMeshTriangleCount, greaterThan(0));
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
 
-      // 自动 → back to auto recommendation (no longer manual).
-      await _tapKey(tester, 'measure-surface-auto');
-      expect(_text(tester, 'measure-candidate'), '表面 1/2');
-      expect(_k('measure-surface-auto'), findsNothing);
-
-      // Manual back surface, confirm point 1 → must use the BACK surface's
-      // anchor (3.6,0,0), not the legacy nearest raw front candidate.
-      await _tapKey(tester, 'measure-surface-next');
-      expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
-      await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-step'), '第 2 点');
-      // Surface state/preview survives after the point; manual choice remains.
-      expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
-      aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-      expect(aux.center.x, closeTo(3.6, 0.03));
-
-      // Switch to front surface and confirm point 2 → length = 0.600 m
-      // (back anchor → front anchor). 选点 follows the current surface.
-      await _tapKey(tester, 'measure-surface-prev');
-      expect(_text(tester, 'measure-candidate'), '表面 1/2 · 手动');
-      await _tapKey(tester, 'measure-confirm');
-      expect(_text(tester, 'measure-result-name'), '长度 1');
-      expect(_text(tester, 'measure-result-value'), '0.600 m');
-      expect(tester.takeException(), isNull);
-      await _flushSnackBars(tester);
-    },
-  );
+    // Switch plane while locked (prev → front), then snap the second point
+    // on that plane: back(3.6,0,0) → front(3.0,0,0) = 0.600 m.
+    await _tapKey(tester, 'measure-surface-prev');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-result-name'), '长度 1');
+    expect(_text(tester, 'measure-result-value'), '0.600 m');
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(controller.surfaceIsolationActive, isFalse);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
 
   testWidgets('v0.41 Auto Surface Snap：单一表面显示 表面 1/1 但不显示切换按钮', (tester) async {
     // —— A) Single valid surface: 3×3 plane at x=3.0 (first-person +X) ——
@@ -1281,24 +1349,29 @@ void main() {
     expect(_k('measure-surface-next'), findsNothing);
     expect(_k('measure-surface-auto'), findsNothing);
     expect(_k('measure-cycle'), findsNothing);
-    expect(_k('measure-surface-note'), findsNothing);
-    final aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.0, 0.03));
-    expect(aux.highlightedSurfaceSources, hasLength(9));
-    expect(aux.otherCandidates, isEmpty);
-    await _tapKey(tester, 'measure-confirm');
-    expect(_text(tester, 'measure-step'), '第 2 点');
-    expect(_text(tester, 'measure-candidate'), '表面 1/1');
-    // v0.42 single-surface lock: 已锁定 · 表面 1/1; still no switcher; unlock.
+    expect(_k('pick-aux-views'), findsNothing);
+    expect(_text(tester, 'measure-surface-note'), '先锁定选定平面，再在平面内选点');
+    // v0.52: plane selection comes first; then point picking is available.
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
     expect(_pillText(tester, 'measure-lock'), '解锁');
+    expect(_text(tester, 'measure-surface-note'), contains('拟合质量：高'));
+    expect(_text(tester, 'measure-surface-note'), contains('连续区域'));
+    expect(h1.controller.surfaceIsolationActive, isTrue);
+    expect(h1.controller.surfaceIsolationCount, greaterThanOrEqualTo(9));
+    expect(h1.controller.hasSurfaceMesh, isTrue);
+    expect(h1.controller.debugSurfaceMeshTriangleCount, greaterThan(0));
     expect(_k('measure-surface-prev'), findsNothing);
     expect(_k('measure-surface-next'), findsNothing);
     expect(_k('measure-surface-auto'), findsNothing);
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '表面 1/1');
     expect(_pillText(tester, 'measure-lock'), '锁定');
+    expect(_text(tester, 'measure-surface-note'), '先锁定选定平面，再在平面内选点');
+    expect(h1.controller.surfaceIsolationActive, isFalse);
     expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
@@ -1328,10 +1401,6 @@ void main() {
         findsOneWidget,
         reason: 'no reliable surface → legacy raw cycling remains',
       );
-      final rawAux = tester.widget<PcdPickAuxViews>(
-        find.byType(PcdPickAuxViews),
-      );
-      expect(rawAux.highlightedSurfaceSources, isEmpty);
       await _tapKey(tester, 'measure-cycle');
       expect(_text(tester, 'measure-candidate'), isNot(rawLabel));
       expect(_text(tester, 'measure-surface-note'), '无可靠表面');
@@ -1378,9 +1447,6 @@ void main() {
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
     expect(_pillText(tester, 'measure-lock'), '解锁');
     expect(_k('measure-surface-auto'), findsNothing);
-    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.6, 0.03));
-    expect(aux.highlightedSurfaceSources, hasLength(9));
 
     // Orbit quick tap: same as 选点 (surface-constrained). A nearer raw front
     // candidate exists on canvas, but locked back must be used.
@@ -1390,18 +1456,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 160));
     expect(_text(tester, 'measure-step'), '第 2 点');
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.6, 0.03));
 
     // Unlock → AUTO auto recommendation (front; manual cleared).
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '表面 1/2');
     expect(_pillText(tester, 'measure-lock'), '锁定');
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.0, 0.03));
 
-    // Confirm point 2 on auto front: length back(3.6)→front(3.0)=0.600 m.
-    // A bypass to the raw nearest front point would duplicate/no result.
+    // v0.52: point placement is gated in AUTO, so select the front plane first;
+    // then confirm point 2: length back(3.6)→front(3.0)=0.600 m.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-result-name'), '长度 1');
     expect(_text(tester, 'measure-result-value'), '0.600 m');
@@ -1417,11 +1481,13 @@ void main() {
         for (final z in <double>[-0.1, 0.0, 0.1]) <double>[3.0, y, z],
     ];
     var k = 0;
-    for (final y in <double>[-0.1, 0.0, 0.1]) {
-      for (final z in <double>[-0.1, 0.0, 0.1]) {
+    for (final y in <double>[-0.15, -0.05, 0.05, 0.15]) {
+      for (final z in <double>[-0.15, -0.05, 0.05, 0.15]) {
         cloud.add(<double>[3.6 + ((k++ % 2 == 0) ? 0.08 : -0.08), y, z]);
       }
     }
+    // The back target has 8/8 points in two x layers 16 cm apart: 50/50 is
+    // below the 55% purity gate of every quality tier and must still fail.
     final h = await _pumpViewer(tester, cloud);
     expect(
       h.controller.activatePostDevicePose(
@@ -1442,9 +1508,9 @@ void main() {
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
     await _tapKey(tester, 'measure-surface-next');
     expect(_text(tester, 'measure-candidate'), startsWith('切换失败 · 表面 2/2'));
-    expect(_text(tester, 'measure-surface-note'), contains('拟合质量不足'));
+    expect(_text(tester, 'measure-surface-note'), contains('表面拟合失败'));
     expect(_pillText(tester, 'measure-lock'), '解锁');
-    expect(find.byType(PcdPickAuxViews), findsNothing);
+    expect(_k('pick-aux-views'), findsNothing);
     // Disabled confirm: tapping must add no point and must not use old coords.
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-step'), '第 1 点');
@@ -1454,8 +1520,159 @@ void main() {
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '表面 1/2');
     expect(_pillText(tester, 'measure-lock'), '锁定');
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-step'), '第 2 点');
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.54 相邻墙面/地面可切换为两个平面，锁定采用手动选择且区域可连续成面', (tester) async {
+    final cloud = <List<double>>[
+      // Vertical wall x=3.0 and horizontal floor y=-0.1 meeting at a corner.
+      for (var iy = 0; iy < 7; iy++)
+        for (var iz = 0; iz < 11; iz++)
+          <double>[3.0, -0.12 + iy * 0.06, (iz - 5) * 0.06],
+      for (var ix = 0; ix < 11; ix++)
+        for (var iz = 0; iz < 11; iz++)
+          <double>[2.7 + ix * 0.06, -0.1, (iz - 5) * 0.06],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(_text(tester, 'measure-candidate'), '表面 1/2');
+    expect(_k('measure-surface-prev'), findsOneWidget);
+    expect(_k('measure-surface-next'), findsOneWidget);
+
+    await _tapKey(tester, 'measure-surface-next');
+    expect(_text(tester, 'measure-candidate'), '表面 2/2 · 手动');
+    expect(_k('measure-surface-auto'), findsOneWidget);
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
+    expect(_text(tester, 'measure-surface-note'), contains('连续区域'));
+    expect(h.controller.surfaceIsolationActive, isTrue);
+    expect(h.controller.hasSurfaceMesh, isTrue);
+    expect(h.controller.debugSurfaceMeshTriangleCount, greaterThan(0));
+
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.55 测量 HUD 可进入点选旋转中心模式，下一次画面点击设中心', (tester) async {
+    final cloud = <List<double>>[
+      for (var iy = 0; iy < 7; iy++)
+        for (var ix = 0; ix < 7; ix++)
+          <double>[(ix - 3) * 0.1, 0, (iy - 3) * 0.1],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(h.controller.poseCameraActive, isFalse);
+    expect(_k('measure-pick-pivot'), findsOneWidget);
+
+    await _tapKey(tester, 'measure-pick-pivot');
+    expect(h.controller.pivotPickMode, isTrue);
+    expect(_text(tester, 'measure-hint'), contains('点击画面选择旋转中心'));
+
+    final center = h.controller.viewerSize.center(Offset.zero);
+    Offset? best;
+    vm.Vector3? bestSource;
+    var bestD = double.infinity;
+    for (final p in h.controller.debugDisplayPoints) {
+      final o = h.controller.projectToScreen(p.position);
+      if (o == null) continue;
+      final d = (o - center).distanceSquared;
+      if (d < bestD) {
+        bestD = d;
+        best = o;
+        bestSource = viewerToSource(p.position);
+      }
+    }
+    expect(best, isNotNull);
+    expect(bestSource, isNotNull);
+    final canvas = tester.getRect(
+      find.byKey(const ValueKey<String>('capture-viewer-canvas')),
+    );
+    await tester.tapAt(canvas.topLeft + best!);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(h.controller.pivotPickMode, isFalse);
+    final pivot = h.controller.pivotSource;
+    expect((pivot - bestSource!).length, lessThan(0.15));
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.56 雷达候选随准星刷新，而不是使用锁定时的静态点集', (tester) async {
+    final cloud = <List<double>>[
+      for (var iz = 0; iz < 17; iz++)
+        for (var ix = 0; ix < 17; ix++)
+          <double>[(ix - 8) * 0.1, 0.03 * ((ix + iz) % 3), (iz - 8) * 0.1],
+    ];
+    final h = await _pumpViewer(tester, cloud);
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    PcdMeasureOverlay overlay() =>
+        tester.widget<PcdMeasureOverlay>(find.byType(PcdMeasureOverlay));
+    final before = overlay().candidates.map((c) => c.displayIndex).toList();
+    expect(before, isNotEmpty);
+
+    h.controller.camera.update(translation: const Offset(90, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final after = overlay().candidates.map((c) => c.displayIndex).toList();
+    expect(after, isNotEmpty);
+    expect(
+      after,
+      isNot(equals(before)),
+      reason: 'radar must use the current crosshair pool, not a static group',
+    );
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.57 测量 HUD：锁定与精度位于最左侧，旋转中心留在中央与右上角之间', (tester) async {
+    final cloud = <List<double>>[
+      for (var iz = 0; iz < 35; iz++)
+        for (var ix = 0; ix < 35; ix++)
+          <double>[(ix - 17) * 0.1, 0, (iz - 17) * 0.1],
+    ];
+    await _pumpViewer(tester, cloud);
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(_k('measure-lock'), findsOneWidget);
+    expect(_k('measure-fit-precision'), findsOneWidget);
+    expect(_k('measure-pick-pivot'), findsOneWidget);
+    expect(_k('measure-window-toggle'), findsOneWidget);
+    final status = tester.getRect(find.byType(PcdMeasureStatusPill));
+    final lock = tester.getRect(_k('measure-lock'));
+    final precision = tester.getRect(_k('measure-fit-precision'));
+    final switchTool = tester.getRect(_k('measure-tool-switch'));
+    final pivot = tester.getRect(_k('measure-pick-pivot'));
+    final topRight = tester.getRect(_k('measure-window-toggle'));
+    expect(lock.left, lessThan(20));
+    expect(lock.right, lessThan(status.left));
+    expect(precision.left, lessThan(20));
+    expect(precision.right, lessThan(status.left));
+    expect(precision.top, greaterThanOrEqualTo(lock.bottom));
+    expect(switchTool.left, lessThan(20));
+    expect(pivot.center.dx, greaterThan(status.right));
+    expect(pivot.center.dx, lessThan(topRight.left));
+    expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
 
@@ -1482,20 +1699,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 210));
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
-    var aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.0, 0.03));
     await _tapKey(tester, 'measure-surface-next');
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 2/2');
     expect(_pillText(tester, 'measure-lock'), '解锁');
     expect(_k('measure-surface-auto'), findsNothing);
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.6, 0.03));
-    expect(aux.otherCandidates, hasLength(1));
-    expect(aux.otherCandidates.single.x, closeTo(3.0, 0.03));
     await _tapKey(tester, 'measure-surface-prev');
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/2');
-    aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    expect(aux.center.x, closeTo(3.0, 0.03));
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '表面 1/2');
     expect(_k('measure-surface-auto'), findsNothing);
@@ -1503,9 +1712,7 @@ void main() {
     await _flushSnackBars(tester);
   });
 
-  testWidgets('v0.43 几何吸附回退：局部拟合失败 → 显式「原始点回退」提示，预览/选点用锁定表面原始点（不切面、不假几何）', (
-    tester,
-  ) async {
+  testWidgets('v0.48 稳健平面锁定：局部小凸起不再导致拟合失败或原始点回退，预览贴回真实平面', (tester) async {
     final cloud = <List<double>>[];
     for (var iy = 0; iy < 9; iy++) {
       for (var ix = 0; ix < 9; ix++) {
@@ -1531,16 +1738,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
     await _openMeasure(tester);
     await tester.pump(const Duration(milliseconds: 220));
-    // Global plane lock succeeds (RMS ≈ .027 < .04), but the local central
-    // window is bumpy (local RMS ≈ .08 > local gate) → raw fallback.
+    // Robust lock identifies the outer flat plane; the central ±0.06 bump is
+    // rejected as out-of-plane noise. The preview/confirm use the fitted plane.
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
-    final note = _text(tester, 'measure-surface-note');
-    expect(note, contains('原始点回退'));
-    expect(note, contains('拟合残差'));
-    final aux = tester.widget<PcdPickAuxViews>(find.byType(PcdPickAuxViews));
-    // Fallback anchor is a raw member, not the fitted plane intersection x=3.
-    expect((aux.center.x - 3.0).abs(), closeTo(0.06, 0.02));
+    expect(_text(tester, 'measure-surface-note'), contains('拟合质量：高'));
+    expect(h.controller.surfaceIsolationActive, isTrue);
     expect(_k('measure-surface-prev'), findsNothing);
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-step'), '第 2 点');
@@ -1549,7 +1752,79 @@ void main() {
     // Unlock → AUTO anchor, no fallback notice.
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '表面 1/1');
-    expect(_k('measure-surface-note'), findsNothing);
+    expect(_text(tester, 'measure-surface-note'), '先锁定选定平面，再在平面内选点');
+    expect(h.controller.surfaceIsolationActive, isFalse);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.52 拟合质量分级＋平面隔离：7 cm 厚地面强制低档锁定并面内吸点', (tester) async {
+    final cloud = <List<double>>[];
+    for (var iy = 0; iy < 10; iy++) {
+      for (var ix = 0; ix < 10; ix++) {
+        final flipped =
+            (ix == 0 && iy == 1) ||
+            (ix == 1 && iy == 0) ||
+            (ix == 2 && iy == 1) ||
+            (ix == 1 && iy == 2);
+        final lower = ((ix + iy) % 2 == 0) || flipped;
+        cloud.add(<double>[
+          lower ? 3.0 : 3.07,
+          (ix - 4.5) * 0.1,
+          (iy - 4.5) * 0.1,
+        ]);
+      }
+    }
+    final h = await _pumpViewer(tester, cloud);
+    expect(
+      h.controller.activatePostDevicePose(
+        ViewerDevicePose(
+          position: vm.Vector3.zero(),
+          orientation: vm.Quaternion.identity(),
+          gravityWorld: vm.Vector3(0, 0, -9.81),
+          timestamp: 0,
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await _openMeasure(tester);
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    expect(_pillText(tester, 'measure-fit-precision'), '精度：高');
+    // Forced high must refuse this 7 cm-thick ground instead of silently
+    // dropping to medium/low (no automatic downgrade).
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    expect(_pillText(tester, 'measure-lock'), '锁定');
+    expect(_text(tester, 'measure-hint'), contains('平面内点比例不足'));
+    // Switch the forced precision high → medium → low, then lock succeeds
+    // with the explicitly requested low grade.
+    await _tapKey(tester, 'measure-fit-precision');
+    expect(_pillText(tester, 'measure-fit-precision'), '精度：中');
+    await _tapKey(tester, 'measure-fit-precision');
+    expect(_pillText(tester, 'measure-fit-precision'), '精度：低');
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), startsWith('已锁定'));
+    expect(_k('measure-fit-precision'), findsNothing);
+    final note = _text(tester, 'measure-surface-note');
+    expect(note, contains('拟合质量：低'));
+    expect(note, contains('cm内'));
+    expect(note, contains('RMS'));
+    expect(note, contains('连续区域'));
+    expect(note, isNot(contains('原始点回退')));
+    expect(h.controller.surfaceIsolationActive, isTrue);
+    expect(h.controller.surfaceIsolationCount, greaterThanOrEqualTo(80));
+    expect(h.controller.hasSurfaceMesh, isTrue);
+    expect(h.controller.debugSurfaceMeshTriangleCount, greaterThan(0));
+    await _tapKey(tester, 'measure-confirm');
+    expect(_text(tester, 'measure-step'), '第 2 点');
+    // v0.53: changing the display set invalidates the region-indexed lock
+    // instead of reusing membership indices from the old point set.
+    h.controller.setDisplayDensity(ViewerDensity.dense);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(_pillText(tester, 'measure-lock'), '锁定');
+    expect(h.controller.hasSurfaceMesh, isFalse);
+    expect(tester.takeException(), isNull);
     await _flushSnackBars(tester);
   });
 
@@ -1580,6 +1855,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 160));
     expect(_text(tester, 'measure-candidate'), startsWith('表面'));
     final c0 = controller.pivotSource;
+    // v0.52: select the plane first, then the stale-preview confirm checks run
+    // against the locked plane's actual-member snap.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), startsWith('已锁定'));
 
     // Move crosshair D and immediately confirm: must use D's fresh preview.
     await jump(vm.Vector3(0.2, 0.2, 0));
@@ -1679,9 +1958,11 @@ void main() {
     await _openMeasureWindow(tester);
 
     // Angle A(0,0)-B(.2,0)-C(0,.2): 45.0° at B, all picks via surface mode.
-    await _tapKey(tester, 'measure-tool-angle');
+    await _switchMeasureTool(tester, 'angle');
     await _closeMeasureWindow(tester);
     expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), startsWith('已锁定'));
     await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
     await _tapKey(tester, 'measure-confirm');
     await _pivotTo(tester, controller, vm.Vector3(0.2, 0, 0));
@@ -1693,8 +1974,12 @@ void main() {
     expect(_text(tester, 'measure-result-value'), '45.0°');
 
     // Area rectangle .2 × .2 = 0.040 m²; finish closes the polygon.
-    await _tapKey(tester, 'measure-tool-area');
+    await _switchMeasureTool(tester, 'area');
     await _closeMeasureWindow(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(_text(tester, 'measure-candidate'), startsWith('表面'));
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), startsWith('已锁定'));
     await _pivotTo(tester, controller, vm.Vector3(0, 0, 0));
     await _tapKey(tester, 'measure-confirm');
     await _pivotTo(tester, controller, vm.Vector3(0.2, 0, 0));
@@ -1746,6 +2031,9 @@ void main() {
     expect(find.text('回准星'), findsNothing);
     await _tapKey(tester, 'measure-lock');
     expect(_text(tester, 'measure-candidate'), '表面 1/1');
+    // v0.52: point placement requires the plane-selection step again.
+    await _tapKey(tester, 'measure-lock');
+    expect(_text(tester, 'measure-candidate'), '已锁定 · 表面 1/1');
     await _tapKey(tester, 'measure-confirm');
     expect(_text(tester, 'measure-step'), '第 2 点');
     expect(tester.takeException(), isNull);
@@ -1819,24 +2107,16 @@ void main() {
     expect(c.isRenderLodActive, isTrue);
     expect(c.submittedPointCount, kViewerInteractionPointLimit);
     expect(c.submittedPointCount, lessThan(c.displayPointCount));
-    // v0.32: interaction thinning is uniform (evenly spaced in candidate
-    // order), not P2.7 hash-random. Selected indices stay in arrival order
-    // (hash quotas scramble them) and fill exactly the 25k budget.
+    // v0.56: post chunks use the hierarchical spatial sampling order, so the
+    // gesture budget is spatially uniform through the quota path. The set is
+    // unique and fills the 25k budget (index ordering is chunk order, not the
+    // old arrival-order Bresenham path).
     final plan = c.debugRenderPlan;
     final selected = plan.submittedDisplayIndices
         .sublist(0, plan.submittedIndexCount)
         .toList();
     expect(selected.length, kViewerInteractionPointLimit);
-    var increasingPairs = 0;
-    for (var i = 1; i < selected.length; i++) {
-      if (selected[i] > selected[i - 1]) increasingPairs++;
-    }
-    expect(
-      increasingPairs,
-      greaterThan(selected.length * 3 ~/ 4),
-      reason:
-          'uniform selection preserves arrival order; hash quota scrambles it',
-    );
+    expect(selected.toSet(), hasLength(selected.length));
     // Colour buffer still frozen during the gesture.
     expect(List<int>.of(c.debugDynamicColorBuffer!), before);
 
@@ -1970,4 +2250,127 @@ void main() {
       await _flushSnackBars(tester);
     },
   );
+  testWidgets('v0.57 进入测量先只显示全部工具选择；未选工具不出现选点/锁定/计算 HUD', (tester) async {
+    final cloud = <List<double>>[
+      for (var iz = 0; iz < 21; iz++)
+        for (var ix = 0; ix < 21; ix++)
+          <double>[(ix - 10) * 0.1, 0, (iz - 10) * 0.1],
+    ];
+    await _pumpViewer(tester, cloud);
+    await _tapKey(tester, 'pcd-viewer-measure');
+    await tester.pump(const Duration(milliseconds: 180));
+
+    expect(_k('measure-tool-chooser'), findsOneWidget);
+    expect(_k('measure-tool-switch'), findsNothing);
+    for (final tool in <String>[
+      'length',
+      'angle',
+      'area',
+      'volume',
+      'section',
+    ]) {
+      expect(_k('measure-tool-$tool'), findsOneWidget);
+    }
+    expect(_k('measure-tool-chooser-close'), findsOneWidget);
+    expect(_k('pcd-measure-overlay'), findsNothing);
+    expect(_k('measure-confirm'), findsNothing);
+    expect(_k('measure-calc-fab'), findsNothing);
+    expect(_k('measure-window-toggle'), findsNothing);
+    expect(_k('measure-lock'), findsNothing);
+    expect(_k('measure-fit-precision'), findsNothing);
+    expect(_k('measure-section-axis-X'), findsNothing);
+    expect(_k('measure-volume-obb'), findsNothing);
+    expect(find.text('选点'), findsNothing);
+
+    await _tapKey(tester, 'measure-tool-chooser-close');
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(_k('measure-tool-chooser'), findsNothing);
+    expect(_k('pcd-viewer-measure'), findsOneWidget);
+    expect(_k('pcd-measure-overlay'), findsNothing);
+    expect(_k('viewer-focus-toggle'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
+
+  testWidgets('v0.57 选截面后只显示截面操作并分散在边缘；切换工具可退回原工具状态', (tester) async {
+    final cloud = <List<double>>[
+      for (var iz = 0; iz < 21; iz++)
+        for (var ix = 0; ix < 21; ix++)
+          <double>[(ix - 10) * 0.1, 0, (iz - 10) * 0.1],
+    ];
+    await _pumpViewer(tester, cloud);
+    await _tapKey(tester, 'pcd-viewer-measure');
+    await tester.pump(const Duration(milliseconds: 160));
+    await _tapKey(tester, 'measure-tool-section');
+    await tester.pump(const Duration(milliseconds: 180));
+
+    expect(_k('measure-tool-chooser'), findsNothing);
+    expect(_k('pcd-measure-overlay'), findsOneWidget);
+    expect(_k('measure-tool-length'), findsNothing);
+    expect(_k('measure-section-axis-X'), findsOneWidget);
+    expect(_k('measure-section-position'), findsOneWidget);
+    expect(_k('measure-section-move'), findsOneWidget);
+    expect(_k('measure-calc-fab'), findsOneWidget);
+    expect(
+      find.descendant(of: _k('measure-calc-fab'), matching: find.text('记录')),
+      findsOneWidget,
+      reason: 'section results are already live; the FAB records them',
+    );
+    expect(_k('measure-snap'), findsNothing);
+    expect(_text(tester, 'measure-step'), '截面 X');
+
+    // The section operation cards and calculate FAB sit on opposite edges;
+    // none of them covers the actual canvas centre.
+    final canvas = tester.getRect(find.byType(PointCloudViewer));
+    final axis = tester.getRect(_k('measure-section-axis-X'));
+    final position = tester.getRect(_k('measure-section-position'));
+    final move = tester.getRect(_k('measure-section-move'));
+    final calc = tester.getRect(_k('measure-calc-fab'));
+    expect(axis.right, lessThan(canvas.center.dx));
+    expect(position.right, lessThan(canvas.center.dx));
+    expect(calc.left, greaterThan(canvas.center.dx));
+    expect(
+      tester.getRect(find.byType(PcdMeasureSectionAxisHud)).top,
+      greaterThan(tester.getRect(_k('measure-tool-switch')).bottom),
+      reason: 'the tool switch and section cards must occupy separate bands',
+    );
+    for (final rect in <Rect>[axis, position, move, calc]) {
+      expect(
+        rect.contains(canvas.center),
+        isFalse,
+        reason: 'section controls must not cover the main canvas centre',
+      );
+    }
+
+    // Reopen chooser: other controls disappear; backing out returns to the
+    // same section tool instead of starting over.
+    await _tapKey(tester, 'measure-tool-switch');
+    expect(_k('measure-tool-chooser'), findsOneWidget);
+    expect(_k('pcd-measure-overlay'), findsNothing);
+    expect(_k('measure-section-axis-X'), findsNothing);
+    expect(_k('measure-calc-fab'), findsNothing);
+    await _tapKey(tester, 'measure-tool-chooser-close');
+    expect(_k('measure-tool-chooser'), findsNothing);
+    expect(_k('pcd-measure-overlay'), findsOneWidget);
+    expect(_k('measure-section-axis-X'), findsOneWidget);
+    expect(_text(tester, 'measure-step'), '截面 X');
+
+    // Switching to volume replaces the section controls with volume controls;
+    // heightfield adds a second card without bringing back section actions.
+    await _switchMeasureTool(tester, 'volume');
+    expect(_k('measure-volume-obb'), findsOneWidget);
+    expect(_k('measure-volume-heightfield'), findsOneWidget);
+    expect(_k('measure-section-axis-X'), findsNothing);
+    expect(
+      find.descendant(of: _k('measure-calc-fab'), matching: find.text('计算')),
+      findsOneWidget,
+      reason: 'volume still needs an explicit calculation',
+    );
+    await _tapKey(tester, 'measure-volume-heightfield');
+    expect(_k('measure-height-base-horizontal'), findsOneWidget);
+    expect(_k('measure-height-grid-8'), findsOneWidget);
+    expect(_k('measure-calc-fab'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _flushSnackBars(tester);
+  });
 }

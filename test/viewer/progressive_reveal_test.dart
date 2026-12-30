@@ -1,4 +1,4 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:pointtrail_flutter/viewer/progressive_reveal.dart';
 import 'package:pointtrail_flutter/viewer/viewer_settings.dart';
 
@@ -323,4 +323,56 @@ void main() {
       expect(r.hardFrameMs, kViewerProgressiveHardFrameMs);
     },
   );
+
+  group('LiveStartupRevealRamp', () {
+    test('starts at the baseline, grows with smoothstep, then settles', () {
+      final r = LiveStartupRevealRamp(
+        startBudget: 1000,
+        steadyBudget: 25000,
+        durationMs: 1000,
+      );
+      expect(r.started, isFalse);
+      expect(r.active, isFalse);
+      r.begin();
+      expect(r.started, isTrue);
+      expect(r.active, isTrue);
+      expect(r.budget, 1000);
+      // smoothstep(0.25) = 0.15625 → 1000 + 24000×0.15625 = 4750.
+      expect(r.step(250), 4750);
+      expect(r.active, isTrue);
+      // smoothstep(0.5) = 0.5 → midpoint of the budget span.
+      expect(r.step(250), 13000);
+      expect(r.active, isTrue);
+      expect(r.step(500), 25000);
+      expect(r.active, isFalse);
+      expect(r.started, isTrue);
+      expect(r.step(500), 25000, reason: 'settled budget never overshoots');
+
+      r.begin();
+      expect(r.budget, 1000);
+      expect(r.active, isTrue);
+      r.cancel();
+      expect(r.started, isFalse);
+      expect(r.active, isFalse);
+    });
+
+    test('zero duration or an already-steady start needs no ramp', () {
+      final zero = LiveStartupRevealRamp(
+        startBudget: 1000,
+        steadyBudget: 1000,
+        durationMs: 6000,
+      );
+      zero.begin();
+      expect(zero.active, isFalse);
+      zero.cancel();
+      final noDuration = LiveStartupRevealRamp(
+        startBudget: 1000,
+        steadyBudget: 25000,
+        durationMs: 0,
+      );
+      noDuration.begin();
+      expect(noDuration.active, isFalse);
+      expect(noDuration.budget, 1000);
+    });
+  });
 }

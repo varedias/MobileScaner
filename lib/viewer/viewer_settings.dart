@@ -49,6 +49,7 @@ const int kViewerStaticRenderPointLimit = int.fromEnvironment(
 );
 
 /// v0.47 — 事后查看大 PCD 的渐进显示（progressive reveal）默认「流畅」上限。
+/// v0.57：恢复 300k；层级采样负责均匀稀疏，不再靠降低默认预算掩盖缺块。
 ///
 /// 手势结束不再一次性把全部 display 点提交（10.76M 源点 → 3.74M display 点
 /// 的全量单帧在 V2301A 上可达数百 ms~秒级），而是从交互预算 (25k) 开始逐级
@@ -132,6 +133,27 @@ const int kViewerLiveFrontierBudgetPermille = int.fromEnvironment(
 const int kViewerNewPointFadeInMs = 220;
 const int kViewerPointFadeOutMs = 180;
 const int kViewerLiveColorTransitionMs = 180;
+
+/// v0.54 — live-mapping startup render ramp.
+///
+/// A fresh real-time mapping session starts with a small submitted-point budget
+/// and grows smoothly (smoothstep, not a geometric jump) to the normal 25k
+/// static render budget. Display/source/picking data are still appended in
+/// full; this only limits what is submitted during the first few seconds.
+/// Off unless the live mapping controller enables it, so static PCD/post tests
+/// and direct viewer embeddings keep their existing immediate budgets.
+const int kViewerLiveStartupStartPointLimit = int.fromEnvironment(
+  'PT_LIVE_STARTUP_START_POINTS',
+  defaultValue: 1200,
+);
+const int kViewerLiveStartupDurationMs = int.fromEnvironment(
+  'PT_LIVE_STARTUP_DURATION_MS',
+  defaultValue: 6000,
+);
+const int kViewerLiveStartupTickMs = int.fromEnvironment(
+  'PT_LIVE_STARTUP_TICK_MS',
+  defaultValue: 100,
+);
 
 /// Debounce for the ONE trailing settle repaint: while live data ticks keep
 /// arriving (paints every ~100 ms) the fades advance on those normal paints and

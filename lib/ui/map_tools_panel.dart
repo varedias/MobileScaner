@@ -21,7 +21,8 @@ import 'widgets/pt_buttons.dart';
 ///    宿主会关闭本面板让画布无遮挡，单指画闭合圈即自动筛选（选区行为由
 ///    共享 [PointCloudViewerController] 完成，未改动）；再次打开「工具」可
 ///    清除选区或退出选区；
-///  * **旋转中心**：当前旋转中心值（`viewer-pivot-current`）+ 旋转中心归零
+///  * **旋转中心**：当前旋转中心值（`viewer-pivot-current`）+ 点选旋转中心
+///    （`viewer-pick-pivot`，单次点击画布选点）+ 旋转中心归零
 ///    （`viewer-reset-pivot`，Capture 的“旋转中心归零”）；双击选点仍可用；
 ///  * **重新加载**（`viewer-map-reload`）：从磁盘重新读取 PCD 与轨迹侧车，
 ///    保留相机 / 旋转中心 / 全屏 / 面板；加载中禁用并显示进度；
@@ -74,6 +75,24 @@ class MapToolsPanel extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
+                PtSecondaryButton(
+                  key: const ValueKey<String>('viewer-pick-pivot'),
+                  label: c.pivotPickMode ? '点击点云…' : '点选旋转中心',
+                  icon: Icons.my_location_rounded,
+                  expand: false,
+                  dense: true,
+                  height: 42,
+                  onPressed:
+                      c.hasData &&
+                          !c.poseCameraActive &&
+                          !c.selectionModeEnabled &&
+                          !c.isSelectingRegion
+                      ? () {
+                          c.beginPivotPick();
+                          onRequestClose?.call();
+                        }
+                      : null,
+                ),
                 PtSecondaryButton(
                   key: const ValueKey<String>('viewer-selection-toggle'),
                   label: c.selectionModeEnabled ? '退出选区' : '开始选区',

@@ -319,6 +319,105 @@
 - **验证**：Java 仿真（200 扫描/2.22× SLAM/队列 3）：开环 8× 53/200、丢 147；直连背压 200/200、0 丢、2.15×；stub 编译通过；Flutter 598 pass（task 26、fast UI 3、bridge 11）；analyze clean、format 148；证据 `p2-27-fast-pcd-direct-flow/`。
 - **限制**：未真机/未完整 APK；直连依赖 PCAP 有序（native 20ms）；实际速度可能<4×；仿真非真机；真机看 `observedScanDrops=0`/`inputDropped` 不增长/PCD 完整。
 
+### 3.39 v0.59 — 漫游视角无限制自由旋转
+
+- **限制根因**：`PointCloudViewerController.freeFlyLookBy` 对 `_flyPitchDeg` 使用 `clamp(-85,85)`；且姿态由 yaw/pitch 球面公式生成，`right=forward×worldUp` 在正上/正下附近有奇点。
+- **修复**：改为权威 `forward/up` 方向向量帧；进入漫游时由当前方向与 up 建立正交基并保存 entry 向量。每次 `freeFlyLookBy` 先绕当前世界 up 旋转 yaw（可无限累积），再绕当前局部 right 旋转 pitch（不再 clamp，可越过 ±90°/180° 进入倒置），用 Rodrigues 公式更新并重新正交归一化。`_freeFlyPoseFromOrientation` 直接由 forward/up 构造 pose；复位恢复 entry forward/up。`freeFlyYawDegrees/PitchDegrees` 继续由 forward 反算供诊断/选点夹具使用。
+- **验证**：漫游 widget 测试新增 entry → pitch 200° → 断言 forward.y/up.y 与 Rodrigues 期望一致 → 反向 -200° 回到 entry。measure 29 pass、locked_region 2 pass、picking 116 pass；全量 665 pass、analyze clean、format 157、debug APK 成功；证据 `docs/evidence/phase2/p2-40-free-fly-rotation/README.md`。未真机验证手势体感。
+- **限制/说明**：允许倒置/任意 roll；pitch getter 只返回 forward 反算主值 [-90°,90°]，不代表累计角度，实际相机不限；未真机量化连续高频拖动的数值稳定性。
+
+### 3.38 v0.58 — 统一密度上限均匀抽稀、稀疏块不抽稀、截面“记录”
+
+- **仍缺块的根因**：v0.57 的层级前缀只解决“块内怎么取点”，但 chunk 配额仍按原始候选点数比例分配，密集块继续拿到更多预算、稀疏块同样被按比例抽稀，原有密度差未消除。部分层/极小配额仍会让局部缺代表。
+- **统一密度上限**：Post 层级路径在可见候选超过预算时，对可见 chunk 做水填充：二分最大整数 `T` 使 `Σmin(count_i,T)≤limit`；`q_i=min(count_i,T)`。稀疏块（count≤T）全部保留，密集块一律降到同一绝对上限；剩余整数零头逐块 +1 给仍高于上限的密集块（块间差 ≤1）。块内仍取 v0.57 空间层级顺序前缀。候选总数不超过预算仍直接全量；live 继续 P2.7 哈希/比例配额；完整模式、数据、picking/量测/选区/Focus 不变。
+- **截面按钮**：预览已实时更新，FAB 改为「记录」（`bookmark_add_rounded`，语义「记录截面结果」）；`_recordSection()` 直接保存当前 `_sectionPreview`，不再重扫或重算；无预览提示「截面无点」。体积继续显示「计算」。
+- **验证**：新增 scheduler 稀疏块（3 点）+ 两个密集块（各 100 点）、预算 53 → 稀疏 3 点全保留、密集各 25 点；water-fill 3×27/预算30仍每块10点；measure 断言截面「记录」、体积「计算」。全量 **665 pass**、scheduler 14、measure 29、controller 34、chunk 14、page 28、picking 116；analyze clean、format 157、本地 debug APK 成功；未真机、未提交/推送。证据 `docs/evidence/phase2/p2-39-density-cap-section-record/README.md`。
+- **限制**：`T` 按当前可见 chunk 与可用预算变化（旋转/缩放/自适应降预算会改变密度）；极低预算下仍受物理点数限制；按 2m chunk 统计密度，未做逐点核密度或跨 chunk 全局重排；完整模式帧耗时未改。
+
+### 3.37 v0.57 — 整体结构不变的均匀稀疏、先选工具、边缘分散 HUD
+
+- **非完整显示缺块根因**：v0.56 post 层级顺序在只选部分层时仍会偏向 chunk 的局部角；同时 chunk 配额不足 9 点时会少于“根代表 + 八个八分体代表”，导致整个八分体没有点。v0.56 又把流畅档降到 150k，放大了缺块。
+- **均匀采样**：`_hierarchicalOrder` 每层按最深坐标位优先的位反转顺序遍历，并用互补八分体顺序（0,7,4,3,2,5,6,1）轮转；部分层前缀会在粗八分体与 x/y/z 上下半区之间分散。`PointCloudRenderScheduler` 在 `hierarchicalSampling` 下为每个可见非空 chunk 预留 9 点覆盖基数（预算足够时），再按比例增长；live 哈希仍不变。默认流畅上限恢复 **300,000**，完整仍全量；只改变提交索引/疏密，显示集和量测数据不变。
+- **HUD 最左**：锁定/解锁和精度移入 x≈10 的最左竖栏（雷达下方）；切换工具、选点吸附也在该栏。中央状态列限宽，旋转中心保持在中央与右上角之间；非选点工具不绘制雷达。精度只在 AUTO 显示，锁定后隐藏。
+- **先选工具**：点「测量」先显示底部居中选择器（长度/角度/面积/体积/截面）；未选择前不出现 overlay、确认/计算 FAB、窗口、锁定/精度、选区与参数；未选关闭退出测量。选中后只显示对应工具；「切换工具」重开选择器，已选后关闭返回原工具并保留草稿，选择不同工具才清空；原窗口开合状态保留。
+- **操作分散**：截面拆成左下 A（轴/厚度/移动/退出移动）+ B（位置/点数/±）两张卡，计算为右下 FAB；体积拆成 A（方法/范围/水平或三点基准及±/自动）+ B（网格/顶部/三点进度），高度场三点进入选点时卡片右移避开变长的左栏；吸附在左栏，面积完成在左栏右侧。右侧选区/表面切换、左上雷达（仅选点）保留。悬浮窗只保留环绕/漫游、最新结果、撤销/清空/退出和记录；计算/调参不必开窗。
+- **验证**：新增/更新 chunk 层级空间分布（14）、scheduler 覆盖基数（13）、measure 先选工具/截面/体积分散与无遮挡（29）；全量 **664 pass**、picking **116**、controller **34**、page **28**、analyze clean、format 157、本地 debug APK 成功；未真机、未提交/推送。证据 `docs/evidence/phase2/p2-38-hud-tool-flow-uniform-sparse/README.md`。
+- **限制**：空间排序按每个 2m chunk 的局部包围盒；九点基数仅在预算 ≥ 9×可见块数时生效；自适应预算可能进一步降低密度；完整模式仍可能受超大点云帧耗时影响。截面/体积算法未改；未做跨 chunk 全局采样或分层缓存；未真机量化首帧排序成本。
+
+### 3.36 v0.56 — 雷达随准星、HUD 布局、可移动截面框、事后 PCD 均匀稀疏
+
+- **雷达**：`SurfaceSnapState` 暴露 latest `poolCandidates`；页面 `_measureRadarView` 在表面模式使用当前候选池并把活动锚点按 displayIndex 合并（raw fallback 仍用原排序列表）。雷达点阵继续按相机投影，页面增加 `camera.addListener(_onMeasureCameraChanged)` 仅在测量选点期间按 90ms **节流**刷新候选，手势中不等到松手；新增平移后候选从 [144] 变为当前池 [148] 的 widget 回归。
+- **HUD 布局**：中央状态列限制 `maxWidth=min(260,max(160,width×0.32))`；锁定/解锁按钮通过 `left` 定位在 radarRight=86 与中央列左缘的中点；旋转中心工具位于中央列右缘与右上角保留区（宽度<900 时保留 160px）的中点；间隙 <110px 自动改用 40×40 图标圆钮；原右上角窗口 pill 不变。新增 800×360 几何断言（lock 在 radarRight 与状态列左缘之间；pivot 在状态列右缘与右上控件之间）。
+- **可移动截面**：全显示点云三轴包围范围参与截面框四角计算；overlay 绘制半透明截面框+中心手柄。截面工具卡新增 `measure-section-move`，进入后全屏手势层 `measure-section-move-area` 支持：拖动位移沿截面轴屏幕投影换算米（轴心 ±0.1m 投影，侧视投影过短时水平回退）；点击取最近显示点并采用其轴坐标；位置仍限制在点云范围；实时重算预览，计算按新位置。原 +/-、厚度、轴切换、凸包面积保留；其它工具/退出测量清除模式。新增 v0.36 回归：框四角存在、拖动后 X>1.00m、新记录 detail 非 X=1.000。
+- **事后 PCD 均匀稀疏**：`ChunkManager.setHierarchicalSampling`；`setPostViewMode(true)` 启用。每个 2m chunk 用八叉树 BFS 顺序（每层每占用子单元取离中心最近的未选点，再拆 8 个子单元，最多深度14，余量确定性补入）替换哈希采样顺序；chunk 配额前缀在静态及手势帧都产生层级均匀稀疏，live mapping 仍哈希；`uniformInteraction` 不再用于页面路径。默认流畅上限由 300k 调为 150k（`PT_PROGRESSIVE_SMOOTH_LIMIT` 可调）；完整模式仍全量。新增 4×4×4 网格 9 点前缀覆盖全 8 八分体的 ChunkManager 测试、post/live 模式切换测试。
+- **验证**：全量 **658 pass**、picking **116**、`pcd_measure_test.dart` **27**、controller **34**、chunk manager **11**、scheduler **12**、`pcd_viewer_page_test.dart` **28**、analyze clean、format 157、本地 debug APK 成功；未真机、未提交/推送。证据 `docs/evidence/phase2/p2-37-radar-hud-section-uniform/README.md`。
+- **限制**：雷达/相机节流约 11Hz；HUD 位置按可用宽度计算，极窄屏旋转中心用图标；截面仍为 X/Y/Z 轴对齐薄片，框跨全显示范围，实际面积为薄片内点凸包，移动模式会占用单指拖动、飞行模式不可拖动；层级均匀只在 2m chunk 内前缀、不改变 chunk 按显示点数配额；层级顺序构建成本未在 1GB 真机量化；完整模式仍全量。
+
+### 3.35 v0.55 — 准星射线修正、点选旋转中心
+
+- **问题**：真机反馈选到的点像“坐标轴和平面的交点”而不是“准星与平面的交点”。根因是自由环绕相机平移（`camera.translation`）只进入绘制投影矩阵；v0.54 选点/分组仍用由旋转和 `_pivotCenter` 派生的 `cameraWorldPositionSource/cameraForwardSource`，平移后中心射线仍穿过旧 pivot（初始为世界原点/坐标轴交点）。旧缓存签名也看不到平移。
+- **修复**：`PointCloudViewerController.cameraRayThroughScreen(Offset)` 对实际 `_buildProjectionMatrix()` 求逆，把屏幕点反投影到投影深度 z=0/z=1，得到真实中心射线；Orbit 的射线原点沿该线后退 `max(orbitDistance,3m)`，保证可见点 t>0；第一人称/free-fly 使用真实相机位置。`SurfaceSnapService.updateFromController` 统一以这条射线作为 `CameraRay`、`CameraDepthAxis` 和 `_ViewSignature`。选点仍按 region 成员 + 局部真实点，不生成投影点。测试覆盖正交和透视平移后反算交点回到目标，以及锁定后平移画面选点。
+- **点选旋转中心**：控制器新增 `pivotPickMode`、`beginPivotPick`、`cancelPivotPick`；激活后下一次单击优先由 `PointCloudViewer.onTapUp` 消费到 `pickPivotAt`，宿主 tap/测量快速选点不会被触发；双击识别临时关闭，命中显示点后设置 `_pivotCenter` 并退出，未命中保留模式，取消/加载/清空/进入选区/归零/成功都清除。地图工具新增 `viewer-pick-pivot`（点选旋转中心，关闭面板），测量 HUD 新增 `measure-pick-pivot`（设旋转中心，显示“点击画面…”提示）；两者只在自由 Orbit 开放，第一人称/free-fly 和选区绘制中禁用/隐藏；原双击和旋转中心归零保留。
+- **验证**：新增 4 项（正交/透视平移准星射线、锁定区域平移后真实点选点、单击旋转中心消费宿主 tap、测量 HUD 入口）；全量 **654 pass**、picking **116**、`pcd_measure_test.dart` **25**、controller **33**、`point_cloud_viewer_widget_test.dart` **10**、analyze clean、format 157、本地 debug APK 成功；未真机、未提交/推送。证据 `docs/evidence/phase2/p2-36-crosshair-ray-pivot-pick/README.md`。
+- **限制**：旋转中心只能选屏幕附近 30px 内的当前显示点，不选空白/平面投影；自由飞行/第一人称没有独立 Orbit 中心；只提供一次画布点击选取，没有数字坐标输入框。准星射线反算依赖投影矩阵，超大图性能未专项优化。
+
+### 3.34 v0.54 — 多平面切换、锁定后局部真实点吸附、实时建模慢启动渲染
+
+- **反馈与根因**：真机测试发现三处：① 准星处有墙/地等两个平面时只出现一个候选且锁定像随机选面——原因是测量分组只按深度+3D 邻接聚类，相交平面会合成一组；且锁定拟合使用局部完整点集，可能会再次倾向面积更大的邻面。② 锁定后准星在连续面内仍无法选点——v0.53 只检查准星 16px 小候选池，候选池可能不含区域成员，且粗网格下世界近距门可能过紧。③ 实时建模首屏希望数据慢出现。
+- **多平面候选**：新增 `lib/picking/planar_patch_splitter.dart`。对空间簇用稳健平面提取主平面，余点若能再拟合一个法向差 ≥18° 的平面且两组都满足 `≥12 点且 ≥原簇 12%`，则拆分并递归（最多 4 次）；平行层不拆。`SurfaceGroupingConfig.enablePlanarSplit` 默认 false，保持通用 phase-2 分组契约；只有 `SurfaceSnapService` 的测量路径开启。小凸起（9 点）和 50/50 薄层（每组 8 点）不会误拆成额外候选。
+- **锁定服从手动选择**：`_fitLockSurface` 先用选中 SurfaceCandidate 的组内 PCA 参考平面，把局部球候选过滤到距该平面 `max(6cm, spacing×1.25)` 内，再做原 RANSAC/PCA 质量分级与连通区域拟合。手动选小墙面时，更大邻面不会在锁定阶段反向替代；新增 90 点墙 + 240 点地面的专项断言。
+- **锁定后选点**：`_planeMemberAttempt` 以当前射线与锁定平面的交点为中心，查询完整 display 的局部支撑球（半径 `max(锁定半径, 2×region.cellSize)`，0.05–5m），严格按 `region.containsDisplayIndex` 过滤后取离射线最近的真实点；世界近距门加 `region.cellSize×1.5`；候选池为空时仍可选中区域远端成员，不产生平面投影点。
+- **实时慢启动**：`LiveStartupRevealRamp` + `PointCloudViewerController` 慢启动预算。起始 1200 提交点，smoothstep 6 秒增长到 25k 稳态，100ms tick（均可 dart-define 调）；只有显示点超过起始预算才启动。仅限制 `staticPointLimit` 渲染提交，source/display/测量/选区/Focus/颜色仍全量；首批不再强制“已显示”，新提交点按 220ms 淡入。`beginLivePreview` 重新武装，`MappingTaskController` 启用；静态/事后 viewer 与未启用嵌入保持原预算。
+- **验证**：全量 **650 pass**、picking **115**、`pcd_measure_test.dart` **24**、controller **32**、analyze clean、format 157、本地 debug APK 成功；未真机、未提交/推送。证据 `docs/evidence/phase2/p2-35-plane-switch-picking-live-ramp/README.md`。
+- **限制**：拆分要求每组 ≥12 点/12%，很小的第二平面仍合并；法向差 <18° 不拆（平行层正交给深度分层）；曲面局部法向变化可能被拆成平面片。选点仍是局部球查询、需有真实点，未做 1GB 性能优化。慢启动只影响实时首段提交，稳态仍 25k，不是数据采集节流，也未真机量化观感。
+
+### 3.33 v0.53 — 连通平面区域约束拟合＋区域重拟合＋连续平面网格
+
+- **用户范围**：完成上一张难度表中“中等及以下”的部分：连续区域约束平面拟合、区域重拟合与质量统计、平面区域网格化、接入当前查看器显示。明确不做 1 GB 大地图手机实时性能专项优化、逐面深度排序/严格遮挡、任意真实曲面重建。
+- **连续性模型**：`lib/viewer/connected_plane_region.dart` 新增 `ConnectedPlaneRegionFitter`。先由现有稳健 RANSAC/PCA 得到局部平面；再对完整 display 点集，按到平面残差 ≤ 所选精度带宽（高 3 / 中 5 / 低 8 cm）筛选，投影到平面二维占用格，从种子最近占用格做 8 邻域 BFS，只保留种子连通分量；排除远处共面但隔空白的点块和带外点。连通格长取 `max(显示体素边长, 分组点距) × 1.25`（查看器）或 `max(分组点距 × 1.25, 0.02 m)`（无控制器回退），避免格长恰等于点距时浮点取整把相邻样本分到间隔两格的格中而误碎裂；1.25 倍余量是本轮的真机待调参数。
+- **区域重拟合/统计**：每轮用连通成员求质心与协方差最小特征向量，更新平面后重生长，最多迭代 2 轮；返回成员遮罩、成员数、占用格数、格边长、网格面积估计、重拟合质心/法向、RMS、迭代次数。成员/格不足、远种子、退化平面或占用格超上限返回 null。`SurfacePlanarRegion` 保存升序 display 索引与 `inputPointCount`，供高亮、选点、过期检测共用。
+- **锁定与选点**：`SurfaceSnapService._fitLockSurface` 先稳健拟合，再用控制器跨完整显示点云建立连通区域（无控制器时在局部候选/分组点集上运行同一算法）；区域失败则锁定失败，不退回“全部共面点”。`SurfaceLockConstraint.withPlanarRegion` 用区域重拟合平面/质心替换约束几何，保留局部质量档验收统计，并将“连续区域 N点/M格（RMS x cm）”追加到 HUD `qualityNote`。`_planeMemberAttempt` 以 `region.containsDisplayIndex` 为成员资格，再在准星候选池中取满足世界近距门的最近真实点，不做平面投影/旧 raw 回退。
+- **网格显示**：`PointCloudViewerController.setSurfacePlanarRegion` 只高亮区域成员，其他点 Focus 同款降亮度保留；并用区域成员投影后的占用格生成 `Mesh3D`，只对实际占用格生成四边形（不填凸包/大孔洞），初始格长取连通格长且 ≥4 cm，超过 6000 格就逐轮加倍格长；每格生成 2 个三角形并反向再生成 2 个（共 4 个）以绕开 ditredi 1.0.4 `Face3D` 的背面剔除，最大约 24000 个三角形，颜色半透明青色 `0xB045F2FF`。网格插在点云之后、轨迹/坐标轴之前提交。
+- **生命周期**：解锁、重载、清空、密度变化等继续清网格/隔离；页面 `_syncSurfaceIsolation` 改用区域，并检查 `region.inputPointCount` 与 `viewer.displayPointCount`，不一致即放弃旧锁并提示重新选面，避免旧 display 索引作用到新点集。
+- **验证**：新增 6 项纯算法（连通分量排除远共面块/带外点、倾斜初值重拟合、远种子/不足/空输入、资格遮罩、稀疏桥接、索引二分） + 1 项查看器（25 点连通区域、64 三角、正反绕序、`Mesh3D`、重复提交、密度失效）；更新 service/widget 的连续区域与网格断言。全量 **640 pass**、picking **109**、`pcd_measure_test.dart` **23**、analyze clean、本地 debug APK 成功；未真机、未提交/推送。证据 `docs/evidence/phase2/p2-34-connected-planar-region/README.md`。
+- **限制**：扁平批量绘制无逐面/逐像素深度排序，半透明混色与点/面遮挡只是近似，轨迹/坐标轴总在网格之上；连通/网格在主 isolate 同步扫描完整显示集，未做 1 GB 手机性能优化（未分块/隔离线程/跨帧缓存/LOD 生长），大图锁定时可能卡顿；面积是占用格估计，小孔洞/窄缝可能被格合并；网格是拟合平面片，不恢复曲面起伏，也不伪造遮挡区；未真机验证网格透明度/双面/性能。
+
+### 3.32 v0.52 — 先选平面再选点＋平面隔离＋移除俯/侧辅助视图
+
+- **用户流程要求**：先拟合并选一个平面，屏幕只突出该平面、其他区域淡化；再在平面内用射线吸附到最接近该选点的点；不要开局就“拟合+吸附+选点”一步完成，并去掉俯视/侧视图。
+- **两阶段**：AUTO 仅选面：长度/角度/面积工具禁用直接选点（quick tap 同样拦截并提示“先锁定选定平面，再在平面内选点”），HUD 显示该提示，主画面不画吸附圈；体积高度场三点基准保持原流程。`lockSurface()`/`_attemptSwitch()` 改为只拟合+保存约束，不再要求 `_lastRay` 命中或 `_lockedAttempt` preview 成功；因此旧截图的“锁定前几何吸附失败”不再阻断选面，射线离开平面只在选点阶段显示无点提示。
+- **平面隔离**：`PointCloudViewerController.setSurfacePlaneIsolation` 扫描完整 display 点，保留距离平面 ≤ 精度带宽（3/5/8 cm）的点原色，其他点用 `FocusColorModulator.apply(...focused:false)` 降亮度（×0.42），不删点；相同平面缓存不重复着色，解锁/数据重载/密度切换/恢复默认清除；颜色缓冲覆盖 distance/height/flat 与增量路径。平面仍是选中位置的局部拟合，高亮是**全部共面点**而非连通分割。
+- **选点阶段**：新增 `_planeMemberAttempt`：取当前候选池（默认16px/512，仍可调吸附半径），过滤到锁定平面带，在射线前方真实点中选点到射线垂直距离最近者（screenDistance→depth→displayIndex 决胜），世界近距门 `max(0.15m, spacing×2.5)`；返回真实点坐标（`rawPoint`、新 `planeMemberSnap`“面内点吸附”，fittingError=点到平面残差），不做局部 PCA 投影/旧 raw 回退；无点则 `SurfacePreviewIssue.noPlanePointNearRay`。legacy（quality=null）约束仍走旧 `SurfaceGeometrySnapper`。
+- **移除辅助视图**：删除 `pcd_viewer_page.dart` 的 `PcdPickAuxViews` 块、aux 缓存字段/getter/导入，删除 `lib/ui/library/pcd_pick_aux_views.dart`。
+- **验证**：新增 2 项（查看器平面隔离着色 16亮/2暗与清除；射线未命中也能选平面）；更新 picking 真实点吸附、widget 两步流程/厚度地面/aux 移除用例。全量 **633 pass**、picking 109、`pcd_measure_test.dart` 23、analyze clean、format 152、debug APK 成功。未真机、未提交/推送；证据 `docs/evidence/phase2/p2-33-plane-first-two-stage/README.md`。
+- **限制**：平面高亮=带宽内全部共面 display 点（非连通/非全局重拟合）；选点搜索依赖屏幕候选池，不是全平面最近点检索；AUTO 候选分组不变；体积三点基准不强制选面；低/中档仍可能纳入多层/起伏，不能当高精度保证。
+
+### 3.31 v0.51 — 测量 HUD 强制精度按钮（高 / 中 / 低）
+
+- **用户确认**：需要“转换精度”的按钮；在澄清选项中明确选择“测量 HUD 强制精度：高/中/低”，即按所选档位的带宽和门限拟合与标注，不自动升级/降级。
+- **交互**：测量 HUD 锁定按钮右侧新增 `精度：高/中/低` pill（key `measure-fit-precision`，icon `tune`，默认高）；点击循环 高→中→低→高。只在 AUTO 表面模式显示；LOCKED/SWITCHING 隐藏，需先解锁再换档。切换档位清除失败 hint；页面实例内选择在解锁/`reset()` 后保留（新页面默认高）。
+- **强制语义**：新增 `RobustPlaneFit.fitForQuality`，按匹配档位完整运行 RANSAC/PCA（高 ±3cm/≥60%/RMS≤3cm；中 ±5cm/≥55%/RMS≤4cm；低 ±8cm/≥55%/RMS≤5cm）并返回该档 quality/带宽/统计；所选档失败时直接失败，不调用自动分级、不自动试更低档。`fitGraded` 自动最高档保留给服务层/测试，但页面 `initState` 设 `forcedQuality=高`，因此生产 HUD 默认按高强制。
+- **接入**：`SurfaceSnapService.forcedQuality`（null=自动，仅服务层默认；reset 不清除此偏好）；`tryFromSurfaceRobust(forcedQuality:)`；`_fitLockSurface` 传递到锁定/切换；锁定约束 quality 即所选档，HUD 的 `拟合质量：高/中/低（…）`、失败诊断和几何吸附放宽均沿用所选档。7cm 厚地面默认高档失败（hint 含“平面内点比例不足”），手动点两次切低档后锁定成功且 note 为 `拟合质量：低`。
+- **修正/测试**：`pcd_measure_test.dart` v0.50 用例改为验证默认高失败→切换中/低按钮文案→低档成功→锁定后按钮隐藏→note/预览中心；`robust_plane_fit_test.dart` 新增“forced precision never auto-upgrades or downgrades”（干净平面强制中/低仍标中/低；±7cm 粗糙平面强制高失败、中/低成功）。全量 **631 pass**、picking **108**、analyze clean、format 153、debug APK 构建成功。
+- **限制**：强制档使用该档带宽重新拟合，档位之间不仅改文案、平面几何可能不同；低/中档可能纳入更多多层/起伏点，不是精度保证。只能在 AUTO 换档，未实现锁定中原地重拟合。未真机、未提交/推送；证据 `docs/evidence/phase2/p2-32-forced-fit-precision/README.md`。
+
+### 3.30 v0.50 — 平面拟合质量分级（高 / 中 / 低，先用于测试）
+
+- **动机**：1 GB 长录包最终 PCD 地面近似统计：点密度足够，但 3 cm/60% 单平面门槛下 0.32 m 球仅约 32% 斑块累计通过（中位比例约 0.52），0.50 m 球约 17%（中位 0.45）；残差有大量 ±3 cm 外的厚尾。直接降门槛会接受明显混合面，因此改为“平面几何仍由 3 cm 核心拟合 + 按带宽/一致性分档接受”。
+- **分级（默认，可调）**：`kRobustPlaneFitTiers` — 高：±3 cm、内点≥60%、RMS≤3 cm；中：±5 cm、内点≥55%、RMS≤4 cm；低：±8 cm、内点≥55%、RMS≤5 cm。平面与质心仍只由最紧核心 RANSAC/PCA 决定，档位只扩大内点快照与统计；覆盖格≥4、面内展布≥1.5 cm、种子门 0.12 m 保持。`RobustPlaneFit.fitGraded` 高于旧严格 `fit`（保留兼容）。
+- **约束/HUD**：`SurfaceLockConstraint` 保存 `quality / qualityThresholdMeters / inlierRatio / inlierCount / inputCount / planeRmsMeters / coverageCells`；`tryFromSurfaceRobust` 改走 `fitGraded`。锁定后状态条持续显示 `拟合质量：中（5cm内 66%，RMS 2.5 cm，265/400点）`；解锁消失；raw 回退提示与之并列。失败原因列出各档 `3 cm 内 54% < 60%` 等细节。
+- **吸附与服务容差**：分级约束的旧 4 cm 总 RMS 门由 `_withinLockRms` 放行（改为用档位门），旧全点约束仍保留 4 cm 门；`SurfaceGeometrySnapper` 对分级约束取 `max(3.5cm, 带宽)` 作局部 RMS 上限、`max(8.5cm, 带宽×1.5)` 作最大点残差上限，confidence residual 因子用同值；高档/旧约束行为不变，避免中/低档锁定后立即退 raw。
+- **1 GB 近似校准（0.08 m 显示体素、3 cm 核心近似 RANSAC，仅用于定档）**：0.32 m 球 192 个地面类斑块，高/中/低累计通过 32.3% / 69.8% / 88.0%；0.50 m 球 197 个，16.8% / 49.2% / 71.1%；8 cm 带内 RMS 全部 ≤5 cm；3/5/8 cm 内 RMS 中位约 1.4/2.1/3.0 cm。半径由候选间距×4 clamp 至 0.25–0.50 m，故为区间统计，不是精度承诺。
+- **行为变化/测试**：旧 5/9 点同层 + 4/9 错开 16 cm 的目标现在以中档锁定（5 cm 带内 55.6% ≥55%），两张切换失败夹具改为 4×4 8/8（50/50、16 cm 间隔，所有档拒绝）；54/46 且 16 cm、随机立方、共线仍拒绝；7 cm 厚地面低档锁定并通过局部吸附（旧 3.5 cm 门会退 raw）；HUD/等级/预览新增断言。新增 6 项测试；全量 **630 pass**、picking 107、analyze clean、format 153；debug APK 构建成功。**本轮未真机、未提交/推送**，用户自行测试；证据 `docs/evidence/phase2/p2-31-plane-fit-grading/README.md`。
+- **限制**：阈值暂定；等级只表示局部一致性，不是多层/漂移检测；未与 AUTO 组的法向作一致性校验；结果记录未持久化等级；低档 8 cm 带可能平均多层/起伏，不能当高精度保证。
+
+### 3.29 v0.49 — 稳健平面锁定
+
+- **根因**：旧生产锁定使用 16 px/512 候选池及普通全量 PCA；分组无法向约束，密集点容易跨边缘混组；全局 RMS ≤ .04 m、局部 RMS ≤ .035 m/单点 max ≤ .085 m 对单个坏点敏感；几何失败后 raw 回退又受 12 cm 射线距离限制。
+- **实现**：新增 `RobustPlaneFit`（确定性 RANSAC、固定种子、最多 768 假设、内点 .03 m、比例 ≥60%、种子门 .12 m、内点 PCA、覆盖格与面内展布门）；`localPickCandidatesAroundSource` 在完整 display 点集上取指定源球半径 patch（不受渲染 LOD/512 候选限制，尊重选区/密度）；`SurfaceSnapService.lockSurface`/切换用 `tryFromSurfaceRobust`，锁定只保存内点快照，原组 id 另存用于标签/切换关联；旧 `tryFromSurface` 保留兼容底层测试而不参与生产锁定；失败原因带具体数值。
+- **验证**：稳健拟合 6 项 + 局部查询 1 项新测试；局部 bump 用例改为健康平面锁定成功（72/81 内点、无 raw 回退）；picking 102、全量 **624 pass**、analyze clean、format 153、本地 debug APK 构建成功；真机未测，**未推送 GitHub**；证据 `docs/evidence/phase2/p2-30-robust-plane-fit/README.md`。
+- **限制**：仅局部平面；近双面均分/曲面仍拒绝或取主导面；默认阈值需真机/真实失败样本标定；成功内点统计保存在约束模型，UI 仅失败时显示具体原因；AUTO 候选池不变。
+
 ### 3.28 v0.48 — PCD 漂浮远点修复（公共传感器域回波过滤）
 
 - **根因**：`filterScanPoints` 之前没有任何最大距离/孤立回波过滤；解码器仅删 <0.5 m。1.06 GB 录包原始回波中 >40 m 209,320 点、>70 m 7,071 点、最远 99.99 m；旧版非快速完整地图（10,758,023 点）已有 203,081 个 >40 m、7,009 个 >70 m 远点，当前快速结果 10,758,005 点，历史轨迹平稳、没有位姿跳变。

@@ -22,6 +22,7 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 
 import 'chunk_manager.dart';
 import 'chunked_cloud_figure.dart';
+import 'connected_plane_region.dart';
 import 'dynamic_cloud_figure.dart';
 import 'first_person_camera.dart';
 import 'focus_manager.dart';
@@ -109,6 +110,9 @@ class PointCloudViewerController extends ChangeNotifier {
     ViewerFirstPersonConfig? firstPersonConfig,
     int progressiveSmoothPointLimit = kViewerProgressiveSmoothPointLimit,
     bool progressiveFrameFeedback = true,
+    this.liveStartupStartPointLimit = kViewerLiveStartupStartPointLimit,
+    this.liveStartupDurationMs = kViewerLiveStartupDurationMs,
+    this.liveStartupTickMs = kViewerLiveStartupTickMs,
   }) : _parser = parser ?? PcdFileParser(),
        _settings = settings ?? ViewerSettings.defaults,
        _poseTracker = ViewerPoseTracker(config: poseConfig),
@@ -120,6 +124,14 @@ class PointCloudViewerController extends ChangeNotifier {
     _postRevealRamp = ProgressiveRevealRamp(
       interactionBudget: kViewerInteractionPointLimit,
       smoothCap: progressiveSmoothPointLimit,
+    );
+    _liveStartupRamp = LiveStartupRevealRamp(
+      startBudget: math.max(1, liveStartupStartPointLimit),
+      steadyBudget: math.max(
+        math.max(1, liveStartupStartPointLimit),
+        kViewerStaticRenderPointLimit,
+      ),
+      durationMs: math.max(0, liveStartupDurationMs),
     );
     _camera = DiTreDiController(
       rotationX: kViewerInitialRotationX,
@@ -135,6 +147,9 @@ class PointCloudViewerController extends ChangeNotifier {
 
   final PcdFileParser _parser;
   ViewerSettings _settings;
+  final int liveStartupStartPointLimit;
+  final int liveStartupDurationMs;
+  final int liveStartupTickMs;
   final ViewerPoseTracker _poseTracker;
   final ViewerColorPreference _colorPreference;
   final ViewerFocusManager _focus;
@@ -166,6 +181,18 @@ class PointCloudViewerController extends ChangeNotifier {
   /// Selection mask aligned with `_displayPoints` (non-zero = selected) for
   /// the chunked cloud; selection *computation* always scans the full display.
   Uint8List? _selectedMask;
+
+  /// v0.52 measurement plane isolation: marked display indices keep their
+  /// normal colour, every other display point is dimmed (never removed).
+  Uint8List? _surfaceIsolationMask;
+  int _surfaceIsolationCount = 0;
+  vm.Vector3? _surfaceIsolationPlanePointViewer;
+  vm.Vector3? _surfaceIsolationPlaneNormalViewer;
+  double _surfaceIsolationHalfBandMeters = 0;
+  SurfacePlanarRegion? _surfacePlanarRegion;
+  Mesh3D? _surfaceMesh;
+  int _surfaceMeshTriangleCount = 0;
+  double _surfaceMeshCellSizeMeters = 0;
 
   /// Cloud points passing point-level `isVectorVisible` in the most recent
   /// paint (null = no chunked paint yet / fallback path). Not a count of
@@ -286,8 +313,13 @@ class PointCloudViewerController extends ChangeNotifier {
   // projection/pick maths without changing device pose / trajectory follow
   // state; beginFreeFly saves the previous camera, endFreeFly restores it.
   ViewerCameraPose? _freeFlyPose;
-  double _flyYawDeg = 0;
-  double _flyPitchDeg = 0;
+  // v0.59: orientation is stored as a forward/up frame, not clamped Euler
+  // yaw/pitch. Look deltas rotate this frame directly, so vertical pitch can
+  // pass straight up/down and continue without ever hitting a ±85° stop.
+  vm.Vector3 _flyForward = vm.Vector3(0, 0, 1);
+  vm.Vector3 _flyUp = vm.Vector3(0, 1, 0);
+  vm.Vector3 _flyEntryForward = vm.Vector3(0, 0, 1);
+  vm.Vector3 _flyEntryUp = vm.Vector3(0, 1, 0);
   vm.Vector3 _flyStartPosition = vm.Vector3.zero();
   vm.Aabb3? _flyWorldBounds;
   bool _flySavedFollowEnabled = false;
@@ -378,6 +410,10 @@ class PointCloudViewerController extends ChangeNotifier {
   // off to the last fast level when a step is too slow; 「完整」 keeps ramping to
   // all display points (user opt-in; the last heavy frames may still jank).
   late final ProgressiveRevealRamp _postRevealRamp;
+  late final LiveStartupRevealRamp _liveStartupRamp;
+  bool _liveStartupEnabled = false;
+  bool _liveStartupPending = false;
+  Timer? _liveStartupTimer;
   final bool _progressiveFrameFeedback;
   Timer? _progressiveRevealTimer;
   bool _frameTimingsRegistered = false;
@@ -463,6 +499,7 @@ class PointCloudViewerController extends ChangeNotifier {
   /// this flag and keep their per-camera-update refresh.
   bool _suppressCameraColorRefresh = false;
   bool _selectionModeEnabled = false;
+  bool _pivotPickMode = false;
   bool _isSelectingRegion = false;
   bool _selectionNeedsReapply = false;
   List<Offset> _selectionPathPoints = <Offset>[];
@@ -497,7 +534,12 @@ class PointCloudViewerController extends ChangeNotifier {
   /// (its existing 25k stable-lod + dynamic live colours are unchanged).
   void setPostViewMode(bool enabled) {
     if (_disposed || _postViewMode == enabled) return;
+    if (enabled) _cancelLiveStartupReveal();
     _postViewMode = enabled;
+    _chunkManager.setHierarchicalSampling(
+      enabled,
+      displayPoints: _displayPoints,
+    );
     _postColorCameraViewer = null;
     _postRevealFull = false;
     _stopProgressiveRevealTimer();
@@ -564,6 +606,28 @@ class PointCloudViewerController extends ChangeNotifier {
   /// True when the current cloud is being fed by incremental preview chunks.
   bool get isLivePreview => _livePreview;
 
+  /// True while a fresh live-mapping session is still growing its submitted
+  /// point budget from the slow-start baseline toward the steady 25k budget.
+  bool get isLiveStartupRevealActive => _livePreview && _liveStartupRamp.active;
+
+  /// Current slow-start submitted-point budget (0 before the ramp begins).
+  int get liveStartupRevealBudget => _liveStartupRamp.budget;
+
+  /// Enables/disables the live-mapping startup render ramp. The mapping task
+  /// enables it; direct embeddings/tests keep the previous immediate budget.
+  void setLiveStartupRevealEnabled(bool enabled) {
+    if (_disposed || _liveStartupEnabled == enabled) return;
+    _liveStartupEnabled = enabled;
+    if (!enabled) {
+      _cancelLiveStartupReveal();
+      return;
+    }
+    if (_livePreview && _displayPoints.isNotEmpty) {
+      _liveStartupPending = true;
+      _maybeStartLiveStartupReveal();
+    }
+  }
+
   int get trajectoryPointCount => _trajectory.length;
 
   /// Trajectory data exists (regardless of the show/hide setting).
@@ -602,8 +666,16 @@ class PointCloudViewerController extends ChangeNotifier {
   ViewerCameraPose? get freeFlyPose => _freeFlyPose;
   vm.Vector3 get freeFlyPositionViewer =>
       _freeFlyPose?.position ?? vm.Vector3.zero();
-  double get freeFlyYawDegrees => _flyYawDeg;
-  double get freeFlyPitchDegrees => _flyPitchDeg;
+  double get freeFlyYawDegrees {
+    final f = _freeFlyPose?.forward ?? _flyForward;
+    return math.atan2(f.x, f.z) * 180.0 / math.pi;
+  }
+
+  double get freeFlyPitchDegrees {
+    final f = _freeFlyPose?.forward ?? _flyForward;
+    return math.asin(f.y.clamp(-1.0, 1.0).toDouble()) * 180.0 / math.pi;
+  }
+
   vm.Aabb3? get freeFlyWorldBoundsViewer => _flyWorldBounds;
 
   /// First-person camera is active (alias of [poseCameraActive], excluding the
@@ -699,10 +771,29 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get focusModeEnabled => _focus.enabled;
   bool get focusHasSelection => _focus.hasSelection;
 
+  /// True while a measurement plane isolation highlight is active.
+  bool get surfaceIsolationActive => _surfaceIsolationMask != null;
+  int get surfaceIsolationCount => _surfaceIsolationCount;
+
+  @visibleForTesting
+  Uint8List? get debugSurfaceIsolationMask {
+    final mask = _surfaceIsolationMask;
+    return mask == null ? null : Uint8List.fromList(mask);
+  }
+
+  bool get hasSurfaceMesh => _surfaceMesh != null;
+  int get debugSurfaceMeshTriangleCount => _surfaceMeshTriangleCount;
+  double get debugSurfaceMeshCellSizeMeters => _surfaceMeshCellSizeMeters;
+  @visibleForTesting
+  bool get debugHierarchicalSampling => _chunkManager.hierarchicalSampling;
+
   /// Distance colouring is now the dynamic render-layer camera-distance ramp;
-  /// height/flat are static unless Focus Mode needs the modulation buffer.
+  /// height/flat are static unless Focus Mode or plane isolation needs the
+  /// modulation buffer.
   bool get _usesDynamicColors =>
-      _focus.enabled || _settings.colorMode == ViewerColorMode.distance;
+      _focus.enabled ||
+      _surfaceIsolationMask != null ||
+      _settings.colorMode == ViewerColorMode.distance;
 
   /// Reused render-layer colour buffer for dynamic colour modes; null for the
   /// original static colour modes. Entries are indexed by **display index**
@@ -863,6 +954,63 @@ class PointCloudViewerController extends ChangeNotifier {
     return out;
   }
 
+  /// Complete display-point patch around a source-world point, used by the
+  /// surface-lock fitter. This is intentionally independent of the 16 px / 512
+  /// candidate cap: density changes the number of points, not the spatial
+  /// extent. Respects the active polygon selection when [selectedOnly] is true
+  /// and never reads render-LOD/submitted points.
+  ///
+  /// Distances are tested in viewer axes (a rigid transform of source axes) and
+  /// converted back to source coordinates only for members inside the sphere.
+  List<ViewerPickCandidate> localPickCandidatesAroundSource({
+    required vm.Vector3 centerSource,
+    required double radiusMeters,
+    bool selectedOnly = true,
+  }) {
+    if (_displayPoints.isEmpty ||
+        !radiusMeters.isFinite ||
+        radiusMeters <= 0 ||
+        !centerSource.x.isFinite ||
+        !centerSource.y.isFinite ||
+        !centerSource.z.isFinite) {
+      return const <ViewerPickCandidate>[];
+    }
+    final r = radiusMeters.clamp(0.05, 5.0).toDouble();
+    final r2 = r * r;
+    final centerViewer = sourceToViewer(centerSource);
+    final mask = selectedOnly ? _selectedMask : null;
+    final count = mask == null
+        ? _displayPoints.length
+        : math.min(mask.length, _displayPoints.length);
+    final camera = cameraWorldPositionSource;
+    final forward = cameraForwardSource;
+    final center2D = viewerSize.center(Offset.zero);
+    final out = <ViewerPickCandidate>[];
+    for (var i = 0; i < count; i++) {
+      if (mask != null && mask[i] == 0) continue;
+      final pv = _displayPoints[i].position;
+      final dx = pv.x - centerViewer.x;
+      final dy = pv.y - centerViewer.y;
+      final dz = pv.z - centerViewer.z;
+      if (dx * dx + dy * dy + dz * dz > r2) continue;
+      final source = viewerToSource(pv);
+      final screen = projectSourceToScreen(source);
+      final depth = (source - camera).dot(forward);
+      out.add(
+        ViewerPickCandidate(
+          displayIndex: i,
+          sourcePosition: source,
+          screenPosition: screen ?? center2D,
+          screenDistance: screen == null
+              ? double.infinity
+              : (screen - center2D).distance,
+          depth: depth.isFinite ? depth : double.infinity,
+        ),
+      );
+    }
+    return out;
+  }
+
   /// P0/P2.7 stability diagnostics — chunks & current plan (read-only views).
   List<ViewerChunk> get debugChunks =>
       List<ViewerChunk>.unmodifiable(_chunkManager.chunks);
@@ -922,6 +1070,7 @@ class PointCloudViewerController extends ChangeNotifier {
   bool get hasSelection => _selectedIndices != null;
   bool get isInteracting => _isInteracting;
   bool get selectionModeEnabled => _selectionModeEnabled;
+  bool get pivotPickMode => _pivotPickMode;
   bool get isSelectingRegion => _isSelectingRegion;
   List<Offset> get selectionPathPoints => _selectionPathPoints;
   bool get selectionNeedsReapply => _selectionNeedsReapply;
@@ -1018,6 +1167,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _lastError = null;
     _result = result;
     _livePreview = false;
+    _pivotPickMode = false;
+    _cancelLiveStartupReveal();
     _previewSourceCount = 0;
     _sourcePoints = List<Point3D>.of(result.points, growable: true);
     _liveSourceXyz = Float32List(0);
@@ -1025,6 +1176,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
+    _clearSurfaceIsolationState();
     _resetDynamicColorState();
     if (firstLoad) {
       _applyDefaultCamera();
@@ -1078,6 +1230,8 @@ class PointCloudViewerController extends ChangeNotifier {
     _lastError = null;
     _isLoading = false;
     _livePreview = false;
+    _pivotPickMode = false;
+    _cancelLiveStartupReveal();
     _previewSourceCount = 0;
     _sourcePoints = <Point3D>[];
     _liveSourceXyz = Float32List(0);
@@ -1088,6 +1242,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _poseTracker.reset();
     _devicePoseCamera = null;
     _focus.reset();
+    _clearSurfaceIsolationState();
     _resetDynamicColorState();
     _displayRevealMs = Float32List(0);
     _displayPoints = <Point3D>[];
@@ -1127,6 +1282,9 @@ class PointCloudViewerController extends ChangeNotifier {
   /// the trajectory overlay is kept unless [clear] was called.
   void beginLivePreview() {
     if (_disposed) return;
+    _pivotPickMode = false;
+    _cancelLiveStartupReveal();
+    _liveStartupPending = _liveStartupEnabled;
     _loadSeq++;
     _livePreview = true;
     _result = null;
@@ -1138,6 +1296,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _liveSourceCount = 0;
     _activeVoxelKeys.clear();
     _displayPoints = <Point3D>[];
+    _clearSurfaceIsolationState();
     _displayRevealMs = Float32List(0);
     _activePoints = <Point3D>[];
     _chunkManager.buildFromDisplayPoints(_displayPoints);
@@ -1171,6 +1330,48 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildSceneBounds();
     _refreshActive();
     _safeNotify(scene: true);
+  }
+
+  /// Starts the startup ramp as soon as the live display crosses the small
+  /// baseline. Before that every point already fits the budget.
+  void _maybeStartLiveStartupReveal() {
+    if (!_liveStartupEnabled ||
+        !_livePreview ||
+        _liveStartupPending == false ||
+        _liveStartupRamp.started ||
+        _displayPoints.length <= _liveStartupRamp.startBudget) {
+      return;
+    }
+    _liveStartupPending = false;
+    _liveStartupRamp.begin();
+    if (!_liveStartupRamp.active) return;
+    _liveStartupTimer?.cancel();
+    _liveStartupTimer = Timer.periodic(
+      Duration(milliseconds: math.max(1, liveStartupTickMs)),
+      (_) => _onLiveStartupRevealTick(),
+    );
+  }
+
+  void _onLiveStartupRevealTick() {
+    if (_disposed || !_livePreview || !_liveStartupRamp.active) {
+      _stopLiveStartupTimer();
+      return;
+    }
+    _liveStartupRamp.step(math.max(1, liveStartupTickMs));
+    _updateRenderPlan();
+    _safeNotify(scene: true);
+    if (!_liveStartupRamp.active) _stopLiveStartupTimer();
+  }
+
+  void _stopLiveStartupTimer() {
+    _liveStartupTimer?.cancel();
+    _liveStartupTimer = null;
+  }
+
+  void _cancelLiveStartupReveal() {
+    _stopLiveStartupTimer();
+    _liveStartupRamp.cancel();
+    _liveStartupPending = false;
   }
 
   /// Appends new native preview points (16 bytes each: float32 x,y,z,intensity
@@ -1217,6 +1418,8 @@ class PointCloudViewerController extends ChangeNotifier {
         // A fallback PCD snapshot already populated the cloud: keep ALL its
         // source points and switch to incremental appends (no camera reset).
         _livePreview = true;
+        _pivotPickMode = false;
+        _cancelLiveStartupReveal();
         _loadSeq++;
         _result = null;
         _isLoading = false;
@@ -1227,6 +1430,7 @@ class PointCloudViewerController extends ChangeNotifier {
         _chunkManager.buildFromDisplayPoints(_displayPoints);
         _syncSelectedMask();
         _lastVisiblePointCount = null;
+        _clearSurfaceIsolationState();
         _resetDynamicColorState();
       }
     }
@@ -1313,13 +1517,18 @@ class PointCloudViewerController extends ChangeNotifier {
       if (start == 0) {
         // First batch of a live session: show the initial cloud immediately;
         // only points arriving AFTER the first batch fade in on first reveal.
-        _displayRevealMs.fillRange(0, _displayPoints.length, 1.0);
+        // v0.54: when the slow-start ramp is enabled the first submitted batch
+        // also fades, so the session never starts with a hard opaque pop.
+        if (!_liveStartupEnabled) {
+          _displayRevealMs.fillRange(0, _displayPoints.length, 1.0);
+        }
       }
       _chunkManager.appendDisplayRange(
         _displayPoints,
         startIndex: start,
         count: added.length,
       );
+      _maybeStartLiveStartupReveal();
       if (probe) {
         ViewerPerfProbe.event(
           'append_chunks',
@@ -1700,6 +1909,310 @@ class PointCloudViewerController extends ChangeNotifier {
     _safeNotify(scene: true);
   }
 
+  /// Highlights every display point within [halfBandMeters] of the given
+  /// source-space plane and dims all other points. The plane is intended to be
+  /// the measurement lock's fitted plane; repeated calls with the same plane
+  /// are cheap (no rescan/recolour). The mask is cleared on data reload,
+  /// density change and [clearSurfaceIsolation].
+  void setSurfacePlaneIsolation({
+    required vm.Vector3 planePointSource,
+    required vm.Vector3 planeNormalSource,
+    required double halfBandMeters,
+  }) {
+    if (_disposed ||
+        !halfBandMeters.isFinite ||
+        halfBandMeters <= 0 ||
+        !planePointSource.x.isFinite ||
+        !planePointSource.y.isFinite ||
+        !planePointSource.z.isFinite) {
+      return;
+    }
+    final p = sourceToViewer(planePointSource);
+    final n = sourceToViewer(planeNormalSource);
+    if (!n.x.isFinite || !n.y.isFinite || !n.z.isFinite || n.length2 < 1e-18) {
+      return;
+    }
+    n.normalize();
+    final cachedP = _surfaceIsolationPlanePointViewer;
+    final cachedN = _surfaceIsolationPlaneNormalViewer;
+    if (cachedP != null &&
+        cachedN != null &&
+        _surfacePlanarRegion == null &&
+        _surfaceMesh == null &&
+        (cachedP - p).length <= 1e-9 &&
+        cachedN.dot(n).abs() >= 1 - 1e-12 &&
+        (_surfaceIsolationHalfBandMeters - halfBandMeters).abs() <= 1e-9) {
+      return;
+    }
+
+    final count = _displayPoints.length;
+    Uint8List? mask;
+    var included = 0;
+    if (count > 0) {
+      final candidate = Uint8List(count);
+      final px = p.x, py = p.y, pz = p.z;
+      final nx = n.x, ny = n.y, nz = n.z;
+      for (var i = 0; i < count; i++) {
+        final pos = _displayPoints[i].position;
+        final d = (pos.x - px) * nx + (pos.y - py) * ny + (pos.z - pz) * nz;
+        if (d.isFinite && d.abs() <= halfBandMeters + 1e-12) {
+          candidate[i] = 1;
+          included++;
+        }
+      }
+      if (included > 0) mask = candidate;
+    }
+    _surfaceIsolationMask = mask;
+    _surfaceIsolationCount = included;
+    _surfaceIsolationPlanePointViewer = p;
+    _surfaceIsolationPlaneNormalViewer = n;
+    _surfaceIsolationHalfBandMeters = halfBandMeters;
+    _surfacePlanarRegion = null;
+    _surfaceMesh = null;
+    _surfaceMeshTriangleCount = 0;
+    _surfaceMeshCellSizeMeters = 0;
+    _ensureDynamicColorsFullRefresh();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// v0.53: fits the seed-connected planar region across the current display
+  /// cloud. The plane is specified in source coordinates; connectivity uses
+  /// the current display density voxel spacing. Returns null when no occupied
+  /// cell near the seed / the region is too small.
+  SurfacePlanarRegion? fitConnectedPlanarRegion({
+    required vm.Vector3 planePointSource,
+    required vm.Vector3 planeNormalSource,
+    required vm.Vector3 seedSource,
+    required double halfBandMeters,
+    double spacingMeters = 0,
+    int maxIterations = 2,
+    int minMemberCount = 4,
+    int minCellCount = 1,
+  }) {
+    if (_displayPoints.isEmpty) return null;
+    final planePoint = sourceToViewer(planePointSource);
+    final planeNormal = sourceToViewer(planeNormalSource);
+    final seed = sourceToViewer(seedSource);
+    if (!_finiteVec(planePoint) ||
+        !_finiteVec(planeNormal) ||
+        !_finiteVec(seed) ||
+        planeNormal.length2 < 1e-18 ||
+        !halfBandMeters.isFinite ||
+        halfBandMeters <= 0) {
+      return null;
+    }
+    // Connectivity cells must be at least the working point spacing. A cell
+    // exactly equal to that spacing is fragile: floating-point projection can
+    // put two adjacent samples two cell indices apart and fragment the region.
+    // A 1.25x margin keeps adjacent samples in same/neighbouring cells while
+    // still refusing visibly separated coplanar patches. The voxel size is a
+    // lower bound because one display point is kept per occupied voxel.
+    final voxel = math.max(_settings.density.voxelMeters, 0.02);
+    final spacing = spacingMeters.isFinite && spacingMeters > 0
+        ? spacingMeters
+        : voxel;
+    final connectivityCell = math.max(voxel, spacing) * 1.25;
+    final result = ConnectedPlaneRegionFitter.fit(
+      pointCount: _displayPoints.length,
+      positionAt: (i) => _displayPoints[i].position,
+      planePoint: planePoint,
+      planeNormal: planeNormal,
+      seedPoint: seed,
+      halfBandMeters: halfBandMeters,
+      cellSizeMeters: connectivityCell,
+      eligibilityMask: _selectedMask,
+      maxIterations: maxIterations,
+      minMemberCount: minMemberCount,
+      minCellCount: minCellCount,
+    );
+    if (result == null) return null;
+    final indices = <int>[];
+    for (var i = 0; i < result.memberMask.length; i++) {
+      if (result.memberMask[i] != 0) indices.add(i);
+    }
+    if (indices.isEmpty) return null;
+    final centroidSource = viewerToSource(result.centroid);
+    final normalSource = viewerToSource(result.normal)..normalize();
+    return SurfacePlanarRegion(
+      memberDisplayIndices: Uint32List.fromList(indices),
+      memberCount: result.memberCount,
+      cellCount: result.cellCount,
+      cellSizeMeters: result.cellSizeMeters,
+      areaMeters2: result.areaMeters2,
+      centroidSource: centroidSource,
+      normalSource: normalSource,
+      rmsMeters: result.rmsMeters,
+      iterations: result.iterations,
+      inputPointCount: _displayPoints.length,
+    );
+  }
+
+  /// v0.53: show a locked connected planar region as an isolation mask plus a
+  /// continuous triangulated surface overlay. Other points are dimmed. The
+  /// mesh is generated from occupied plane cells, capped by adaptive cell size
+  /// (default ≤ 6k cells, emitted as double-sided quads ≤ 24k triangles), so
+  /// the whole region remains covered at coarser LOD when it is large. See
+  /// `PointCloudScenePainter` for the flat-draw caveat.
+  void setSurfacePlanarRegion(SurfacePlanarRegion? region) {
+    if (_disposed) return;
+    if (region == null) {
+      clearSurfaceIsolation();
+      return;
+    }
+    final n = _displayPoints.length;
+    if (region.inputPointCount > 0 && region.inputPointCount != n) {
+      clearSurfaceIsolation();
+      return;
+    }
+    if (identical(_surfacePlanarRegion, region) &&
+        _surfaceIsolationMask != null) {
+      return;
+    }
+    final mask = Uint8List(n);
+    var included = 0;
+    for (final idx in region.memberDisplayIndices) {
+      if (idx < 0 || idx >= n || mask[idx] != 0) continue;
+      mask[idx] = 1;
+      included++;
+    }
+    if (included == 0) {
+      clearSurfaceIsolation();
+      return;
+    }
+    final mesh = _buildSurfaceMesh(region);
+    _surfacePlanarRegion = region;
+    _surfaceMesh = mesh.mesh;
+    _surfaceMeshTriangleCount = mesh.triangles;
+    _surfaceMeshCellSizeMeters = mesh.cellSizeMeters;
+    _surfaceIsolationMask = mask;
+    _surfaceIsolationCount = included;
+    _surfaceIsolationPlanePointViewer = null;
+    _surfaceIsolationPlaneNormalViewer = null;
+    _surfaceIsolationHalfBandMeters = 0;
+    _ensureDynamicColorsFullRefresh();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  /// Builds a triangulated sheet over the connected region in plane
+  /// coordinates. Only occupied cells produce geometry, so holes stay open.
+  ({Mesh3D? mesh, int triangles, double cellSizeMeters}) _buildSurfaceMesh(
+    SurfacePlanarRegion region,
+  ) {
+    final n = _displayPoints.length;
+    if (n == 0 || region.memberDisplayIndices.isEmpty) {
+      return (mesh: null, triangles: 0, cellSizeMeters: 0);
+    }
+    final p = sourceToViewer(region.centroidSource);
+    final normal = sourceToViewer(region.normalSource);
+    if (!_finiteVec(p) || !_finiteVec(normal) || normal.length2 < 1e-18) {
+      return (mesh: null, triangles: 0, cellSizeMeters: 0);
+    }
+    normal.normalize();
+    final ref = normal.x.abs() < 0.8
+        ? vm.Vector3(1, 0, 0)
+        : vm.Vector3(0, 1, 0);
+    final u = ref.cross(normal)..normalize();
+    final v = normal.cross(u)..normalize();
+    final connCell = region.cellSizeMeters > 0
+        ? region.cellSizeMeters
+        : _settings.density.voxelMeters;
+    var cell = math.max(connCell, 0.04);
+    // One occupied cell emits a quad for each side. ditredi culls back faces
+    // from screen winding, so both windings are required for the sheet to stay
+    // visible when the user orbits to the other side of the plane.
+    const maxCells = 6000;
+    if (region.areaMeters2 > 0) {
+      final target = math.sqrt(region.areaMeters2 / maxCells);
+      if (target.isFinite && target > cell) cell = target;
+    }
+    const bias = 1000000;
+    List<Face3D>? faces;
+    var usedCell = cell;
+    for (var pass = 0; pass < 20; pass++) {
+      final cells = <int>{};
+      for (final idx in region.memberDisplayIndices) {
+        if (idx < 0 || idx >= n) continue;
+        final pos = _displayPoints[idx].position;
+        final dx = pos.x - p.x, dy = pos.y - p.y, dz = pos.z - p.z;
+        final x = dx * u.x + dy * u.y + dz * u.z;
+        final y = dx * v.x + dy * v.y + dz * v.z;
+        final cx = (x / cell).floor().clamp(-bias + 1, bias - 1).toInt();
+        final cy = (y / cell).floor().clamp(-bias + 1, bias - 1).toInt();
+        cells.add(((cx + bias) << 32) | (cy + bias));
+      }
+      if (cells.length > maxCells && pass < 19) {
+        cell *= 2;
+        continue;
+      }
+      if (cells.isEmpty) {
+        return (mesh: null, triangles: 0, cellSizeMeters: cell);
+      }
+      faces = <Face3D>[];
+      const meshColor = Color(0xB045F2FF);
+      vm.Vector3 corner(double x, double y) => vm.Vector3(
+        p.x + u.x * x + v.x * y,
+        p.y + u.y * x + v.y * y,
+        p.z + u.z * x + v.z * y,
+      );
+      for (final key in cells) {
+        final cx = (key >> 32) - bias;
+        final cy = (key & 0xFFFFFFFF) - bias;
+        final x0 = cx * cell, y0 = cy * cell;
+        final x1 = x0 + cell, y1 = y0 + cell;
+        final a = corner(x0, y0);
+        final b = corner(x1, y0);
+        final c = corner(x1, y1);
+        final d = corner(x0, y1);
+        faces.add(Face3D.fromVertices(a, b, c, color: meshColor));
+        faces.add(Face3D.fromVertices(a, c, d, color: meshColor));
+        faces.add(Face3D.fromVertices(a, c, b, color: meshColor));
+        faces.add(Face3D.fromVertices(a, d, c, color: meshColor));
+      }
+      usedCell = cell;
+      break;
+    }
+    final built = faces;
+    if (built == null) return (mesh: null, triangles: 0, cellSizeMeters: cell);
+    return (
+      mesh: Mesh3D(built),
+      triangles: built.length,
+      cellSizeMeters: usedCell,
+    );
+  }
+
+  /// Removes the measurement plane isolation highlight (restores normal
+  /// colours). No-op when no isolation is active/requested.
+  void clearSurfaceIsolation() {
+    if (_disposed) return;
+    final active =
+        _surfaceIsolationMask != null ||
+        _surfaceMesh != null ||
+        _surfacePlanarRegion != null;
+    final hadRequest = _surfaceIsolationPlanePointViewer != null;
+    _clearSurfaceIsolationState();
+    if (!active) {
+      if (hadRequest) _safeNotify(scene: true);
+      return;
+    }
+    _ensureDynamicColorsFullRefresh();
+    _refreshDynamicColors();
+    _safeNotify(scene: true);
+  }
+
+  void _clearSurfaceIsolationState() {
+    _surfaceIsolationMask = null;
+    _surfaceIsolationCount = 0;
+    _surfaceIsolationPlanePointViewer = null;
+    _surfaceIsolationPlaneNormalViewer = null;
+    _surfaceIsolationHalfBandMeters = 0;
+    _surfacePlanarRegion = null;
+    _surfaceMesh = null;
+    _surfaceMeshTriangleCount = 0;
+    _surfaceMeshCellSizeMeters = 0;
+  }
+
   /// Configurable device-centre offset (source/world metres; default zero =
   /// IMU origin approximation). Resets smoothing so the new offset applies
   /// cleanly to the next valid pose.
@@ -1829,6 +2342,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
+    _clearSurfaceIsolationState();
     _resetDynamicColorState();
     _rebuildSceneBounds();
     if (_selectionPolygons.isNotEmpty) {
@@ -1874,6 +2388,7 @@ class PointCloudViewerController extends ChangeNotifier {
     _rebuildDensityView();
     _chunkManager.buildFromDisplayPoints(_displayPoints);
     _lastVisiblePointCount = null;
+    _clearSurfaceIsolationState();
     _resetDynamicColorState();
     _rebuildSceneBounds();
     _postRevealDisplayCount = _displayPoints.length;
@@ -1923,6 +2438,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
   /// Move the rotation pivot back to the origin and announce it.
   void resetPivot() {
+    _pivotPickMode = false;
     _pivotCenter = vm.Vector3.zero();
     _rebuildSceneBounds();
     _refreshActive();
@@ -1936,6 +2452,7 @@ class PointCloudViewerController extends ChangeNotifier {
       _emit('暂无点云，无法启用选区');
       return;
     }
+    _pivotPickMode = false;
     _selectionModeEnabled = !_selectionModeEnabled;
     _isSelectingRegion = false;
     _selectionRefine = false;
@@ -1955,6 +2472,7 @@ class PointCloudViewerController extends ChangeNotifier {
       _emit('暂无点云，无法启用选区');
       return;
     }
+    _pivotPickMode = false;
     final hasExisting =
         _selectedIndices != null && _selectedIndices!.isNotEmpty;
     _selectionModeEnabled = true;
@@ -2079,12 +2597,20 @@ class PointCloudViewerController extends ChangeNotifier {
   /// (manual free-orbit only; unavailable while the first-person camera owns
   /// the view).
   void pickPivotAt(Offset localPosition) {
-    if (poseCameraActive) return;
-    final picked = _findNearestPoint(localPosition);
-    if (picked == null) {
-      _emit('未命中点，请双击更靠近点云区域的位置');
+    if (poseCameraActive) {
+      if (_pivotPickMode) {
+        _pivotPickMode = false;
+        _safeNotify();
+        _emit('当前第一人称/飞行视角不能设置旋转中心，请先切回自由环绕');
+      }
       return;
     }
+    final picked = _findNearestPoint(localPosition);
+    if (picked == null) {
+      _emit(_pivotPickMode ? '旋转中心未命中点，请点击更靠近点云区域的位置' : '未命中点，请双击更靠近点云区域的位置');
+      return;
+    }
+    _pivotPickMode = false;
     _pivotCenter = picked;
     _rebuildSceneBounds();
     _refreshActive();
@@ -2096,6 +2622,35 @@ class PointCloudViewerController extends ChangeNotifier {
       '${src.y.toStringAsFixed(2)}, '
       '${src.z.toStringAsFixed(2)})',
     );
+  }
+
+  /// Arms one-tap rotation-centre selection for the manual free-orbit camera.
+  /// The next tap on the canvas chooses the nearest display point as pivot;
+  /// first-person/free-fly and selection drawing modes are not changed.
+  void beginPivotPick() {
+    if (_disposed) return;
+    if (_displayPoints.isEmpty) {
+      _emit('暂无点云，无法设置旋转中心');
+      return;
+    }
+    if (poseCameraActive) {
+      _emit('当前第一人称/飞行视角不能设置旋转中心，请先切回自由环绕');
+      return;
+    }
+    if (_selectionModeEnabled || _isSelectingRegion) {
+      _emit('请先退出选区再设置旋转中心');
+      return;
+    }
+    _pivotPickMode = true;
+    _safeNotify();
+    _emit('点击画面选择旋转中心');
+  }
+
+  /// Leaves the one-tap pivot selection mode without changing the pivot.
+  void cancelPivotPick() {
+    if (!_pivotPickMode) return;
+    _pivotPickMode = false;
+    _safeNotify();
   }
 
   /// Re-applies a pending polygon selection after the viewer has painted with
@@ -2390,7 +2945,9 @@ class PointCloudViewerController extends ChangeNotifier {
       interactionPointLimit: kViewerInteractionPointLimit,
       staticPointLimit: _postViewMode
           ? math.max(1, _postStaticLimit)
-          : kViewerStaticRenderPointLimit,
+          : (_livePreview && _liveStartupRamp.active
+                ? math.max(1, _liveStartupRamp.budget)
+                : kViewerStaticRenderPointLimit),
       selectedMask: _selectedMask,
       // P2.7: live-follow only — hold recently visible chunks for a few plan
       // updates (culling hysteresis). Static Orbit/post first-person keep
@@ -2399,10 +2956,11 @@ class PointCloudViewerController extends ChangeNotifier {
           ? kViewerLiveChunkVisibilityHoldFrames
           : 0,
       frontierWeight: kViewerLiveFrontierWeight,
-      // v0.32 post-result viewer: while gesturing use evenly spaced (uniform)
-      // thinning rather than P2.7's stable-hash quota (which reads as random
-      // sparse points while orbiting). Live (postViewMode=false) is unchanged.
-      uniformInteraction: _postViewMode,
+      // v0.56: post chunks now carry a hierarchical spatial samplingOrder, so
+      // the quota/prefix path is itself spatially uniform for both static and
+      // gesture frames. The old arrival-order Bresenham path (v0.32) is kept
+      // only for explicit callers/tests of the scheduler API.
+      uniformInteraction: false,
     );
   }
 
@@ -2909,6 +3467,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
     final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
+    final isolationMask = _surfaceIsolationMask;
     final basePoints = _basePoints;
     final nearAnchor = _cameraDistanceColors.near;
     final span = _cameraDistanceColors.far - nearAnchor;
@@ -2932,6 +3491,10 @@ class PointCloudViewerController extends ChangeNotifier {
         final dz = p.z - fc.z;
         final inside = dx * dx + dy * dy + dz * dz <= fr2;
         color = FocusColorModulator.apply(color, focused: inside);
+      }
+      if (isolationMask != null &&
+          (i >= isolationMask.length || isolationMask[i] == 0)) {
+        color = FocusColorModulator.apply(color, focused: false);
       }
       buf[i] = color;
     }
@@ -3017,6 +3580,7 @@ class PointCloudViewerController extends ChangeNotifier {
     final focusActive = focus.enabled && focus.hasSelection;
     final fc = focus.centerViewer;
     final fr2 = focus.radiusMeters * focus.radiusMeters * 1.000001;
+    final isolationMask = _surfaceIsolationMask;
     // Inline CameraDistanceColorMapper.colorFor (exact same span/t/at ops;
     // removes a call per appended point on the 10 Hz live path).
     final nearAnchor = _cameraDistanceColors.near;
@@ -3036,6 +3600,10 @@ class PointCloudViewerController extends ChangeNotifier {
         final fz = p.z - fc.z;
         final inside = fx * fx + fy * fy + fz * fz <= fr2;
         color = FocusColorModulator.apply(color, focused: inside);
+      }
+      if (isolationMask != null &&
+          (i >= isolationMask.length || isolationMask[i] == 0)) {
+        color = FocusColorModulator.apply(color, focused: false);
       }
       buf[i] = color;
     }
@@ -3354,25 +3922,29 @@ class PointCloudViewerController extends ChangeNotifier {
     return vm.Vector3(0, 1, 0);
   }
 
-  ViewerCameraPose _freeFlyPoseFromAngles(vm.Vector3 position) {
-    final yaw = _flyYawDeg * math.pi / 180.0;
-    final pitch = _flyPitchDeg * math.pi / 180.0;
-    final cp = math.cos(pitch);
-    final forward = vm.Vector3(
-      math.sin(yaw) * cp,
-      math.sin(pitch),
-      math.cos(yaw) * cp,
-    );
-    final worldUp = _flyWorldUpViewer;
-    var right = forward.cross(worldUp);
-    if (right.length2 < 1e-9) {
+  /// Rotates [v] around a unit [axis] using Rodrigues' formula (right-handed).
+  static vm.Vector3 _rotateAroundAxis(
+    vm.Vector3 v,
+    vm.Vector3 axis,
+    double radians,
+  ) {
+    final c = math.cos(radians);
+    final s = math.sin(radians);
+    final dot = axis.dot(v);
+    return v * c + axis.cross(v) * s + axis * (dot * (1.0 - c));
+  }
+
+  ViewerCameraPose _freeFlyPoseFromOrientation(vm.Vector3 position) {
+    final forward = vm.Vector3.copy(_flyForward)..normalize();
+    var right = forward.cross(_flyUp);
+    if (right.length2 < 1e-12) {
       right = vm.Vector3(-1, 0, 0);
     } else {
       right.normalize();
     }
     var up = right.cross(forward);
-    if (up.length2 < 1e-9) {
-      up = worldUp;
+    if (up.length2 < 1e-12) {
+      up = vm.Vector3.copy(_flyUp);
     } else {
       up.normalize();
     }
@@ -3386,7 +3958,7 @@ class PointCloudViewerController extends ChangeNotifier {
   }
 
   void _applyFreeFlyPose() {
-    final pose = _freeFlyPoseFromAngles(_flyStartPosition);
+    final pose = _freeFlyPoseFromOrientation(_flyStartPosition);
     _freeFlyPose = pose;
     _pivotCenter = pose.position;
     _rebuildSceneBounds();
@@ -3428,12 +4000,18 @@ class PointCloudViewerController extends ChangeNotifier {
     }
     startForward.normalize();
     _flyStartPosition = startPos;
-    _flyYawDeg = math.atan2(startForward.x, startForward.z) * 180.0 / math.pi;
-    final clampedPitch = startForward.y.clamp(-1.0, 1.0).toDouble();
-    _flyPitchDeg = math.asin(clampedPitch) * 180.0 / math.pi;
+    final worldUp = _flyWorldUpViewer;
+    var startUp = worldUp - startForward * startForward.dot(worldUp);
+    if (startUp.length2 < 1e-12) {
+      final fallbackUp = vm.Vector3(0, 0, -1);
+      startUp = fallbackUp - startForward * startForward.dot(fallbackUp);
+    }
+    startUp.normalize();
+    _flyForward = vm.Vector3.copy(startForward);
+    _flyUp = vm.Vector3.copy(startUp);
     _freeFlyEntryPosition = vm.Vector3.copy(startPos);
-    _flyEntryYawDeg = _flyYawDeg;
-    _flyEntryPitchDeg = _flyPitchDeg;
+    _flyEntryForward = vm.Vector3.copy(_flyForward);
+    _flyEntryUp = vm.Vector3.copy(_flyUp);
 
     // Save previous camera/follow state.
     _flySavedFollowEnabled = _followEnabled;
@@ -3494,11 +4072,38 @@ class PointCloudViewerController extends ChangeNotifier {
   void freeFlyLookBy(double deltaYawDeg, double deltaPitchDeg) {
     if (_freeFlyPose == null || _disposed) return;
     if (!deltaYawDeg.isFinite || !deltaPitchDeg.isFinite) return;
-    var yaw = (_flyYawDeg + deltaYawDeg) % 360.0;
-    if (yaw > 180) yaw -= 360;
-    if (yaw < -180) yaw += 360;
-    _flyYawDeg = yaw;
-    _flyPitchDeg = (_flyPitchDeg + deltaPitchDeg).clamp(-85.0, 85.0).toDouble();
+    // v0.59: no pitch clamp. Yaw rotates around world up; pitch rotates around
+    // the current local right axis. Both forward and up rotate together, so a
+    // drag can pass straight up/down and continue through a full 360° without
+    // the former ±85° stop or the spherical-pole right-vector flip.
+    final worldUp = _flyWorldUpViewer;
+    final yawAxis = worldUp.length2 > 1e-12
+        ? (vm.Vector3.copy(worldUp)..normalize())
+        : vm.Vector3(0, 1, 0);
+    if (deltaYawDeg != 0) {
+      final yawRad = deltaYawDeg * math.pi / 180.0;
+      _flyForward = _rotateAroundAxis(_flyForward, yawAxis, yawRad);
+      _flyUp = _rotateAroundAxis(_flyUp, yawAxis, yawRad);
+    }
+    var right = _flyForward.cross(_flyUp);
+    if (right.length2 > 1e-12) {
+      right.normalize();
+      if (deltaPitchDeg != 0) {
+        final pitchRad = deltaPitchDeg * math.pi / 180.0;
+        _flyForward = _rotateAroundAxis(_flyForward, right, pitchRad);
+        _flyUp = _rotateAroundAxis(_flyUp, right, pitchRad);
+      }
+      // Keep an orthonormal frame after repeated large looks.
+      right = _flyForward.cross(_flyUp);
+      if (right.length2 > 1e-12) {
+        right.normalize();
+        final correctedUp = right.cross(_flyForward);
+        if (correctedUp.length2 > 1e-12) {
+          _flyForward.normalize();
+          _flyUp = correctedUp..normalize();
+        }
+      }
+    }
     _applyFreeFlyPose();
   }
 
@@ -3530,15 +4135,13 @@ class PointCloudViewerController extends ChangeNotifier {
   void freeFlyResetView() {
     if (_freeFlyPose == null || _disposed) return;
     _flyStartPosition = vm.Vector3.copy(_freeFlyEntryPosition);
-    _flyYawDeg = _flyEntryYawDeg;
-    _flyPitchDeg = _flyEntryPitchDeg;
+    _flyForward = vm.Vector3.copy(_flyEntryForward);
+    _flyUp = vm.Vector3.copy(_flyEntryUp);
     _applyFreeFlyPose();
   }
 
   // Entry pose snapshot for 复位视角 (separate from the live position).
   vm.Vector3 _freeFlyEntryPosition = vm.Vector3.zero();
-  double _flyEntryYawDeg = 0;
-  double _flyEntryPitchDeg = 0;
 
   /// Restores the camera that existed before [beginFreeFly] (orbit or device
   /// first-person) and refreshes bounds / colours / render plan.
@@ -3787,6 +4390,8 @@ class PointCloudViewerController extends ChangeNotifier {
           : (Group3D(_activePoints) as Model3D);
     }
     final figures = <Model3D>[cloud];
+    final surfaceMesh = _surfaceMesh;
+    if (surfaceMesh != null) figures.add(surfaceMesh);
     if (_settings.showTrajectory && _trajectory.length >= 2) {
       // Trajectory overlay (the original PointTrail algorithm showed a path).
       // Warm gold polyline + a brighter marker at the newest pose; drawn under
@@ -4205,6 +4810,75 @@ class PointCloudViewerController extends ChangeNotifier {
   Offset? projectSourceToScreen(vm.Vector3 sourcePoint) =>
       projectToScreen(sourceToViewer(sourcePoint));
 
+  /// Source-space centre of the nearest displayed point to [localPosition]
+  /// (same 30px pick radius / sampling as double-tap pivot). Used by the
+  /// movable section plane, without changing the camera pivot or selection.
+  vm.Vector3? pickDisplayPointSourceAt(Offset localPosition) {
+    final picked = _findNearestPoint(localPosition);
+    return picked == null ? null : viewerToSource(picked);
+  }
+
+  /// Camera ray through an arbitrary canvas [screenPoint] in **source/PCD world
+  /// coordinates**. Unlike the raw camera-rig getters, this inverts the actual
+  /// projection matrix, so free-orbit pan/translation moves the ray through the
+  /// visible crosshair instead of leaving it aimed at the old pivot/axis origin.
+  ///
+  /// First-person/free-fly keep their real camera position as the ray origin;
+  /// orbit uses a point behind the projected depth origin along the same ray so
+  /// every visible point in front of it still has positive ray parameter t.
+  /// Returns null before layout/data (or if the projection is singular).
+  ({vm.Vector3 originSource, vm.Vector3 directionSource})?
+  cameraRayThroughScreen(Offset screenPoint) {
+    if (_viewerSize.width <= 0 || _viewerSize.height <= 0) return null;
+    final matrix = _buildProjectionMatrix();
+    if (matrix == null) return null;
+    final inverse = vm.Matrix4.copy(matrix);
+    final det = inverse.invert();
+    if (!det.isFinite || det.abs() < 1e-15) return null;
+    final centeredX = screenPoint.dx - _viewerSize.width / 2;
+    final centeredY = screenPoint.dy - _viewerSize.height / 2;
+    final p0 = _unprojectViewerPoint(inverse, centeredX, centeredY, 0.0);
+    final p1 = _unprojectViewerPoint(inverse, centeredX, centeredY, 1.0);
+    if (p0 == null || p1 == null) return null;
+    final directionViewer = p1 - p0;
+    if (!_finiteVec(directionViewer) || directionViewer.length2 < 1e-18) {
+      return null;
+    }
+    directionViewer.normalize();
+    final vm.Vector3 originViewer;
+    if (poseCameraActive) {
+      originViewer = cameraWorldPositionViewer;
+    } else {
+      final orbitDistance = (cameraWorldPositionViewer - _pivotCenter).length;
+      originViewer = p0 - directionViewer * math.max(orbitDistance, 3.0);
+    }
+    final originSource = viewerToSource(originViewer);
+    final directionSource = viewerToSource(directionViewer)..normalize();
+    if (!_finiteVec(originSource) ||
+        !_finiteVec(directionSource) ||
+        directionSource.length2 < 1e-18) {
+      return null;
+    }
+    return (originSource: originSource, directionSource: directionSource);
+  }
+
+  vm.Vector3? _unprojectViewerPoint(
+    vm.Matrix4 inverse,
+    double x,
+    double y,
+    double z,
+  ) {
+    final homogeneous = inverse.transformed(vm.Vector4(x, y, z, 1.0));
+    if (!homogeneous.w.isFinite || homogeneous.w.abs() < 1e-12) return null;
+    final q = vm.Vector3(
+      homogeneous.x / homogeneous.w,
+      homogeneous.y / homogeneous.w,
+      homogeneous.z / homogeneous.w,
+    );
+    if (!_finiteVec(q)) return null;
+    return q..add(_pivotCenter);
+  }
+
   /// World "up" (opposite gravity) in **PCD source coordinates**. Prefers the
   /// trajectory device pose's gravity-derived up; falls back to the SLAM source
   /// world convention +Z when no pose/gravity is available. Used by measurement
@@ -4486,6 +5160,7 @@ class PointCloudViewerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelLiveStartupReveal();
     _stopProgressiveRevealTimer();
     _liveColorRefreshTimer?.cancel();
     _liveColorRefreshTimer = null;
@@ -4506,6 +5181,8 @@ class PointCloudViewerController extends ChangeNotifier {
 /// [sourcePosition] is in PCD source world coordinates (metres); [depth] is the
 /// same projected depth key used by the existing nearest-point picker
 /// (smaller = nearer camera).
+bool _finiteVec(vm.Vector3 v) => v.x.isFinite && v.y.isFinite && v.z.isFinite;
+
 class ViewerPickCandidate {
   const ViewerPickCandidate({
     required this.displayIndex,
@@ -4651,6 +5328,7 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                 container: true,
                 label:
                     '点云视图：单指拖动旋转，双指平移缩放，双击设置旋转中心'
+                    '${c.pivotPickMode ? '，当前请点击点云选择旋转中心' : ''}'
                     '${c.selectionModeEnabled ? '，当前处于自由选区模式' : ''}'
                     '${c.focusModeEnabled ? '，当前处于聚焦模式：轻点选择关注区域' : ''}',
                 child: GestureDetector(
@@ -4661,7 +5339,9 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                   // disabled then, so the tap resolves immediately). Otherwise
                   // keep the original host onTap behaviour.
                   onTapUp: (details) {
-                    if (c.focusModeEnabled) {
+                    if (c.pivotPickMode) {
+                      c.pickPivotAt(details.localPosition);
+                    } else if (c.focusModeEnabled) {
                       c.focusAt(details.localPosition);
                     } else {
                       widget.onTapPosition?.call(details.localPosition);
@@ -4678,6 +5358,7 @@ class _PointCloudViewerState extends State<PointCloudViewer> {
                           widget.onTapPosition != null ||
                           c.selectionModeEnabled ||
                           c.isSelectingRegion ||
+                          c.pivotPickMode ||
                           c.focusModeEnabled ||
                           c.poseCameraActive)
                       ? null

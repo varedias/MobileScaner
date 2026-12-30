@@ -402,193 +402,204 @@ class PointCloudRenderScheduler {
         }
       }
     } else {
-      // P2.7 sticky world-cell quotas (prefixes of each chunk's stable hash
-      // samplingOrder) with:
-      //   * coverage base: ≥1 point per raw-visible non-empty chunk;
-      //   * sticky old quota: keep what was submitted last plan update (no
-      //     global rebalance / no phase shift from appends elsewhere);
-      //   * frontier reserve: latest-append chunks get ≥ frontier share;
-      //   * headroom is grown proportionally (frontier-weighted) — additions
-      //     only, so old selected prefixes are retained;
-      //   * over-budget: trim held (out-of-frustum) chunks first to 0, then
-      //     the largest non-frontier/old quotas down to base, then frontier
-      //     quotas down to base — only tails of a few chunks are removed;
-      //   * quota hysteresis = sticky retention; culling hysteresis = held
-      //     chunks (visibilityHoldFrames) above.
-      var nonEmpty = 0;
-      for (var p = 0; p < visCount; p++) {
-        if (_candidateCounts[p] > 0) nonEmpty++;
-      }
-      final base = nonEmpty <= limit ? 1 : 0;
-      final epoch = chunkManager.appendEpoch;
-      var frontierCandidates = 0;
-      for (var p = 0; p < visCount; p++) {
-        final idx = _visibleScratch[p];
-        final count = _candidateCounts[p];
-        final rawVisibleNow = _rawSeenFrame[idx] == _planFrame;
-        final oldQ = _quotaFrame[idx] == _planFrame - 1
-            ? _stickyQuota[idx].clamp(0, count)
-            : 0;
-        var q = 0;
-        if (count > 0) {
-          q = rawVisibleNow ? (oldQ > base ? oldQ : base) : oldQ;
-          if (q > count) q = count;
-        }
-        _oldQuotas[p] = oldQ;
-        _quotas[p] = q;
-        final isFrontier =
-            rawVisibleNow &&
-            epoch > 0 &&
-            chunks[idx].lastAppendEpoch == epoch &&
-            frontierWeight.isFinite &&
-            frontierWeight > 0;
-        _isFrontier[p] = isFrontier ? 1 : 0;
-        if (isFrontier) frontierCandidates += count;
-      }
-      var sumQ = 0;
-      for (var p = 0; p < visCount; p++) {
-        sumQ += _quotas[p];
-      }
-
-      // Frontier reserve: latest-append chunks get at least this share of the
-      // budget (distributed proportionally to their candidate counts).
-      if (frontierCandidates > 0 && kViewerLiveFrontierBudgetPermille > 0) {
-        var frontierCount = 0;
+      // v0.58 post-view density normalization: cap every visible chunk at the
+      // same target density, while leaving chunks that already have fewer
+      // points completely unchanged. The previous proportional-by-count quota
+      // kept the original dense/sparse ratio, so dense regions stayed dense and
+      // sparse regions were still thinned. Water-filling the cap below gives
+      // every dense chunk the same quota and keeps sparse chunks at 100%.
+      if (chunkManager.hierarchicalSampling) {
+        _assignDensityCapQuotas(visCount, limit);
+      } else {
+        // P2.7 sticky world-cell quotas (prefixes of each chunk's stable hash
+        // samplingOrder) with:
+        //   * coverage base: ≥1 point per raw-visible non-empty chunk;
+        //   * sticky old quota: keep what was submitted last plan update (no
+        //     global rebalance / no phase shift from appends elsewhere);
+        //   * frontier reserve: latest-append chunks get ≥ frontier share;
+        //   * headroom is grown proportionally (frontier-weighted) — additions
+        //     only, so old selected prefixes are retained;
+        //   * over-budget: trim held (out-of-frustum) chunks first to 0, then
+        //     the largest non-frontier/old quotas down to base, then frontier
+        //     quotas down to base — only tails of a few chunks are removed;
+        //   * quota hysteresis = sticky retention; culling hysteresis = held
+        //     chunks (visibilityHoldFrames) above.
+        var nonEmpty = 0;
         for (var p = 0; p < visCount; p++) {
-          if (_isFrontier[p] != 0) frontierCount++;
+          if (_candidateCounts[p] > 0) nonEmpty++;
         }
-        var target = (limit * kViewerLiveFrontierBudgetPermille / 1000).round();
-        if (target < base * frontierCount) target = base * frontierCount;
-        if (target > frontierCandidates) target = frontierCandidates;
-        var frontierSum = 0;
+        final base = nonEmpty <= limit ? 1 : 0;
+        final epoch = chunkManager.appendEpoch;
+        var frontierCandidates = 0;
         for (var p = 0; p < visCount; p++) {
-          if (_isFrontier[p] == 0) continue;
+          final idx = _visibleScratch[p];
           final count = _candidateCounts[p];
-          var share = (target * count / frontierCandidates).floor();
-          if (share < base) share = base;
-          if (share > count) share = count;
-          if (_quotas[p] < share) {
-            final add = share - _quotas[p];
-            _quotas[p] = share;
-            sumQ += add;
+          final rawVisibleNow = _rawSeenFrame[idx] == _planFrame;
+          final oldQ = _quotaFrame[idx] == _planFrame - 1
+              ? _stickyQuota[idx].clamp(0, count)
+              : 0;
+          var q = 0;
+          if (count > 0) {
+            q = rawVisibleNow ? (oldQ > base ? oldQ : base) : oldQ;
+            if (q > count) q = count;
           }
-          frontierSum += _quotas[p];
+          _oldQuotas[p] = oldQ;
+          _quotas[p] = q;
+          final isFrontier =
+              rawVisibleNow &&
+              epoch > 0 &&
+              chunks[idx].lastAppendEpoch == epoch &&
+              frontierWeight.isFinite &&
+              frontierWeight > 0;
+          _isFrontier[p] = isFrontier ? 1 : 0;
+          if (isFrontier) frontierCandidates += count;
         }
-        var frontierNeed = target - frontierSum;
-        // Rounding remainder: +1 round-robin over frontier chunks with room.
-        if (frontierNeed > 0) {
-          for (var pass = 0; pass < 2 && frontierNeed > 0; pass++) {
-            for (var p = 0; p < visCount && frontierNeed > 0; p++) {
-              if (_isFrontier[p] == 0) continue;
-              if (_quotas[p] < _candidateCounts[p]) {
-                _quotas[p]++;
-                sumQ++;
-                frontierNeed--;
+        var sumQ = 0;
+        for (var p = 0; p < visCount; p++) {
+          sumQ += _quotas[p];
+        }
+
+        // Frontier reserve: latest-append chunks get at least this share of the
+        // budget (distributed proportionally to their candidate counts).
+        if (frontierCandidates > 0 && kViewerLiveFrontierBudgetPermille > 0) {
+          var frontierCount = 0;
+          for (var p = 0; p < visCount; p++) {
+            if (_isFrontier[p] != 0) frontierCount++;
+          }
+          var target = (limit * kViewerLiveFrontierBudgetPermille / 1000)
+              .round();
+          if (target < base * frontierCount) target = base * frontierCount;
+          if (target > frontierCandidates) target = frontierCandidates;
+          var frontierSum = 0;
+          for (var p = 0; p < visCount; p++) {
+            if (_isFrontier[p] == 0) continue;
+            final count = _candidateCounts[p];
+            var share = (target * count / frontierCandidates).floor();
+            if (share < base) share = base;
+            if (share > count) share = count;
+            if (_quotas[p] < share) {
+              final add = share - _quotas[p];
+              _quotas[p] = share;
+              sumQ += add;
+            }
+            frontierSum += _quotas[p];
+          }
+          var frontierNeed = target - frontierSum;
+          // Rounding remainder: +1 round-robin over frontier chunks with room.
+          if (frontierNeed > 0) {
+            for (var pass = 0; pass < 2 && frontierNeed > 0; pass++) {
+              for (var p = 0; p < visCount && frontierNeed > 0; p++) {
+                if (_isFrontier[p] == 0) continue;
+                if (_quotas[p] < _candidateCounts[p]) {
+                  _quotas[p]++;
+                  sumQ++;
+                  frontierNeed--;
+                }
               }
             }
           }
         }
-      }
 
-      // Grow with spare headroom (additions only; old prefixes stay selected).
-      if (sumQ < limit) {
-        final headroom = limit - sumQ;
-        var totalWeight = 0.0;
-        for (var p = 0; p < visCount; p++) {
-          final idx = _visibleScratch[p];
-          final cap = _candidateCounts[p] - _quotas[p];
-          if (cap <= 0 || _rawSeenFrame[idx] != _planFrame) {
-            _weights[p] = 0.0;
-            continue;
-          }
-          final w = cap * (_isFrontier[p] != 0 ? frontierWeight : 1.0);
-          _weights[p] = w;
-          totalWeight += w;
-        }
-        if (totalWeight > 0) {
-          var added = 0;
+        // Grow with spare headroom (additions only; old prefixes stay selected).
+        if (sumQ < limit) {
+          final headroom = limit - sumQ;
+          var totalWeight = 0.0;
           for (var p = 0; p < visCount; p++) {
-            final w = _weights[p];
-            if (w <= 0) {
-              _remainders[p] = 0.0;
+            final idx = _visibleScratch[p];
+            final cap = _candidateCounts[p] - _quotas[p];
+            if (cap <= 0 || _rawSeenFrame[idx] != _planFrame) {
+              _weights[p] = 0.0;
               continue;
             }
-            final cap = _candidateCounts[p] - _quotas[p];
-            final exact = headroom * w / totalWeight;
-            var whole = exact.floor();
-            if (whole > cap) whole = cap;
-            _remainders[p] = exact - whole;
-            if (whole > 0) {
-              _quotas[p] += whole;
-              added += whole;
-            }
+            final w = cap * (_isFrontier[p] != 0 ? frontierWeight : 1.0);
+            _weights[p] = w;
+            totalWeight += w;
           }
-          var leftover = headroom - added;
-          if (leftover > 0) {
-            _remainderOrder.clear();
+          if (totalWeight > 0) {
+            var added = 0;
             for (var p = 0; p < visCount; p++) {
-              if (_quotas[p] < _candidateCounts[p]) _remainderOrder.add(p);
+              final w = _weights[p];
+              if (w <= 0) {
+                _remainders[p] = 0.0;
+                continue;
+              }
+              final cap = _candidateCounts[p] - _quotas[p];
+              final exact = headroom * w / totalWeight;
+              var whole = exact.floor();
+              if (whole > cap) whole = cap;
+              _remainders[p] = exact - whole;
+              if (whole > 0) {
+                _quotas[p] += whole;
+                added += whole;
+              }
             }
-            _remainderOrder.sort((a, b) {
-              final r = _remainders[b].compareTo(_remainders[a]);
-              return r != 0 ? r : a.compareTo(b);
+            var leftover = headroom - added;
+            if (leftover > 0) {
+              _remainderOrder.clear();
+              for (var p = 0; p < visCount; p++) {
+                if (_quotas[p] < _candidateCounts[p]) _remainderOrder.add(p);
+              }
+              _remainderOrder.sort((a, b) {
+                final r = _remainders[b].compareTo(_remainders[a]);
+                return r != 0 ? r : a.compareTo(b);
+              });
+              for (var k = 0; k < _remainderOrder.length && leftover > 0; k++) {
+                final p = _remainderOrder[k];
+                if (_quotas[p] >= _candidateCounts[p]) continue;
+                _quotas[p]++;
+                leftover--;
+              }
+              added += headroom - added - leftover;
+            }
+            sumQ += added;
+          }
+        }
+
+        // Over budget: trim tails, held/out-of-frustum chunks first.
+        if (sumQ > limit) {
+          var excess = sumQ - limit;
+
+          void trimTo(int Function(int p) floorFor, bool Function(int p) pick) {
+            if (excess <= 0) return;
+            _trimOrder.clear();
+            for (var p = 0; p < visCount; p++) {
+              if (!pick(p)) continue;
+              final floor = floorFor(p);
+              if (_quotas[p] > floor) _trimOrder.add(p);
+            }
+            _trimOrder.sort((a, b) {
+              final c = _quotas[b].compareTo(_quotas[a]);
+              return c != 0 ? c : a.compareTo(b);
             });
-            for (var k = 0; k < _remainderOrder.length && leftover > 0; k++) {
-              final p = _remainderOrder[k];
-              if (_quotas[p] >= _candidateCounts[p]) continue;
-              _quotas[p]++;
-              leftover--;
+            for (var k = 0; k < _trimOrder.length && excess > 0; k++) {
+              final p = _trimOrder[k];
+              final floor = floorFor(p);
+              if (_quotas[p] <= floor) continue;
+              var take = _quotas[p] - floor;
+              if (take > excess) take = excess;
+              _quotas[p] -= take;
+              excess -= take;
             }
-            added += headroom - added - leftover;
           }
-          sumQ += added;
-        }
-      }
 
-      // Over budget: trim tails, held/out-of-frustum chunks first.
-      if (sumQ > limit) {
-        var excess = sumQ - limit;
-
-        void trimTo(int Function(int p) floorFor, bool Function(int p) pick) {
-          if (excess <= 0) return;
-          _trimOrder.clear();
+          // 1) held chunks (not raw-visible this frame) → 0; off-frustum points
+          //    would be clipped by the paint anyway; do not spend visible budget.
+          trimTo(
+            (p) => 0,
+            (p) => _rawSeenFrame[_visibleScratch[p]] != _planFrame,
+          );
+          // 2) non-frontier raw-visible chunks → base; largest quotas first (the
+          //    chunks that were previously boosted/large give back their tails;
+          //    never-frontier small chunks are usually untouched).
+          trimTo((p) => base, (p) => _isFrontier[p] == 0);
+          // 3) frontier chunks → base if still over.
+          trimTo((p) => base, (p) => _isFrontier[p] != 0);
+          // 4) last resort (e.g. more chunks than budget with base 0).
+          trimTo((p) => 0, (p) => true);
+          sumQ = 0;
           for (var p = 0; p < visCount; p++) {
-            if (!pick(p)) continue;
-            final floor = floorFor(p);
-            if (_quotas[p] > floor) _trimOrder.add(p);
+            sumQ += _quotas[p];
           }
-          _trimOrder.sort((a, b) {
-            final c = _quotas[b].compareTo(_quotas[a]);
-            return c != 0 ? c : a.compareTo(b);
-          });
-          for (var k = 0; k < _trimOrder.length && excess > 0; k++) {
-            final p = _trimOrder[k];
-            final floor = floorFor(p);
-            if (_quotas[p] <= floor) continue;
-            var take = _quotas[p] - floor;
-            if (take > excess) take = excess;
-            _quotas[p] -= take;
-            excess -= take;
-          }
-        }
-
-        // 1) held chunks (not raw-visible this frame) → 0; off-frustum points
-        //    would be clipped by the paint anyway; do not spend visible budget.
-        trimTo(
-          (p) => 0,
-          (p) => _rawSeenFrame[_visibleScratch[p]] != _planFrame,
-        );
-        // 2) non-frontier raw-visible chunks → base; largest quotas first (the
-        //    chunks that were previously boosted/large give back their tails;
-        //    never-frontier small chunks are usually untouched).
-        trimTo((p) => base, (p) => _isFrontier[p] == 0);
-        // 3) frontier chunks → base if still over.
-        trimTo((p) => base, (p) => _isFrontier[p] != 0);
-        // 4) last resort (e.g. more chunks than budget with base 0).
-        trimTo((p) => 0, (p) => true);
-        sumQ = 0;
-        for (var p = 0; p < visCount; p++) {
-          sumQ += _quotas[p];
         }
       }
 
@@ -629,6 +640,50 @@ class PointCloudRenderScheduler {
       ..stableSampling = true
       ..submittedIndexCount = submittedCount;
     return plan;
+  }
+
+  /// v0.58: water-fill a uniform per-chunk point cap for post-view hierarchical
+  /// sampling. `q_i = min(count_i, cap)`; sparse chunks below the cap keep every
+  /// point, dense chunks are thinned to the same absolute quota. The cap is the
+  /// largest integer whose capped total fits [limit]; the sub-cap remainder is
+  /// assigned one extra point to dense chunks (differences ≤1 point).
+  void _assignDensityCapQuotas(int visCount, int limit) {
+    var maxCount = 0;
+    for (var p = 0; p < visCount; p++) {
+      final count = _candidateCounts[p];
+      if (count > maxCount) maxCount = count;
+    }
+    var low = 0;
+    var high = maxCount;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      var total = 0;
+      for (var p = 0; p < visCount; p++) {
+        final count = _candidateCounts[p];
+        total += count < mid ? count : mid;
+      }
+      if (total <= limit) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    var assigned = 0;
+    for (var p = 0; p < visCount; p++) {
+      final count = _candidateCounts[p];
+      final quota = count < low ? count : low;
+      _quotas[p] = quota;
+      _oldQuotas[p] = 0;
+      _isFrontier[p] = 0;
+      assigned += quota;
+    }
+    var remaining = limit - assigned;
+    for (var p = 0; p < visCount && remaining > 0; p++) {
+      if (_quotas[p] < _candidateCounts[p]) {
+        _quotas[p]++;
+        remaining--;
+      }
+    }
   }
 
   void clear() {

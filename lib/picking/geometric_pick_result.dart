@@ -51,6 +51,10 @@ enum GeometricSnapType {
   /// Local plane geometry ray intersection on the locked surface (phase 5).
   planeSnap,
 
+  /// v0.52 plane-first selection: nearest real point on the selected plane
+  /// region to the current crosshair ray (the result position is that point).
+  planeMemberSnap,
+
   /// Full-plane ray projection of the locked constraint (phase 4 path).
   planeProjection,
 
@@ -64,6 +68,7 @@ extension GeometricSnapTypeLabels on GeometricSnapType {
     GeometricSnapType.rawPoint => '原始点',
     GeometricSnapType.surfacePoint => '表面锚点',
     GeometricSnapType.planeSnap => '几何吸附',
+    GeometricSnapType.planeMemberSnap => '面内点吸附',
     GeometricSnapType.planeProjection => '平面投影',
     GeometricSnapType.lockedRawFallback => '原始点回退',
   };

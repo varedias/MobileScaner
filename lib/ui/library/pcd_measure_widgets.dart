@@ -31,9 +31,11 @@ class PcdMeasureOverlay extends StatelessWidget {
     required this.flyMode,
     required this.showPicker,
     this.sectionPreview,
+    this.sectionFrameCorners = const <vm.Vector3>[],
     this.surfacePreviewSources = const <vm.Vector3>[],
     this.surfaceSnapSource,
     this.surfaceLabel,
+    this.showSnap = true,
   });
 
   final PointCloudViewerController controller;
@@ -50,12 +52,22 @@ class PcdMeasureOverlay extends StatelessWidget {
   final bool showPicker;
   final SectionMeasurement? sectionPreview;
 
+  /// v0.56: four corners of the full-plane section frame at the current
+  /// position (in source coordinates). Drawn behind the slice/hull so the user
+  /// can see the section plane that the move gesture translates.
+  final List<vm.Vector3> sectionFrameCorners;
+
   /// v0.41 Auto Surface Snap preview: members of the active surface (drawn as
   /// cyan dots), the final snap position (ring/label) and its HUD label.
   /// Empty sources = legacy raw-candidate / P2 feature mode (unchanged).
   final List<vm.Vector3> surfacePreviewSources;
   final vm.Vector3? surfaceSnapSource;
   final String? surfaceLabel;
+
+  /// v0.52: false in the AUTO plane-selection stage so no snap ring/draft
+  /// preview is drawn before a plane is selected. Candidate radar/member dots
+  /// remain visible to help choose the plane.
+  final bool showSnap;
 
   @override
   Widget build(BuildContext context) {
@@ -78,9 +90,11 @@ class PcdMeasureOverlay extends StatelessWidget {
             flyMode: flyMode,
             showPicker: showPicker,
             sectionPreview: sectionPreview,
+            sectionFrameCorners: sectionFrameCorners,
             surfacePreviewSources: surfacePreviewSources,
             surfaceSnapSource: surfaceSnapSource,
             surfaceLabel: surfaceLabel,
+            showSnap: showSnap,
           ),
           child: const SizedBox.expand(),
         ),
@@ -100,9 +114,11 @@ class _MeasureOverlayPainter extends CustomPainter {
     required this.flyMode,
     required this.showPicker,
     required this.sectionPreview,
+    required this.sectionFrameCorners,
     required this.surfacePreviewSources,
     required this.surfaceSnapSource,
     required this.surfaceLabel,
+    required this.showSnap,
   });
 
   final PointCloudViewerController controller;
@@ -114,9 +130,11 @@ class _MeasureOverlayPainter extends CustomPainter {
   final bool flyMode;
   final bool showPicker;
   final SectionMeasurement? sectionPreview;
+  final List<vm.Vector3> sectionFrameCorners;
   final List<vm.Vector3> surfacePreviewSources;
   final vm.Vector3? surfaceSnapSource;
   final String? surfaceLabel;
+  final bool showSnap;
 
   static const Color _cyan = kMeasureAccent;
   static const Color _draftColor = kMeasureDraft;
@@ -210,7 +228,7 @@ class _MeasureOverlayPainter extends CustomPainter {
   }
 
   ViewerPickCandidate? _activeCandidate() {
-    if (candidates.isEmpty) return null;
+    if (candidates.isEmpty || candidateIndex < 0) return null;
     return candidates[candidateIndex.clamp(0, candidates.length - 1)];
   }
 
@@ -270,6 +288,29 @@ class _MeasureOverlayPainter extends CustomPainter {
     _drawClosedPolygon(canvas, section.hullPoints, color: _cyan);
     final c = _centroidScreen(section.hullPoints);
     if (c != null) _label(canvas, c, label, _cyan);
+  }
+
+  void _drawSectionFrame(Canvas canvas, List<vm.Vector3> corners) {
+    if (corners.length < 4) return;
+    _drawClosedPolygon(
+      canvas,
+      corners,
+      color: _cyan.withValues(alpha: 0.65),
+      fill: true,
+      strokeWidth: 1.5,
+    );
+    final c = _centroidScreen(corners);
+    if (c == null) return;
+    canvas.drawCircle(c, 10, Paint()..color = _cyan.withValues(alpha: 0.18));
+    canvas.drawCircle(
+      c,
+      10,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..color = _cyan,
+    );
+    canvas.drawCircle(c, 2.2, Paint()..color = _cyan);
   }
 
   void _drawRecord(Canvas canvas, MeasureRecord record) {
@@ -394,6 +435,9 @@ class _MeasureOverlayPainter extends CustomPainter {
       if (skipSectionRecords && record.tool == MeasureTool.section) continue;
       _drawRecord(canvas, record);
     }
+    if (tool == MeasureTool.section && sectionFrameCorners.length >= 4) {
+      _drawSectionFrame(canvas, sectionFrameCorners);
+    }
     if (tool == MeasureTool.section && sectionPreview != null) {
       final m = sectionPreview!;
       _drawSection(
@@ -404,7 +448,9 @@ class _MeasureOverlayPainter extends CustomPainter {
     }
 
     final cand = showPicker ? _activeCandidate() : null;
-    final pickSource = surfaceSnapSource ?? cand?.sourcePosition;
+    final pickSource = showSnap
+        ? (surfaceSnapSource ?? cand?.sourcePosition)
+        : null;
     final cp = pickSource == null
         ? null
         : (_project(pickSource) ?? cand?.screenPosition);
@@ -541,7 +587,7 @@ class _MeasureOverlayPainter extends CustomPainter {
       }
     }
 
-    final crossColor = cand != null || surfaceSnapSource != null
+    final crossColor = showSnap && (cand != null || surfaceSnapSource != null)
         ? _cyan
         : (flyMode ? Colors.white : const Color(0xFFCBD5E1));
     void cross(Paint paint) {
@@ -588,81 +634,111 @@ class _MeasureOverlayPainter extends CustomPainter {
     );
     canvas.drawCircle(center, 1.4, Paint()..color = crossColor);
 
-    // Radar / magnifier: fixed top-left of the canvas.
-    const r = 38.0;
-    const lc = Offset(r + 10, r + 10);
-    if (lc.dx - r >= 0 && lc.dx + r <= size.width && lc.dy - r >= 0) {
-      canvas.drawCircle(lc, r + 2, Paint()..color = const Color(0xCC0B1220));
-      canvas.drawCircle(
-        lc,
-        r,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 3
-          ..color = const Color(0xFF0B1220),
-      );
-      canvas.save();
-      canvas.clipPath(Path()..addOval(Rect.fromCircle(center: lc, radius: r)));
-      canvas.drawCircle(lc, r, Paint()..color = const Color(0xFF0B1220));
-      final grid = Paint()
-        ..color = Colors.white.withValues(alpha: 0.10)
-        ..strokeWidth = 1;
-      canvas.drawLine(Offset(lc.dx - r, lc.dy), Offset(lc.dx + r, lc.dy), grid);
-      canvas.drawLine(Offset(lc.dx, lc.dy - r), Offset(lc.dx, lc.dy + r), grid);
-      // Radar keeps all legacy candidates; for large surface member lists it
-      // samples to <=56 dots and always includes the active anchor.
-      final radarStep = candidates.length > 56
-          ? (candidates.length / 56).ceil()
-          : 1;
-      final radarList = <ViewerPickCandidate>[
-        for (var i = 0; i < candidates.length; i += radarStep) candidates[i],
-      ];
-      if (cand != null && !radarList.any((c) => identical(c, cand))) {
-        radarList.add(cand);
-      }
-      for (final c in radarList) {
-        final cScreen = _project(c.sourcePosition) ?? c.screenPosition;
-        var p = lc + (cScreen - center) * 3.2;
-        final off = p - lc;
-        if (off.distance > r - 5) {
-          p = lc + off * ((r - 5) / off.distance);
-        }
-        final isActive = identical(c, cand);
+    // Radar / magnifier: fixed top-left of the canvas, only while a
+    // point-picking tool consumes candidates. Volume/section/profile HUDs
+    // therefore have the whole top-left corner free for their own controls.
+    if (showPicker) {
+      const r = 38.0;
+      const lc = Offset(r + 10, r + 10);
+      if (lc.dx - r >= 0 && lc.dx + r <= size.width && lc.dy - r >= 0) {
+        canvas.drawCircle(lc, r + 2, Paint()..color = const Color(0xCC0B1220));
         canvas.drawCircle(
-          p,
-          isActive ? 5 : 3.2,
+          lc,
+          r,
           Paint()
-            ..color = isActive ? _cyan : Colors.white.withValues(alpha: 0.72),
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3
+            ..color = const Color(0xFF0B1220),
         );
-        if (isActive) {
+        canvas.save();
+        canvas.clipPath(
+          Path()..addOval(Rect.fromCircle(center: lc, radius: r)),
+        );
+        canvas.drawCircle(lc, r, Paint()..color = const Color(0xFF0B1220));
+        final grid = Paint()
+          ..color = Colors.white.withValues(alpha: 0.10)
+          ..strokeWidth = 1;
+        canvas.drawLine(
+          Offset(lc.dx - r, lc.dy),
+          Offset(lc.dx + r, lc.dy),
+          grid,
+        );
+        canvas.drawLine(
+          Offset(lc.dx, lc.dy - r),
+          Offset(lc.dx, lc.dy + r),
+          grid,
+        );
+        // Radar keeps all legacy candidates; for large surface member lists it
+        // samples to <=56 dots and always includes the active anchor.
+        final radarStep = candidates.length > 56
+            ? (candidates.length / 56).ceil()
+            : 1;
+        final radarList = <ViewerPickCandidate>[
+          for (var i = 0; i < candidates.length; i += radarStep) candidates[i],
+        ];
+        if (cand != null && !radarList.any((c) => identical(c, cand))) {
+          radarList.add(cand);
+        }
+        for (final c in radarList) {
+          final cScreen = _project(c.sourcePosition) ?? c.screenPosition;
+          var p = lc + (cScreen - center) * 3.2;
+          final off = p - lc;
+          if (off.distance > r - 5) {
+            p = lc + off * ((r - 5) / off.distance);
+          }
+          final isActive = identical(c, cand);
           canvas.drawCircle(
             p,
-            7.5,
+            isActive ? 5 : 3.2,
             Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.6
-              ..color = _cyan,
+              ..color = isActive ? _cyan : Colors.white.withValues(alpha: 0.72),
           );
+          if (isActive) {
+            canvas.drawCircle(
+              p,
+              7.5,
+              Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 1.6
+                ..color = _cyan,
+            );
+          }
         }
+        final mini = Paint()
+          ..color = Colors.white.withValues(alpha: 0.85)
+          ..strokeWidth = 1.2;
+        canvas.drawLine(
+          Offset(lc.dx - 6, lc.dy),
+          Offset(lc.dx - 2, lc.dy),
+          mini,
+        );
+        canvas.drawLine(
+          Offset(lc.dx + 2, lc.dy),
+          Offset(lc.dx + 6, lc.dy),
+          mini,
+        );
+        canvas.drawLine(
+          Offset(lc.dx, lc.dy - 6),
+          Offset(lc.dx, lc.dy - 2),
+          mini,
+        );
+        canvas.drawLine(
+          Offset(lc.dx, lc.dy + 2),
+          Offset(lc.dx, lc.dy + 6),
+          mini,
+        );
+        canvas.restore();
+        canvas.drawCircle(
+          lc,
+          r,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.8
+            ..color = cand != null
+                ? _cyan.withValues(alpha: 0.9)
+                : Colors.white.withValues(alpha: 0.35),
+        );
       }
-      final mini = Paint()
-        ..color = Colors.white.withValues(alpha: 0.85)
-        ..strokeWidth = 1.2;
-      canvas.drawLine(Offset(lc.dx - 6, lc.dy), Offset(lc.dx - 2, lc.dy), mini);
-      canvas.drawLine(Offset(lc.dx + 2, lc.dy), Offset(lc.dx + 6, lc.dy), mini);
-      canvas.drawLine(Offset(lc.dx, lc.dy - 6), Offset(lc.dx, lc.dy - 2), mini);
-      canvas.drawLine(Offset(lc.dx, lc.dy + 2), Offset(lc.dx, lc.dy + 6), mini);
-      canvas.restore();
-      canvas.drawCircle(
-        lc,
-        r,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8
-          ..color = cand != null
-              ? _cyan.withValues(alpha: 0.9)
-              : Colors.white.withValues(alpha: 0.35),
-      );
     }
   }
 
@@ -670,10 +746,9 @@ class _MeasureOverlayPainter extends CustomPainter {
   bool shouldRepaint(covariant _MeasureOverlayPainter oldDelegate) => true;
 }
 
-/// v0.36 compact measurement window content: G1 tools (长度/角度/面积/体积/截面)
-/// + current params + latest result + records. Window still defaults hidden and
-/// is toggled from the top-right pill; no tutorial paragraphs or placeholder
-/// chips. Volume/section calculations are explicit (计算) and in-memory only.
+/// v0.57 compact measurement window content: shared camera/result/record
+/// actions only. Tool-specific controls live in the screen-edge HUD widgets
+/// below, so the floating window no longer duplicates the whole tool panel.
 class PcdMeasurePanel extends StatelessWidget {
   const PcdMeasurePanel({
     super.key,
@@ -681,96 +756,32 @@ class PcdMeasurePanel extends StatelessWidget {
     required this.flyMode,
     required this.draft,
     required this.records,
-    required this.snapRadius,
-    required this.hasSelection,
-    required this.selectedPointCount,
-    required this.allPointCount,
-    required this.volumeMethod,
-    required this.heightBaseMode,
-    required this.heightBaseOverride,
-    required this.heightGridMeters,
-    required this.heightTopPercentile,
-    required this.sectionAxis,
-    required this.sectionPosition,
-    required this.sectionThickness,
-    required this.sectionPreviewPointCount,
-    required this.onTool,
     required this.onCameraMode,
     required this.onUndo,
     required this.onClear,
-    required this.onSnapCycle,
     required this.onDeleteRecord,
     required this.onExit,
-    required this.onVolumeMethod,
-    required this.onHeightBaseMode,
-    required this.onHeightBaseDec,
-    required this.onHeightBaseInc,
-    required this.onHeightBaseAuto,
-    required this.onHeightGrid,
-    required this.onHeightTopPercentile,
-    required this.onSectionAxis,
-    required this.onSectionPosDec,
-    required this.onSectionPosInc,
-    required this.onSectionThickness,
-    required this.onCalculate,
   });
 
   final MeasureTool activeTool;
   final bool flyMode;
   final List<vm.Vector3> draft;
   final List<MeasureRecord> records;
-  final int snapRadius;
-  final bool hasSelection;
-  final int selectedPointCount;
-  final int allPointCount;
-  final VolumeMethod volumeMethod;
-  final HeightBaseMode heightBaseMode;
-  final double? heightBaseOverride;
-  final double heightGridMeters;
-  final double heightTopPercentile;
-  final String sectionAxis;
-  final double sectionPosition;
-  final double sectionThickness;
-  final int sectionPreviewPointCount;
-  final ValueChanged<MeasureTool> onTool;
   final ValueChanged<bool> onCameraMode;
   final VoidCallback onUndo;
   final VoidCallback onClear;
-  final VoidCallback onSnapCycle;
   final ValueChanged<int> onDeleteRecord;
   final VoidCallback onExit;
-  final ValueChanged<VolumeMethod> onVolumeMethod;
-  final ValueChanged<HeightBaseMode> onHeightBaseMode;
-  final VoidCallback onHeightBaseDec;
-  final VoidCallback onHeightBaseInc;
-  final VoidCallback onHeightBaseAuto;
-  final ValueChanged<double> onHeightGrid;
-  final ValueChanged<double> onHeightTopPercentile;
-  final ValueChanged<String> onSectionAxis;
-  final VoidCallback onSectionPosDec;
-  final VoidCallback onSectionPosInc;
-  final ValueChanged<double> onSectionThickness;
-  final VoidCallback onCalculate;
 
   bool get _isPickerTool =>
       activeTool == MeasureTool.length ||
       activeTool == MeasureTool.angle ||
-      activeTool == MeasureTool.area ||
-      (activeTool == MeasureTool.volume &&
-          volumeMethod == VolumeMethod.heightfield &&
-          heightBaseMode == HeightBaseMode.threePoint &&
-          draft.length < 3);
+      activeTool == MeasureTool.area;
 
   @override
   Widget build(BuildContext context) {
     final latest = records.isEmpty ? null : records.last;
     final canUndo = draft.isNotEmpty || records.isNotEmpty;
-    final baseLabel = heightBaseOverride == null
-        ? '自动'
-        : '${heightBaseOverride! >= 0 ? '+' : ''}${heightBaseOverride!.toStringAsFixed(2)} m';
-    final rangeLabel = hasSelection
-        ? '范围 选区 $selectedPointCount 点'
-        : '范围 全部 $allPointCount 点';
     return SingleChildScrollView(
       key: const ValueKey<String>('pcd-measure-panel'),
       padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
@@ -778,331 +789,6 @@ class PcdMeasurePanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          // —— Tool selector (5 G1 tools) ——
-          Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            children: <Widget>[
-              for (final t in MeasureTool.values)
-                _MToolChip(
-                  key: ValueKey<String>('measure-tool-${t.name}'),
-                  label: t.label,
-                  icon: switch (t) {
-                    MeasureTool.length => Icons.straighten_rounded,
-                    MeasureTool.angle => Icons.architecture_rounded,
-                    MeasureTool.area => Icons.crop_square_rounded,
-                    MeasureTool.volume => Icons.view_in_ar_rounded,
-                    MeasureTool.section => Icons.content_cut_rounded,
-                  },
-                  selected: activeTool == t,
-                  onTap: () => onTool(t),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          // —— Tool-specific params ——
-          if (activeTool == MeasureTool.volume) ...<Widget>[
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: <Widget>[
-                _MOptionChip(
-                  key: const ValueKey<String>('measure-volume-obb'),
-                  label: 'OBB',
-                  selected: volumeMethod == VolumeMethod.obb,
-                  onTap: () => onVolumeMethod(VolumeMethod.obb),
-                ),
-                _MOptionChip(
-                  key: const ValueKey<String>('measure-volume-heightfield'),
-                  label: '高度场',
-                  selected: volumeMethod == VolumeMethod.heightfield,
-                  onTap: () => onVolumeMethod(VolumeMethod.heightfield),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              rangeLabel,
-              key: const ValueKey<String>('measure-volume-range'),
-              style: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: PtColors.textSoft,
-              ),
-            ),
-            if (volumeMethod == VolumeMethod.obb) ...<Widget>[
-              const SizedBox(height: 3),
-              const Text(
-                '高度取 1%–99% 分位，AABB 对照',
-                style: TextStyle(fontSize: 11, color: PtColors.muted),
-              ),
-            ] else ...<Widget>[
-              const SizedBox(height: 5),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: <Widget>[
-                  _MOptionChip(
-                    key: const ValueKey<String>(
-                      'measure-height-base-horizontal',
-                    ),
-                    label: '水平',
-                    selected: heightBaseMode == HeightBaseMode.horizontal,
-                    onTap: () => onHeightBaseMode(HeightBaseMode.horizontal),
-                  ),
-                  _MOptionChip(
-                    key: const ValueKey<String>('measure-height-base-3pt'),
-                    label: '三点',
-                    selected: heightBaseMode == HeightBaseMode.threePoint,
-                    onTap: () => onHeightBaseMode(HeightBaseMode.threePoint),
-                  ),
-                ],
-              ),
-              if (heightBaseMode == HeightBaseMode.horizontal) ...<Widget>[
-                const SizedBox(height: 4),
-                Row(
-                  children: <Widget>[
-                    const Text(
-                      '基准',
-                      style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      baseLabel,
-                      key: const ValueKey<String>('measure-height-base-value'),
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: PtColors.text,
-                      ),
-                    ),
-                    const Spacer(),
-                    _StepBtn(
-                      key: const ValueKey<String>('measure-height-base-dec'),
-                      icon: Icons.remove_rounded,
-                      onTap: onHeightBaseDec,
-                    ),
-                    const SizedBox(width: 4),
-                    _StepBtn(
-                      key: const ValueKey<String>('measure-height-base-inc'),
-                      icon: Icons.add_rounded,
-                      onTap: onHeightBaseInc,
-                    ),
-                    const SizedBox(width: 2),
-                    _StepBtn(
-                      key: const ValueKey<String>('measure-height-base-auto'),
-                      icon: Icons.restart_alt_rounded,
-                      onTap: onHeightBaseAuto,
-                    ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 5),
-              Row(
-                children: <Widget>[
-                  const Text(
-                    '网格',
-                    style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: <Widget>[
-                        for (final cm in const <int>[5, 8, 10, 15])
-                          _MOptionChip(
-                            key: ValueKey<String>('measure-height-grid-$cm'),
-                            label: '${cm}cm',
-                            selected:
-                                (heightGridMeters * 100 - cm).abs() < 0.01,
-                            onTap: () => onHeightGrid(cm / 100.0),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: <Widget>[
-                  const Text(
-                    '顶部',
-                    style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: <Widget>[
-                        _MOptionChip(
-                          key: const ValueKey<String>('measure-height-top-90'),
-                          label: '90%',
-                          selected: (heightTopPercentile - 0.90).abs() < 0.001,
-                          onTap: () => onHeightTopPercentile(0.90),
-                        ),
-                        _MOptionChip(
-                          key: const ValueKey<String>('measure-height-top-max'),
-                          label: '最高',
-                          selected: (heightTopPercentile - 1.0).abs() < 0.001,
-                          onTap: () => onHeightTopPercentile(1.0),
-                        ),
-                        _MOptionChip(
-                          key: const ValueKey<String>(
-                            'measure-height-top-median',
-                          ),
-                          label: '中位',
-                          selected: (heightTopPercentile - 0.5).abs() < 0.001,
-                          onTap: () => onHeightTopPercentile(0.5),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              if (heightBaseMode == HeightBaseMode.threePoint)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    '基准点 $draft.length/3',
-                    key: const ValueKey<String>('measure-height-base-points'),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: PtColors.accent,
-                    ),
-                  ),
-                ),
-            ],
-            const SizedBox(height: 6),
-            CapturePillButton(
-              key: const ValueKey<String>('measure-calc'),
-              label: '计算',
-              icon: Icons.functions_rounded,
-              expand: true,
-              height: 36,
-              fontSize: 12.5,
-              onPressed: onCalculate,
-            ),
-          ] else if (activeTool == MeasureTool.section) ...<Widget>[
-            Row(
-              children: <Widget>[
-                const Text(
-                  '轴',
-                  style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                ),
-                const SizedBox(width: 5),
-                for (final ax in const <String>['X', 'Y', 'Z']) ...<Widget>[
-                  _MOptionChip(
-                    key: ValueKey<String>('measure-section-axis-$ax'),
-                    label: ax,
-                    selected: sectionAxis == ax,
-                    onTap: () => onSectionAxis(ax),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                const Spacer(),
-                Text(
-                  '$sectionPreviewPointCount 点',
-                  key: const ValueKey<String>('measure-section-count'),
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: PtColors.muted,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: <Widget>[
-                const Text(
-                  '位置',
-                  style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                ),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    '$sectionAxis ${sectionPosition.toStringAsFixed(2)} m',
-                    key: const ValueKey<String>('measure-section-position'),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: PtColors.text,
-                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-                _StepBtn(
-                  key: const ValueKey<String>('measure-section-pos-dec'),
-                  icon: Icons.remove_rounded,
-                  onTap: onSectionPosDec,
-                ),
-                const SizedBox(width: 4),
-                _StepBtn(
-                  key: const ValueKey<String>('measure-section-pos-inc'),
-                  icon: Icons.add_rounded,
-                  onTap: onSectionPosInc,
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: <Widget>[
-                const Text(
-                  '厚度',
-                  style: TextStyle(fontSize: 11.5, color: PtColors.muted),
-                ),
-                const SizedBox(width: 5),
-                for (final cm in const <int>[3, 5, 10]) ...<Widget>[
-                  _MOptionChip(
-                    key: ValueKey<String>('measure-section-thickness-$cm'),
-                    label: '${cm}cm',
-                    selected: (sectionThickness * 100 - cm).abs() < 0.01,
-                    onTap: () => onSectionThickness(cm / 100.0),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-              ],
-            ),
-            const SizedBox(height: 6),
-            CapturePillButton(
-              key: const ValueKey<String>('measure-calc'),
-              label: '计算',
-              icon: Icons.functions_rounded,
-              expand: true,
-              height: 36,
-              fontSize: 12.5,
-              onPressed: onCalculate,
-            ),
-          ] else ...<Widget>[
-            Row(
-              children: <Widget>[
-                TextButton(
-                  key: const ValueKey<String>('measure-snap'),
-                  onPressed: onSnapCycle,
-                  style: TextButton.styleFrom(
-                    foregroundColor: PtColors.textSoft,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 2,
-                    ),
-                    minimumSize: const Size(0, 28),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: Text(
-                    '吸附 ${snapRadius}px',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 6),
           Row(
             children: <Widget>[
               Expanded(
@@ -1225,17 +911,579 @@ class PcdMeasurePanel extends StatelessWidget {
   }
 }
 
-/// Compact tool chip (5 tools row); selected = accent fill.
-class _MToolChip extends StatelessWidget {
-  const _MToolChip({
+/// v0.57 first step after 「测量」: pick one of the five tools before any
+/// picking/calculation HUD appears. A borderless light card placed at the
+/// bottom edge so the main point-cloud area stays visible above it.
+class PcdMeasureToolChooser extends StatelessWidget {
+  const PcdMeasureToolChooser({
+    super.key,
+    required this.activeTool,
+    required this.hasChosenTool,
+    required this.onSelect,
+    required this.onClose,
+  });
+
+  final MeasureTool activeTool;
+  final bool hasChosenTool;
+  final ValueChanged<MeasureTool> onSelect;
+  final VoidCallback onClose;
+
+  static String _description(MeasureTool tool) => switch (tool) {
+    MeasureTool.length => '两点距离',
+    MeasureTool.angle => '三点夹角',
+    MeasureTool.area => '多点面积',
+    MeasureTool.volume => 'OBB / 高度场',
+    MeasureTool.section => '薄片截面',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: const ValueKey<String>('measure-tool-chooser'),
+      color: const Color(0xF7FFFFFF),
+      elevation: 8,
+      shadowColor: const Color(0x55000000),
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.straighten_rounded,
+                  size: 17,
+                  color: CaptureColors.primary,
+                ),
+                const SizedBox(width: 6),
+                const Text(
+                  '选择测量工具',
+                  key: ValueKey<String>('measure-tool-chooser-title'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: CaptureColors.text,
+                  ),
+                ),
+                const Spacer(),
+                Semantics(
+                  button: true,
+                  label: hasChosenTool ? '返回当前工具' : '退出测量',
+                  child: InkWell(
+                    key: const ValueKey<String>('measure-tool-chooser-close'),
+                    onTap: onClose,
+                    borderRadius: BorderRadius.circular(16),
+                    child: const SizedBox(
+                      width: 34,
+                      height: 30,
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 19,
+                        color: CaptureColors.muted,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              hasChosenTool
+                  ? '选择其他工具会开始新的测量；点右上角返回当前工具。'
+                  : '先选择工具，下一步只展示该工具需要的操作。',
+              style: const TextStyle(
+                fontSize: 10.5,
+                height: 1.25,
+                color: CaptureColors.muted,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final tool in MeasureTool.values)
+                  _MToolChoice(
+                    key: ValueKey<String>('measure-tool-${tool.name}'),
+                    label: tool.label,
+                    description: _description(tool),
+                    icon: switch (tool) {
+                      MeasureTool.length => Icons.straighten_rounded,
+                      MeasureTool.angle => Icons.architecture_rounded,
+                      MeasureTool.area => Icons.crop_square_rounded,
+                      MeasureTool.volume => Icons.view_in_ar_rounded,
+                      MeasureTool.section => Icons.content_cut_rounded,
+                    },
+                    selected: hasChosenTool && activeTool == tool,
+                    onTap: () => onSelect(tool),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// v0.57 corner HUD for point-picking tools: snap radius only. Confirm/undo/
+/// clear remain on the FAB/window so this cluster stays small.
+class PcdMeasureSnapHud extends StatelessWidget {
+  const PcdMeasureSnapHud({
+    super.key,
+    required this.snapRadius,
+    required this.onSnapCycle,
+  });
+
+  final int snapRadius;
+  final VoidCallback onSnapCycle;
+
+  @override
+  Widget build(BuildContext context) {
+    return CapturePillButton(
+      key: const ValueKey<String>('measure-snap'),
+      label: '吸附 ${snapRadius}px',
+      icon: Icons.center_focus_strong_rounded,
+      tone: CaptureButtonTone.surface,
+      height: 30,
+      fontSize: 10.5,
+      radius: 10,
+      onPressed: onSnapCycle,
+    );
+  }
+}
+
+/// v0.57 section controls split into separate edge cards: axis + thickness +
+/// move (top/left edge cluster). Position readout/nudge is a second card.
+class PcdMeasureSectionAxisHud extends StatelessWidget {
+  const PcdMeasureSectionAxisHud({
+    super.key,
+    required this.axis,
+    required this.thickness,
+    required this.moveMode,
+    required this.flyMode,
+    required this.onAxis,
+    required this.onThickness,
+    required this.onMoveToggle,
+  });
+
+  final String axis;
+  final double thickness;
+  final bool moveMode;
+  final bool flyMode;
+  final ValueChanged<String> onAxis;
+  final ValueChanged<double> onThickness;
+  final VoidCallback onMoveToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return _MeasureHudCard(
+      width: 210,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const _HudLabel('轴'),
+              for (final ax in const <String>['X', 'Y', 'Z']) ...<Widget>[
+                _MOptionChip(
+                  key: ValueKey<String>('measure-section-axis-$ax'),
+                  label: ax,
+                  selected: axis == ax,
+                  onTap: () => onAxis(ax),
+                ),
+                if (ax != 'Z') const SizedBox(width: 4),
+              ],
+            ],
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: <Widget>[
+              const _HudLabel('厚度'),
+              for (final cm in const <int>[3, 5, 10]) ...<Widget>[
+                _MOptionChip(
+                  key: ValueKey<String>('measure-section-thickness-$cm'),
+                  label: '${cm}cm',
+                  selected: (thickness * 100 - cm).abs() < 0.01,
+                  onTap: () => onThickness(cm / 100.0),
+                ),
+                if (cm != 10) const SizedBox(width: 4),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          CapturePillButton(
+            key: const ValueKey<String>('measure-section-move'),
+            label: moveMode ? '退出移动' : '移动截面',
+            icon: Icons.open_with_rounded,
+            expand: true,
+            height: 32,
+            fontSize: 11.5,
+            tone: moveMode
+                ? CaptureButtonTone.primary
+                : CaptureButtonTone.surface,
+            onPressed: flyMode ? null : onMoveToggle,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// v0.57 second section card: live axis position, point count and nudge. Kept
+/// separate from the axis/thickness card so the two never pile into one block.
+class PcdMeasureSectionPositionHud extends StatelessWidget {
+  const PcdMeasureSectionPositionHud({
+    super.key,
+    required this.axis,
+    required this.position,
+    required this.pointCount,
+    required this.onDec,
+    required this.onInc,
+  });
+
+  final String axis;
+  final double position;
+  final int pointCount;
+  final VoidCallback onDec;
+  final VoidCallback onInc;
+
+  @override
+  Widget build(BuildContext context) {
+    return _MeasureHudCard(
+      width: 150,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const _HudLabel('位置'),
+              Expanded(
+                child: Text(
+                  '$axis ${position.toStringAsFixed(2)} m',
+                  key: const ValueKey<String>('measure-section-position'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: PtColors.text,
+                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '$pointCount 点',
+                  key: const ValueKey<String>('measure-section-count'),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: PtColors.muted,
+                  ),
+                ),
+              ),
+              _StepBtn(
+                key: const ValueKey<String>('measure-section-pos-dec'),
+                icon: Icons.remove_rounded,
+                onTap: onDec,
+              ),
+              const SizedBox(width: 4),
+              _StepBtn(
+                key: const ValueKey<String>('measure-section-pos-inc'),
+                icon: Icons.add_rounded,
+                onTap: onInc,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// v0.57 volume setup card: method + range + heightfield base. Grid/top are in
+/// a separate card and calculation is the existing bottom-right FAB.
+class PcdMeasureVolumeSetupHud extends StatelessWidget {
+  const PcdMeasureVolumeSetupHud({
+    super.key,
+    required this.method,
+    required this.rangeLabel,
+    required this.baseMode,
+    required this.baseLabel,
+    required this.onMethod,
+    required this.onBaseMode,
+    required this.onBaseDec,
+    required this.onBaseInc,
+    required this.onBaseAuto,
+  });
+
+  final VolumeMethod method;
+  final String rangeLabel;
+  final HeightBaseMode baseMode;
+  final String baseLabel;
+  final ValueChanged<VolumeMethod> onMethod;
+  final ValueChanged<HeightBaseMode> onBaseMode;
+  final VoidCallback onBaseDec;
+  final VoidCallback onBaseInc;
+  final VoidCallback onBaseAuto;
+
+  @override
+  Widget build(BuildContext context) {
+    return _MeasureHudCard(
+      width: 292,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const _HudLabel('方法'),
+              _MOptionChip(
+                key: const ValueKey<String>('measure-volume-obb'),
+                label: 'OBB',
+                selected: method == VolumeMethod.obb,
+                onTap: () => onMethod(VolumeMethod.obb),
+              ),
+              const SizedBox(width: 4),
+              _MOptionChip(
+                key: const ValueKey<String>('measure-volume-heightfield'),
+                label: '高度场',
+                selected: method == VolumeMethod.heightfield,
+                onTap: () => onMethod(VolumeMethod.heightfield),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            rangeLabel,
+            key: const ValueKey<String>('measure-volume-range'),
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: PtColors.textSoft,
+            ),
+          ),
+          if (method == VolumeMethod.obb) ...<Widget>[
+            const SizedBox(height: 3),
+            const Text(
+              '高度取 1%–99% 分位，AABB 对照',
+              style: TextStyle(fontSize: 10.5, color: PtColors.muted),
+            ),
+          ] else ...<Widget>[
+            const SizedBox(height: 5),
+            Row(
+              children: <Widget>[
+                const _HudLabel('基准'),
+                _MOptionChip(
+                  key: const ValueKey<String>('measure-height-base-horizontal'),
+                  label: '水平',
+                  selected: baseMode == HeightBaseMode.horizontal,
+                  onTap: () => onBaseMode(HeightBaseMode.horizontal),
+                ),
+                const SizedBox(width: 4),
+                _MOptionChip(
+                  key: const ValueKey<String>('measure-height-base-3pt'),
+                  label: '三点',
+                  selected: baseMode == HeightBaseMode.threePoint,
+                  onTap: () => onBaseMode(HeightBaseMode.threePoint),
+                ),
+              ],
+            ),
+            if (baseMode == HeightBaseMode.horizontal) ...<Widget>[
+              const SizedBox(height: 4),
+              Row(
+                children: <Widget>[
+                  Text(
+                    baseLabel,
+                    key: const ValueKey<String>('measure-height-base-value'),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: PtColors.text,
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const Spacer(),
+                  _StepBtn(
+                    key: const ValueKey<String>('measure-height-base-dec'),
+                    icon: Icons.remove_rounded,
+                    onTap: onBaseDec,
+                  ),
+                  const SizedBox(width: 4),
+                  _StepBtn(
+                    key: const ValueKey<String>('measure-height-base-inc'),
+                    icon: Icons.add_rounded,
+                    onTap: onBaseInc,
+                  ),
+                  const SizedBox(width: 4),
+                  _StepBtn(
+                    key: const ValueKey<String>('measure-height-base-auto'),
+                    icon: Icons.restart_alt_rounded,
+                    onTap: onBaseAuto,
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// v0.57 heightfield grid/top-percentile card, shown only for the heightfield
+/// method. It sits beside the setup card, never inside the floating window.
+class PcdMeasureVolumeGridHud extends StatelessWidget {
+  const PcdMeasureVolumeGridHud({
+    super.key,
+    required this.baseMode,
+    required this.draftCount,
+    required this.gridMeters,
+    required this.topPercentile,
+    required this.onGrid,
+    required this.onTopPercentile,
+  });
+
+  final HeightBaseMode baseMode;
+  final int draftCount;
+  final double gridMeters;
+  final double topPercentile;
+  final ValueChanged<double> onGrid;
+  final ValueChanged<double> onTopPercentile;
+
+  @override
+  Widget build(BuildContext context) {
+    return _MeasureHudCard(
+      width: 204,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (baseMode == HeightBaseMode.threePoint) ...<Widget>[
+            Text(
+              '基准点 $draftCount/3',
+              key: const ValueKey<String>('measure-height-base-points'),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: PtColors.accent,
+              ),
+            ),
+            const SizedBox(height: 5),
+          ],
+          const _HudLabel('网格'),
+          const SizedBox(height: 3),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: <Widget>[
+              for (final cm in const <int>[5, 8, 10, 15])
+                _MOptionChip(
+                  key: ValueKey<String>('measure-height-grid-$cm'),
+                  label: '${cm}cm',
+                  selected: (gridMeters * 100 - cm).abs() < 0.01,
+                  onTap: () => onGrid(cm / 100.0),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          const _HudLabel('顶部'),
+          const SizedBox(height: 3),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: <Widget>[
+              _MOptionChip(
+                key: const ValueKey<String>('measure-height-top-90'),
+                label: '90%',
+                selected: (topPercentile - 0.90).abs() < 0.001,
+                onTap: () => onTopPercentile(0.90),
+              ),
+              _MOptionChip(
+                key: const ValueKey<String>('measure-height-top-max'),
+                label: '最高',
+                selected: (topPercentile - 1.0).abs() < 0.001,
+                onTap: () => onTopPercentile(1.0),
+              ),
+              _MOptionChip(
+                key: const ValueKey<String>('measure-height-top-median'),
+                label: '中位',
+                selected: (topPercentile - 0.5).abs() < 0.001,
+                onTap: () => onTopPercentile(0.5),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MeasureHudCard extends StatelessWidget {
+  const _MeasureHudCard({required this.child, required this.width});
+
+  final Widget child;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xF2FFFFFF),
+      elevation: 5,
+      shadowColor: const Color(0x44000000),
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: width,
+        child: Padding(padding: const EdgeInsets.all(8), child: child),
+      ),
+    );
+  }
+}
+
+class _HudLabel extends StatelessWidget {
+  const _HudLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 5),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: PtColors.muted,
+        ),
+      ),
+    );
+  }
+}
+
+/// Big first-step tool card (96×52) used only by the chooser.
+class _MToolChoice extends StatelessWidget {
+  const _MToolChoice({
     super.key,
     required this.label,
+    required this.description,
     required this.icon,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
+  final String description;
   final IconData icon;
   final bool selected;
   final VoidCallback onTap;
@@ -1245,35 +1493,53 @@ class _MToolChip extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: label,
+      label: '$label，$description',
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(11),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          width: 96,
+          height: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
           decoration: BoxDecoration(
             color: selected ? PtColors.accentSurface : PtColors.surface,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(
               color: selected ? PtColors.accent : PtColors.border,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(
-                icon,
-                size: 13,
-                color: selected ? PtColors.accent : PtColors.muted,
+              Row(
+                children: <Widget>[
+                  Icon(
+                    icon,
+                    size: 15,
+                    color: selected ? PtColors.accent : PtColors.muted,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: selected ? PtColors.accent : PtColors.text,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 3),
+              const SizedBox(height: 2),
               Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: selected ? PtColors.accent : PtColors.textSoft,
-                ),
+                description,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 9.5, color: PtColors.muted),
               ),
             ],
           ),

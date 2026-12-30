@@ -696,4 +696,107 @@ void main() {
       expect(stable.interacting, isTrue);
     },
   );
+
+  test(
+    'v0.58 hierarchical post-view water-fills a uniform per-chunk cap (10 each here)',
+    () {
+      final points = <Point3D>[
+        for (final baseX in const <double>[-20, 0, 20])
+          for (var iz = 0; iz < 3; iz++)
+            for (var iy = 0; iy < 3; iy++)
+              for (var ix = 0; ix < 3; ix++)
+                _p(baseX + ix * 0.1, iy * 0.1, iz * 0.1),
+      ];
+      final cm = ChunkManager(
+        config: const ViewerChunkConfig(cellSizeMeters: 8),
+      );
+      cm.setHierarchicalSampling(true);
+      cm.buildFromDisplayPoints(points);
+      expect(cm.chunks, hasLength(3));
+      expect(cm.chunks.every((c) => c.pointCount == 27), isTrue);
+
+      // 81 candidates, budget 30 → the largest uniform cap fitting the budget
+      // is 10 per chunk; every chunk keeps its first ten hierarchical points.
+      final plan = PointCloudRenderScheduler().update(
+        chunkManager: cm,
+        frustum: null,
+        staticPointLimit: 30,
+      );
+      expect(plan.submittedPointCount, 30);
+      final selected = <int>{
+        for (var i = 0; i < plan.submittedIndexCount; i++)
+          plan.submittedDisplayIndices[i],
+      };
+      for (final chunk in cm.chunks) {
+        var count = 0;
+        for (final index in chunk.displayIndices) {
+          if (selected.contains(index)) count++;
+        }
+        expect(
+          count,
+          10,
+          reason: 'chunk #${chunk.id} must get the uniform cap',
+        );
+        for (var i = 0; i < 9; i++) {
+          expect(
+            selected.contains(chunk.samplingOrder[i]),
+            isTrue,
+            reason:
+                'first nine hierarchical points cover the root + all octants',
+          );
+        }
+      }
+    },
+  );
+
+  test(
+    'v0.58 density cap keeps sparse chunks whole and thins dense chunks equally',
+    () {
+      final points = <Point3D>[
+        // Sparse 8 m cell: only three points.
+        _p(0, 0, 0),
+        _p(0.1, 0, 0),
+        _p(0.2, 0, 0),
+        // Two dense 8 m cells: 100 points each.
+        for (var i = 0; i < 100; i++)
+          _p(20 + (i % 10) * 0.05, (i ~/ 10) * 0.05, 0),
+        for (var i = 0; i < 100; i++)
+          _p(-20 - (i % 10) * 0.05, (i ~/ 10) * 0.05, 0),
+      ];
+      final cm = ChunkManager(
+        config: const ViewerChunkConfig(cellSizeMeters: 8),
+      );
+      cm.setHierarchicalSampling(true);
+      cm.buildFromDisplayPoints(points);
+      expect(cm.chunks, hasLength(3));
+      final sparse = cm.chunks.firstWhere((c) => c.pointCount == 3);
+      final dense = cm.chunks.where((c) => c.pointCount == 100).toList();
+      expect(dense, hasLength(2));
+
+      // Budget 53 → cap 25: 3 sparse points + 25 + 25. The old proportional
+      // quota thinned the sparse chunk too and left dense chunks much denser.
+      final plan = PointCloudRenderScheduler().update(
+        chunkManager: cm,
+        frustum: null,
+        staticPointLimit: 53,
+      );
+      expect(plan.submittedPointCount, 53);
+      final selected = <int>{
+        for (var i = 0; i < plan.submittedIndexCount; i++)
+          plan.submittedDisplayIndices[i],
+      };
+      expect(
+        sparse.displayIndices.every(selected.contains),
+        isTrue,
+        reason: 'a sparse chunk below the cap must keep every point',
+      );
+      for (final chunk in dense) {
+        var count = 0;
+        for (final index in chunk.displayIndices) {
+          if (selected.contains(index)) count++;
+        }
+        expect(count, 25, reason: 'each equally dense chunk gets the same cap');
+      }
+    },
+  );
 }

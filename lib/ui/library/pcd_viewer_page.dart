@@ -22,7 +22,6 @@ import '../viewer_analysis_bar.dart';
 import '../viewer_settings_page.dart';
 import '../widgets/overlay_panel.dart';
 import 'pcd_measure_widgets.dart';
-import 'pcd_pick_aux_views.dart';
 
 /// 回看页可打开的浮窗：`显示`（显示设置）与 `工具`（地图工具）。
 /// 同一时间只开一个；两者都非模态、右侧停靠。
@@ -145,6 +144,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   // v0.32 compact measurement HUD: the big panel is hidden by default and
   // opens as a small floating window from the top-right result pill.
   bool _measureWindowOpen = false;
+  // v0.57 two-step tool flow: choosing 「测量」 first shows all five tools; no
+  // picking/camera/status chrome appears until one is selected. Reopening the
+  // chooser from 切换工具 keeps the current tool if the user backs out.
+  bool _measureToolChosen = false;
+  bool _measureToolChooserOpen = false;
+  bool _measureWindowBeforeChooser = false;
   // v0.35 fly speed presets: default 1× ≈ 2.0 m/s (0.09 m per 45 ms tick),
   // slower 0.5× ≈ 1.0 m/s, faster 2× ≈ 4.0 m/s and 4× ≈ 8.0 m/s. The v0.32
   // default 2× (4.0 m/s) felt too sensitive on device → halved and made the
@@ -172,9 +177,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   double _sectionAxisMin = 0;
   double _sectionAxisMax = 1;
   SectionMeasurement? _sectionPreview;
+  bool _sectionMoveMode = false;
+  bool _sectionBoundsValid = false;
+  vm.Vector3 _sectionBoundsMin = vm.Vector3.zero();
+  vm.Vector3 _sectionBoundsMax = vm.Vector3.zero();
   // v0.38: main 3D stays unchanged; two small local top/side views assist.
-  List<vm.Vector3> _auxRangePoints = const <vm.Vector3>[];
-  String? _auxRangeKey;
   // v0.45: 测量 HUD 的「特征」按钮与特征选点模式已按用户要求移除。
   List<ViewerPickCandidate> _measureCandidates = const <ViewerPickCandidate>[];
   int _measureCandidateIndex = 0;
@@ -189,6 +196,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   @override
   void initState() {
     super.initState();
+    _surfacePickService.forcedQuality = PlaneFitQuality.high;
     _viewer =
         widget.controller ??
         PointCloudViewerController(parser: PcdFileParser());
@@ -205,6 +213,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _title = explicit.isNotEmpty ? explicit : fileNameOf(widget.filePath);
     _messageSub = _viewer.messages.listen(_onViewerMessage);
     _viewer.addListener(_onViewerChanged);
+    _viewer.camera.addListener(_onMeasureCameraChanged);
     unawaited(_readFileSize());
     unawaited(_load());
   }
@@ -217,6 +226,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _measurePickTimer = null;
     _stopMeasureFlyHold();
     _viewer.removeListener(_onViewerChanged);
+    _viewer.camera.removeListener(_onMeasureCameraChanged);
     if (_fovBeforeFly != null) {
       _viewer.setFirstPersonFov(_fovBeforeFly!);
       _fovBeforeFly = null;
@@ -241,6 +251,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       if (!mounted || !_measuring) return;
       _refreshMeasureCandidates();
     });
+  }
+
+  /// v0.56: the radar's candidate pool must follow a moving crosshair while
+  /// the camera gesture is still in progress. `_onViewerChanged` is a trailing
+  /// debounce (each camera tick would postpone it until release); this camera
+  /// listener uses a leading throttle instead, so grouping refreshes at most
+  /// once per 90 ms during continuous motion.
+  void _onMeasureCameraChanged() {
+    if (!_measuring || !_measurePickerActive) return;
+    if (_measurePickTimer != null) return;
+    _scheduleMeasureCandidates();
   }
 
   void _scheduleMeasureCandidates({bool immediate = false}) {
@@ -273,6 +294,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       maxScanPoints: 500000,
     );
     if (!mounted || !_measuring) return;
+    _syncSurfaceIsolation();
     setState(() {
       _measureCandidates = st.rawCandidates;
       _measureCandidateIndex = st.rawCandidateIndex;
@@ -292,6 +314,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _panel = null;
       _measuring = true;
       _measureWindowOpen = false;
+      _measureToolChosen = false;
+      _measureToolChooserOpen = true;
+      _measureWindowBeforeChooser = false;
       _measureFly = false;
       _flyFine = false;
       _flySpeedIndex = 1;
@@ -303,16 +328,15 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _heightGridMeters = 0.08;
       _heightTopPercentile = 0.90;
       _sectionPreview = null;
+      _sectionMoveMode = false;
+      _sectionBoundsValid = false;
       _sectionAxis = 'X';
       _sectionThickness = 0.05;
       _resetSurfacePick();
-      _auxRangePoints = const <vm.Vector3>[];
-      _auxRangeKey = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
     });
-    _scheduleMeasureCandidates(immediate: true);
   }
 
   void _exitMeasureMode() {
@@ -333,15 +357,18 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     setState(() {
       _measuring = false;
       _measureWindowOpen = false;
+      _measureToolChosen = false;
+      _measureToolChooserOpen = false;
+      _measureWindowBeforeChooser = false;
       _measureFly = false;
       _flyFine = false;
       _flySpeedIndex = 1;
       _measureHint = null;
       _activeTool = MeasureTool.length;
       _sectionPreview = null;
+      _sectionMoveMode = false;
+      _sectionBoundsValid = false;
       _resetSurfacePick();
-      _auxRangePoints = const <vm.Vector3>[];
-      _auxRangeKey = null;
       _measureDraft.clear();
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
@@ -356,16 +383,31 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   bool get _measureSelecting =>
       _measuring && (_viewer.selectionModeEnabled || _viewer.isSelectingRegion);
 
+  /// v0.57: the tool-specific HUD is live only after a tool has been chosen and
+  /// while the chooser is not covering it. This one gate keeps picking, radar,
+  /// FABs, section move and all tool chrome hidden during initial selection.
+  bool get _measureToolReady =>
+      _measuring && _measureToolChosen && !_measureToolChooserOpen;
+
   /// True when the active tool consumes 选点 taps (length/angle/area, or the
   /// heightfield three-point base picking until 3 base points are selected).
   bool get _measurePickerActive =>
+      _measureToolReady &&
+      (_activeTool == MeasureTool.length ||
+          _activeTool == MeasureTool.angle ||
+          _activeTool == MeasureTool.area ||
+          (_activeTool == MeasureTool.volume &&
+              _volumeMethod == VolumeMethod.heightfield &&
+              _heightBaseMode == HeightBaseMode.threePoint &&
+              _measureDraft.length < 3));
+
+  /// v0.52 two-stage flow applies to point placement tools: choose the plane
+  /// first, then pick points on it. Volume heightfield base picking keeps its
+  /// existing direct behaviour (its three reference points can span surfaces).
+  bool get _requiresPlaneFirst =>
       _activeTool == MeasureTool.length ||
       _activeTool == MeasureTool.angle ||
-      _activeTool == MeasureTool.area ||
-      (_activeTool == MeasureTool.volume &&
-          _volumeMethod == VolumeMethod.heightfield &&
-          _heightBaseMode == HeightBaseMode.threePoint &&
-          _measureDraft.length < 3);
+      _activeTool == MeasureTool.area;
 
   String get _measureStepLabel {
     switch (_activeTool) {
@@ -421,6 +463,14 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// the sparse raw fallback / empty legacy hint stay usable.
   bool get _confirmMeasurementEnabled {
     if (!_measurePickerActive) return false;
+    final st = _surfaceState;
+    // v0.52: when a plane candidate exists, the user must first select the
+    // plane (锁定) before picking points on it.
+    if (_requiresPlaneFirst &&
+        st.mode == SurfaceSnapMode.auto &&
+        st.hasReliableSurface) {
+      return false;
+    }
     return _pickMode != _MeasurePickMode.surfaceUnavailable;
   }
 
@@ -443,10 +493,19 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (!_measurePickerActive) return null;
     final st = _surfaceState;
     if (st.mode != SurfaceSnapMode.auto) {
-      if (st.preview != null) return st.snapNotice;
+      if (st.preview != null) {
+        final quality = st.mode == SurfaceSnapMode.locked
+            ? st.lockedConstraint?.qualityNote
+            : null;
+        final notice = st.snapNotice;
+        if (quality != null && notice != null) return '$quality；$notice';
+        return quality ?? notice;
+      }
       return st.previewErrorMessage ?? '无可靠预览';
     }
-    if (st.hasReliableSurface) return null;
+    if (st.hasReliableSurface) {
+      return _requiresPlaneFirst ? '先锁定选定平面，再在平面内选点' : null;
+    }
     if (st.rawCandidates.isEmpty) return null;
     return '无可靠表面';
   }
@@ -480,6 +539,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _selectNextSurface() {
     if (!_measuring || !_measurePickerActive) return;
     final ok = _surfacePickService.selectNextSurface();
+    _syncSurfaceIsolation();
     setState(
       () => _measureHint = ok ? null : _surfacePickService.lastActionMessage,
     );
@@ -488,6 +548,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _selectPreviousSurface() {
     if (!_measuring || !_measurePickerActive) return;
     final ok = _surfacePickService.selectPreviousSurface();
+    _syncSurfaceIsolation();
     setState(
       () => _measureHint = ok ? null : _surfacePickService.lastActionMessage,
     );
@@ -496,6 +557,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   void _clearManualSurfaceSelection() {
     if (!_measuring || !_measurePickerActive) return;
     if (!_surfacePickService.clearManualSelection()) return;
+    _syncSurfaceIsolation();
     setState(() => _measureHint = null);
   }
 
@@ -518,6 +580,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         );
       }
       final out = _surfacePickService.lockSurface();
+      _syncSurfaceIsolation();
       if (!out.success) {
         _showMeasureHint(out.message ?? '无法锁定');
         return;
@@ -526,28 +589,92 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       return;
     }
     _surfacePickService.unlockSurface();
+    _syncSurfaceIsolation();
     setState(() => _measureHint = null);
     _scheduleMeasureCandidates(immediate: true);
   }
 
-  void _resetSurfacePick() => _surfacePickService.reset();
+  PlaneFitQuality get _measureFitQuality =>
+      _surfacePickService.forcedQuality ?? PlaneFitQuality.high;
 
-  int _previewAnchorIndex(SurfaceSnapPreview preview) {
-    final idx = preview.surface.rawCandidates.indexWhere(
-      (c) => identical(c, preview.anchor),
-    );
-    return idx < 0 ? 0 : idx;
+  /// Manual precision selector (v0.51): force the next lock to exactly the
+  /// selected grade. No automatic upgrade/downgrade; unlock to change while
+  /// a lock is active.
+  void _cycleMeasureFitQuality() {
+    if (!_measurePickerActive || _surfaceState.mode != SurfaceSnapMode.auto) {
+      return;
+    }
+    final next = switch (_measureFitQuality) {
+      PlaneFitQuality.high => PlaneFitQuality.medium,
+      PlaneFitQuality.medium => PlaneFitQuality.low,
+      PlaneFitQuality.low => PlaneFitQuality.high,
+    };
+    _surfacePickService.forcedQuality = next;
+    setState(() => _measureHint = null);
   }
 
-  /// Member-overlap association for previewing "other" switch targets in aux.
-  bool _isPreviewSurface(SurfaceCandidate s, SurfaceSnapPreview preview) {
-    final ids = preview.surface.displayIndices;
-    if (ids.isEmpty || s.displayIndices.isEmpty) return false;
-    var overlap = 0;
-    for (final i in s.displayIndices) {
-      if (ids.contains(i)) overlap++;
+  void _resetSurfacePick() {
+    _surfacePickService.reset();
+    _viewer.clearSurfaceIsolation();
+  }
+
+  /// v0.53 connected planar region: a locked graded constraint highlights ONLY
+  /// its seed-connected display members and draws the plane mesh generated
+  /// from those members' occupied cells. AUTO/SWITCH/legacy constraints show
+  /// the normal cloud. If the display set changed underneath the lock (for
+  /// example a density switch), the stale lock is dropped rather than reusing
+  /// display-index membership from another point set.
+  void _syncSurfaceIsolation() {
+    final st = _surfaceState;
+    final constraint = st.mode == SurfaceSnapMode.locked
+        ? st.lockedConstraint
+        : null;
+    final region = constraint?.region;
+    if (constraint == null || region == null) {
+      _viewer.clearSurfaceIsolation();
+      return;
     }
-    return overlap >= (ids.length * 0.5).ceil();
+    if (region.inputPointCount > 0 &&
+        region.inputPointCount != _viewer.displayPointCount) {
+      _surfacePickService.invalidateLock(reason: '显示点集已变化，请重新选择平面');
+      _viewer.clearSurfaceIsolation();
+      return;
+    }
+    _viewer.setSurfacePlanarRegion(region);
+  }
+
+  /// v0.56: radar candidates follow the current crosshair point pool. The old
+  /// implementation fed the selected surface's static lock-time snapshot, so
+  /// the radar dots stopped changing while the user aimed elsewhere. The active
+  /// surface anchor is merged in (by display index) so it remains highlighted.
+  ({List<ViewerPickCandidate> candidates, int index}) get _measureRadarView {
+    final st = _surfaceState;
+    if (!_surfaceModeActive) {
+      return (
+        candidates: _measureCandidates,
+        index: _measureCandidates.isEmpty ? -1 : _measureCandidateIndex,
+      );
+    }
+    final pool = st.poolCandidates;
+    final anchor = st.preview?.anchor;
+    if (anchor == null) return (candidates: pool, index: -1);
+    final merged = <ViewerPickCandidate>[];
+    var activeIndex = -1;
+    for (final candidate in pool) {
+      if (candidate.displayIndex == anchor.displayIndex) {
+        if (activeIndex < 0) {
+          activeIndex = merged.length;
+          merged.add(anchor);
+        }
+      } else {
+        merged.add(candidate);
+      }
+    }
+    if (activeIndex < 0) {
+      activeIndex = merged.length;
+      merged.add(anchor);
+    }
+    return (candidates: merged, index: activeIndex);
   }
 
   void _cycleMeasureSnap() {
@@ -560,6 +687,45 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _measureHint = null;
     });
     _scheduleMeasureCandidates(immediate: true);
+  }
+
+  /// v0.55: one-tap rotation-centre selection from the measurement HUD. The
+  /// next tap on the canvas is consumed by the viewer as a pivot pick instead
+  /// of quick-picking/measurement. Free-fly/first-person has no orbit pivot.
+  void _toggleMeasurePivotPick() {
+    if (!_measuring || !_viewer.hasData) return;
+    if (_viewer.poseCameraActive) {
+      setState(() => _measureHint = '请先切回自由环绕视角再设置旋转中心');
+      return;
+    }
+    if (_viewer.pivotPickMode) {
+      _viewer.cancelPivotPick();
+      setState(() => _measureHint = null);
+      return;
+    }
+    _viewer.beginPivotPick();
+    setState(() => _measureHint = '点击画面选择旋转中心');
+  }
+
+  Widget _buildMeasurePivotButton({required bool compact}) {
+    if (compact) {
+      return PcdSurfaceSwitchButton(
+        buttonKey: const ValueKey<String>('measure-pick-pivot'),
+        icon: Icons.my_location_rounded,
+        semanticLabel: _viewer.pivotPickMode ? '取消旋转中心选择' : '设置旋转中心',
+        onTap: _toggleMeasurePivotPick,
+      );
+    }
+    return CapturePillButton(
+      key: const ValueKey<String>('measure-pick-pivot'),
+      label: _viewer.pivotPickMode ? '取消中心' : '旋转中心',
+      icon: Icons.my_location_rounded,
+      tone: CaptureButtonTone.surface,
+      height: 28,
+      fontSize: 11,
+      radius: 10,
+      onPressed: _toggleMeasurePivotPick,
+    );
   }
 
   /// Next display name for a tool, counted per tool type (`长度 1`, `角度 1`,
@@ -696,21 +862,77 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 
   void _setMeasureTool(MeasureTool tool) {
-    if (!_measuring || tool == _activeTool) return;
+    if (!_measuring) return;
+    // Re-selecting the already-active tool only closes the chooser (initial
+    // length selection or backing out via 切换工具). Preserve its draft.
+    if (tool == _activeTool) {
+      final wasReady = _measureToolReady;
+      setState(() {
+        _measureToolChosen = true;
+        _measureToolChooserOpen = false;
+        _measureWindowOpen = _measureWindowBeforeChooser;
+        _measureHint = null;
+      });
+      if (!wasReady) {
+        if (tool == MeasureTool.section) {
+          _prepareSectionPreview();
+        } else {
+          _scheduleMeasureCandidates(immediate: true);
+        }
+      }
+      return;
+    }
     _measurePickTimer?.cancel();
     _stopMeasureFlyHold();
     setState(() {
       _activeTool = tool;
+      _measureToolChosen = true;
+      _measureToolChooserOpen = false;
+      _measureWindowOpen = _measureWindowBeforeChooser;
       _measureDraft.clear();
       _measureHint = null;
       _measureCandidates = const <ViewerPickCandidate>[];
       _measureCandidateIndex = 0;
       _sectionPreview = null;
+      _sectionMoveMode = false;
+      _sectionBoundsValid = false;
       _resetSurfacePick();
-      _auxRangePoints = const <vm.Vector3>[];
-      _auxRangeKey = null;
     });
     if (tool == MeasureTool.section) {
+      _prepareSectionPreview();
+    } else {
+      _scheduleMeasureCandidates(immediate: true);
+    }
+  }
+
+  /// Reopens the all-tools chooser without discarding the current draft. The
+  /// window and camera gestures pause while it is open; closing it returns to
+  /// the same tool and its previous state.
+  void _openMeasureToolChooser() {
+    if (!_measuring || _measureToolChooserOpen) return;
+    _measurePickTimer?.cancel();
+    _measurePickTimer = null;
+    _stopMeasureFlyHold();
+    setState(() {
+      _measureWindowBeforeChooser = _measureWindowOpen;
+      _measureToolChooserOpen = true;
+      _measureWindowOpen = false;
+      _measureHint = null;
+    });
+  }
+
+  void _closeMeasureToolChooser() {
+    if (!_measuring || !_measureToolChooserOpen) return;
+    if (!_measureToolChosen) {
+      _exitMeasureMode();
+      return;
+    }
+    setState(() {
+      _measureToolChooserOpen = false;
+      _measureWindowOpen = _measureWindowBeforeChooser;
+      _measureHint = null;
+    });
+    if (_activeTool == MeasureTool.section) {
       _prepareSectionPreview();
     } else {
       _scheduleMeasureCandidates(immediate: true);
@@ -868,22 +1090,57 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
 
   static const double _sectionStepMeters = 0.05;
 
+  void _updateSectionBounds(List<vm.Vector3> pts, {required String axis}) {
+    var minX = double.infinity, minY = double.infinity, minZ = double.infinity;
+    var maxX = double.negativeInfinity,
+        maxY = double.negativeInfinity,
+        maxZ = double.negativeInfinity;
+    for (final p in pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    if (!minX.isFinite ||
+        !maxX.isFinite ||
+        !minY.isFinite ||
+        !maxY.isFinite ||
+        !minZ.isFinite ||
+        !maxZ.isFinite) {
+      _sectionBoundsValid = false;
+      return;
+    }
+    _sectionBoundsMin = vm.Vector3(minX, minY, minZ);
+    _sectionBoundsMax = vm.Vector3(maxX, maxY, maxZ);
+    _sectionAxisMin = switch (axis) {
+      'X' => minX,
+      'Y' => minY,
+      _ => minZ,
+    };
+    _sectionAxisMax = switch (axis) {
+      'X' => maxX,
+      'Y' => maxY,
+      _ => maxZ,
+    };
+    _sectionBoundsValid = true;
+  }
+
   void _prepareSectionPreview() {
     if (!_measuring || _activeTool != MeasureTool.section) return;
     final pts = _viewer.measurementSourcePoints(selectedOnly: false);
     if (pts.isEmpty) {
-      setState(() => _sectionPreview = null);
+      setState(() {
+        _sectionPreview = null;
+        _sectionBoundsValid = false;
+      });
       return;
     }
     final axis = _sectionAxis;
-    var minV = double.infinity, maxV = -double.infinity;
-    for (final p in pts) {
-      final v = axis == 'X' ? p.x : (axis == 'Y' ? p.y : p.z);
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-    }
-    _sectionAxisMin = minV;
-    _sectionAxisMax = maxV;
+    _updateSectionBounds(pts, axis: axis);
+    final minV = _sectionAxisMin;
+    final maxV = _sectionAxisMax;
     // Default slice at the middle of the cloud's extent on the chosen axis.
     _sectionPosition = (minV + maxV) / 2;
     final preview = measureSection(
@@ -915,14 +1172,9 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (!_measuring || _activeTool != MeasureTool.section) return;
     if (axis == _sectionAxis) return;
     final pts = _viewer.measurementSourcePoints(selectedOnly: false);
-    var minV = double.infinity, maxV = -double.infinity;
-    for (final p in pts) {
-      final v = axis == 'X' ? p.x : (axis == 'Y' ? p.y : p.z);
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-    }
-    _sectionAxisMin = minV;
-    _sectionAxisMax = maxV;
+    _updateSectionBounds(pts, axis: axis);
+    final minV = _sectionAxisMin;
+    final maxV = _sectionAxisMax;
     setState(() {
       _sectionAxis = axis;
       _sectionPosition = minV.isFinite && maxV.isFinite
@@ -931,6 +1183,115 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       _sectionPreview = null;
       _measureHint = null;
     });
+    _recomputeSectionPreview();
+  }
+
+  /// Four source-space corners of the section plane at the current position.
+  List<vm.Vector3> get _sectionFrameCorners {
+    if (!_sectionBoundsValid) return const <vm.Vector3>[];
+    final minX = _sectionBoundsMin.x, maxX = _sectionBoundsMax.x;
+    final minY = _sectionBoundsMin.y, maxY = _sectionBoundsMax.y;
+    final minZ = _sectionBoundsMin.z, maxZ = _sectionBoundsMax.z;
+    final p = _sectionPosition;
+    return switch (_sectionAxis) {
+      'X' => <vm.Vector3>[
+        vm.Vector3(p, minY, minZ),
+        vm.Vector3(p, maxY, minZ),
+        vm.Vector3(p, maxY, maxZ),
+        vm.Vector3(p, minY, maxZ),
+      ],
+      'Y' => <vm.Vector3>[
+        vm.Vector3(minX, p, minZ),
+        vm.Vector3(maxX, p, minZ),
+        vm.Vector3(maxX, p, maxZ),
+        vm.Vector3(minX, p, maxZ),
+      ],
+      _ => <vm.Vector3>[
+        vm.Vector3(minX, minY, p),
+        vm.Vector3(maxX, minY, p),
+        vm.Vector3(maxX, maxY, p),
+        vm.Vector3(minX, maxY, p),
+      ],
+    };
+  }
+
+  vm.Vector3 _sectionCenterAt(String axis, double position) {
+    final minX = _sectionBoundsMin.x, maxX = _sectionBoundsMax.x;
+    final minY = _sectionBoundsMin.y, maxY = _sectionBoundsMax.y;
+    final minZ = _sectionBoundsMin.z, maxZ = _sectionBoundsMax.z;
+    return switch (axis) {
+      'X' => vm.Vector3(position, (minY + maxY) / 2, (minZ + maxZ) / 2),
+      'Y' => vm.Vector3((minX + maxX) / 2, position, (minZ + maxZ) / 2),
+      _ => vm.Vector3((minX + maxX) / 2, (minY + maxY) / 2, position),
+    };
+  }
+
+  void _toggleSectionMoveMode() {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    if (_measureFly) {
+      _showMeasureHint('漫游模式下请用窗口中的位置按钮调整截面');
+      return;
+    }
+    setState(() {
+      _sectionMoveMode = !_sectionMoveMode;
+      _measureHint = _sectionMoveMode ? '拖动画面移动截面，或点击点云定位截面' : null;
+    });
+  }
+
+  void _onSectionTapAt(Offset localPosition) {
+    if (!_measuring || _activeTool != MeasureTool.section) return;
+    final point = _viewer.pickDisplayPointSourceAt(localPosition);
+    if (point == null) {
+      _showMeasureHint('未命中点，请点击点云上的位置');
+      return;
+    }
+    final target = switch (_sectionAxis) {
+      'X' => point.x,
+      'Y' => point.y,
+      _ => point.z,
+    };
+    final next = target.clamp(_sectionAxisMin, _sectionAxisMax).toDouble();
+    setState(() {
+      _sectionPosition = next;
+      _measureHint = null;
+    });
+    _recomputeSectionPreview();
+  }
+
+  void _dragSectionBy(Offset screenDelta) {
+    if (!_measuring ||
+        _activeTool != MeasureTool.section ||
+        !_sectionBoundsValid ||
+        screenDelta == Offset.zero) {
+      return;
+    }
+    // Project the section axis through the frame centre: the drag component
+    // along that screen direction maps to metres, independent of camera roll.
+    const probeHalfMeters = 0.1;
+    final axis = _sectionAxis;
+    final p0 = _sectionCenterAt(axis, _sectionPosition - probeHalfMeters);
+    final p1 = _sectionCenterAt(axis, _sectionPosition + probeHalfMeters);
+    final s0 = _viewer.projectSourceToScreen(p0);
+    final s1 = _viewer.projectSourceToScreen(p1);
+    var deltaMeters = 0.0;
+    if (s0 != null && s1 != null) {
+      final axisScreen = s1 - s0;
+      if (axisScreen.distance > 0.5) {
+        deltaMeters =
+            (screenDelta.dx * axisScreen.dx + screenDelta.dy * axisScreen.dy) /
+            axisScreen.distanceSquared *
+            (probeHalfMeters * 2);
+      }
+    }
+    if (deltaMeters == 0.0) {
+      // Edge-on / offscreen fallback: a small horizontal drag still moves.
+      deltaMeters = screenDelta.dx * 0.004;
+    }
+    final next = (_sectionPosition + deltaMeters)
+        .clamp(_sectionAxisMin, _sectionAxisMax)
+        .toDouble();
+    if ((next - _sectionPosition).abs() < 1e-9) return;
+    _sectionPosition = next;
     _recomputeSectionPreview();
   }
 
@@ -956,30 +1317,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _recomputeSectionPreview();
   }
 
-  /// Saves the current section preview (recomputed fresh) as an in-memory
-  /// 截面 record. If the slab has no points, shows a short hint.
-  void _computeSection() {
+  /// v0.58: the section preview is already live (axis/position/thickness
+  /// updates recompute it immediately), so the former 计算 action is now a
+  /// pure "record current result" action. It never rescans or recomputes.
+  void _recordSection() {
     if (!_measuring || _activeTool != MeasureTool.section) return;
-    final pts = _viewer.measurementSourcePoints(selectedOnly: false);
-    if (pts.isEmpty) {
-      _showMeasureHint('无点');
-      return;
-    }
-    final result = measureSection(
-      pts,
-      axis: _sectionAxis,
-      position: _sectionPosition,
-      thickness: _sectionThickness,
-    );
+    final result = _sectionPreview;
     if (result == null) {
-      setState(() {
-        _sectionPreview = null;
-        _measureHint = '截面无点';
-      });
+      _showMeasureHint('截面无点');
       return;
     }
     setState(() {
-      _sectionPreview = result;
       _measureRecords.add(
         MeasureRecord(
           id: _nextMeasureId++,
@@ -998,7 +1346,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     if (_activeTool == MeasureTool.volume) {
       _computeVolume();
     } else if (_activeTool == MeasureTool.section) {
-      _computeSection();
+      _recordSection();
     }
   }
 
@@ -1007,6 +1355,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   /// no point is added.
   void _confirmMeasurePoint() {
     if (!_measuring || !_measurePickerActive) return;
+    if (_requiresPlaneFirst &&
+        _surfaceState.mode == SurfaceSnapMode.auto &&
+        _surfaceState.hasReliableSurface) {
+      _showMeasureHint('请先点“锁定”选定平面，再在平面内选点');
+      return;
+    }
     // v0.44 phase 6: EVERY ordinary confirm — AUTO reliable, LOCKED, SWITCH,
     // and the sparse raw fallback — resolves through the SAME unified service
     // with force=true (bypasses the tiny-motion preview cache). The page never
@@ -1025,6 +1379,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       maxScanPoints: 500000,
       force: true,
     );
+    _syncSurfaceIsolation();
     // Version guard: a forced refresh must produce a strictly newer state than
     // the preview that was on screen. If not, refuse to commit a stale pick.
     if (fresh.revision <= priorRevision) {
@@ -1211,28 +1566,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // v0.38 auxiliary local top/side views (v0.45: P2 feature button removed)
-  // ---------------------------------------------------------------------------
-
-  String get _pickRangeKey =>
-      '${_viewer.hasSelection}|${_viewer.selectedCount}|${_viewer.displayPointCount}';
-
-  /// Complete source range for auxiliary views, cached per selection state.
-  /// This is a list snapshot; aux widget scans it when the candidate changes
-  /// (local ±0.8m window).
-  List<vm.Vector3> _getAuxRange() {
-    final key = _pickRangeKey;
-    if (_auxRangeKey == key && _auxRangePoints.isNotEmpty) {
-      return _auxRangePoints;
-    }
-    _auxRangeKey = key;
-    _auxRangePoints = _viewer.measurementSourcePoints(
-      selectedOnly: _viewer.hasSelection,
-    );
-    return _auxRangePoints;
-  }
-
   /// v0.35 measurement selection refine: `选区` draws a first region. When a
   /// selection exists, `继续选` keeps showing the current selection and draws a
   /// further loop that NARROWS it (previous selected ∩ new loop); the previous
@@ -1302,7 +1635,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   }
 
   void _toggleMeasureWindow() {
-    if (!_measuring) return;
+    if (!_measureToolReady) return;
     setState(() => _measureWindowOpen = !_measureWindowOpen);
   }
 
@@ -1331,8 +1664,6 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
     _measurePickTimer?.cancel();
     _measurePickTimer = null;
     _resetSurfacePick();
-    _auxRangeKey = null;
-    _auxRangePoints = const <vm.Vector3>[];
     _measureCandidates = const <ViewerPickCandidate>[];
     _measureCandidateIndex = 0;
     if (_measuring) {
@@ -1455,8 +1786,21 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
       }
       if (text.contains('选区') || text.contains('选中')) return;
       // v0.33: pivot feedback SnackBars can cover the bottom-left 选区/JUMP
-      // controls; measurement does not need them (keep the canvas clean).
-      if (text.contains('旋转中心')) return;
+      // controls. v0.55 routes the one-tap pivot flow through the compact
+      // measurement hint instead, so it stays discoverable without a SnackBar.
+      if (text.contains('旋转中心')) {
+        if (text.contains('未命中点')) {
+          setState(() => _measureHint = '未命中点，请重新点击');
+        } else if (text.contains('点击画面选择旋转中心') ||
+            text.contains('不能设置旋转中心') ||
+            text.contains('请先退出选区') ||
+            text.contains('暂无点云')) {
+          setState(() => _measureHint = text);
+        } else {
+          setState(() => _measureHint = null);
+        }
+        return;
+      }
     }
     showCaptureSnack(context, text);
   }
@@ -1573,6 +1917,17 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
     final isSide = screen.width > screen.height * 1.15 && screen.width >= 560;
+    final radar = _measureRadarView;
+    // v0.57 measurement HUD: a centred status column, a far-left vertical rail
+    // for lock/precision, and the pivot tool between the status and top-right
+    // controls. Tool-specific controls live in bottom-left edge cards.
+    final hudWidth = math.min(260.0, math.max(160.0, screen.width * 0.32));
+    final hudRight = screen.width / 2 + hudWidth / 2;
+    final topRightReserve = screen.width >= 900 ? 180.0 : 160.0;
+    final pivotGapLeft = hudRight;
+    final pivotGapRight = screen.width - topRightReserve;
+    final pivotCenterX = (pivotGapLeft + pivotGapRight) / 2;
+    final pivotCompact = pivotGapRight - pivotGapLeft < 110;
     return PopScope(
       // 面板打开 / 全屏时拦截系统返回：先关面板 → 再退出全屏 → 最后才出页面。
       canPop: !_overlayOpen && !_isFullscreen && !_measuring,
@@ -1581,6 +1936,12 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
         if (_measuring) {
           if (_measureSelecting) {
             _cancelMeasureRegionSelection();
+          } else if (_measureToolChooserOpen) {
+            if (_measureToolChosen) {
+              _closeMeasureToolChooser();
+            } else {
+              _exitMeasureMode();
+            }
           } else if (_measureWindowOpen) {
             _closeMeasureWindow();
           } else {
@@ -1656,6 +2017,7 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                               // fly has its own look layer + crosshair confirm).
                               onTapPosition:
                                   _measuring &&
+                                      _measureToolReady &&
                                       !_measureFly &&
                                       !_measureSelecting
                                   ? _onMeasureTapAt
@@ -1704,7 +2066,10 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                             // v0.30 measurement layers. Fly look layer is below
                             // the crosshair overlay & controls; control buttons
                             // sit above it and receive their own touches.
-                            if (_measuring && _measureFly && !_measureSelecting)
+                            if (_measuring &&
+                                _measureToolReady &&
+                                _measureFly &&
+                                !_measureSelecting)
                               Positioned.fill(
                                 child: GestureDetector(
                                   key: const ValueKey<String>(
@@ -1714,28 +2079,18 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   onPanUpdate: (d) => _onFlyLookDelta(d.delta),
                                 ),
                               ),
-                            if (_measuring && !_measureSelecting)
+                            if (_measureToolReady && !_measureSelecting)
                               PcdMeasureOverlay(
                                 controller: c,
                                 tool: _activeTool,
                                 draft: _measureDraft,
                                 records: _measureRecords,
-                                candidates: _surfaceState.preview != null
-                                    ? _surfaceState
-                                          .preview!
-                                          .surface
-                                          .rawCandidates
-                                    : (_surfaceModeActive
-                                          ? const <ViewerPickCandidate>[]
-                                          : _measureCandidates),
-                                candidateIndex: _surfaceState.preview != null
-                                    ? _previewAnchorIndex(
-                                        _surfaceState.preview!,
-                                      )
-                                    : _measureCandidateIndex,
+                                candidates: radar.candidates,
+                                candidateIndex: radar.index,
                                 flyMode: _measureFly,
                                 showPicker: _measurePickerActive,
                                 sectionPreview: _sectionPreview,
+                                sectionFrameCorners: _sectionFrameCorners,
                                 surfacePreviewSources:
                                     _surfaceState.preview != null
                                     ? _surfaceState
@@ -1748,8 +2103,32 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                 surfaceLabel: _surfacePreview
                                     ? _surfaceHudLabel
                                     : null,
+                                showSnap:
+                                    !(_requiresPlaneFirst &&
+                                        _surfaceState.mode ==
+                                            SurfaceSnapMode.auto &&
+                                        _surfaceState.hasReliableSurface),
                               ),
-                            if (_measuring && _measureFly && !_measureSelecting)
+                            if (_measureToolReady &&
+                                !_measureFly &&
+                                !_measureSelecting &&
+                                _activeTool == MeasureTool.section &&
+                                _sectionMoveMode)
+                              Positioned.fill(
+                                child: GestureDetector(
+                                  key: const ValueKey<String>(
+                                    'measure-section-move-area',
+                                  ),
+                                  behavior: HitTestBehavior.opaque,
+                                  onTapUp: (d) =>
+                                      _onSectionTapAt(d.localPosition),
+                                  onPanUpdate: (d) => _dragSectionBy(d.delta),
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
+                            if (_measureToolReady &&
+                                _measureFly &&
+                                !_measureSelecting)
                               PcdMeasureFlyControls(
                                 fine: _flyFine,
                                 onHoldStart: _startMeasureFlyHold,
@@ -1776,67 +2155,135 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                   ),
                                 ),
                               ),
-                            if (_measuring && !_measureSelecting) ...<Widget>[
+                            if (_measureToolReady &&
+                                !_measureSelecting) ...<Widget>[
                               Positioned(
                                 top: 8,
                                 left: 100,
                                 right: 100,
                                 child: Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      PcdMeasureStatusPill(
-                                        stepText: _measureStepLabel,
-                                        candidateText: _measurePickerActive
-                                            ? _measureCandidateLabel
-                                            : '',
-                                        hasCandidate:
-                                            _measurePickerActive &&
-                                            (_surfacePreview ||
-                                                (!_surfaceModeActive &&
-                                                    _measureCandidates
-                                                        .isNotEmpty)),
-                                        hint: _measureHint,
-                                        note: _surfaceNote,
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: hudWidth,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        PcdMeasureStatusPill(
+                                          stepText: _measureStepLabel,
+                                          candidateText: _measurePickerActive
+                                              ? _measureCandidateLabel
+                                              : '',
+                                          hasCandidate:
+                                              _measurePickerActive &&
+                                              (_surfacePreview ||
+                                                  (!_surfaceModeActive &&
+                                                      _measureCandidates
+                                                          .isNotEmpty)),
+                                          hint: _measureHint,
+                                          note: _surfaceNote,
+                                        ),
+                                        if (_measureFly) ...<Widget>[
+                                          const SizedBox(height: 5),
+                                          PcdMeasureFovControl(
+                                            fovDegrees:
+                                                _viewer.firstPersonFovDegrees,
+                                            onDecrease: () =>
+                                                _changeMeasureFov(-5),
+                                            onIncrease: () =>
+                                                _changeMeasureFov(5),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // v0.57 far-left rail: lock and precision sit
+                              // below the radar against the left edge, never
+                              // over the centre status or the point cloud focus.
+                              Positioned(
+                                top:
+                                    (_measurePickerActive ? 96 : 8) +
+                                    insets.top,
+                                left: 10 + insets.left,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    if (_surfaceModeActive) ...<Widget>[
+                                      CapturePillButton(
+                                        key: const ValueKey<String>(
+                                          'measure-lock',
+                                        ),
+                                        label:
+                                            _surfaceState.mode ==
+                                                SurfaceSnapMode.auto
+                                            ? '锁定'
+                                            : '解锁',
+                                        icon:
+                                            _surfaceState.mode ==
+                                                SurfaceSnapMode.auto
+                                            ? Icons.lock_rounded
+                                            : Icons.lock_open_rounded,
+                                        tone: CaptureButtonTone.surface,
+                                        height: 32,
+                                        fontSize: 11.5,
+                                        radius: 11,
+                                        onPressed: _toggleSurfaceLock,
                                       ),
-                                      if (_surfaceModeActive) ...<Widget>[
+                                      if (_surfaceState.mode ==
+                                          SurfaceSnapMode.auto) ...<Widget>[
                                         const SizedBox(height: 5),
                                         CapturePillButton(
                                           key: const ValueKey<String>(
-                                            'measure-lock',
+                                            'measure-fit-precision',
                                           ),
                                           label:
-                                              _surfaceState.mode ==
-                                                  SurfaceSnapMode.auto
-                                              ? '锁定'
-                                              : '解锁',
-                                          icon:
-                                              _surfaceState.mode ==
-                                                  SurfaceSnapMode.auto
-                                              ? Icons.lock_rounded
-                                              : Icons.lock_open_rounded,
+                                              '精度：${_measureFitQuality.label}',
+                                          icon: Icons.tune_rounded,
                                           tone: CaptureButtonTone.surface,
                                           height: 32,
                                           fontSize: 11.5,
                                           radius: 11,
-                                          onPressed: _toggleSurfaceLock,
+                                          onPressed: _cycleMeasureFitQuality,
                                         ),
                                       ],
-                                      if (_measureFly) ...<Widget>[
-                                        const SizedBox(height: 5),
-                                        PcdMeasureFovControl(
-                                          fovDegrees:
-                                              _viewer.firstPersonFovDegrees,
-                                          onDecrease: () =>
-                                              _changeMeasureFov(-5),
-                                          onIncrease: () =>
-                                              _changeMeasureFov(5),
-                                        ),
-                                      ],
+                                      const SizedBox(height: 5),
                                     ],
-                                  ),
+                                    CapturePillButton(
+                                      key: const ValueKey<String>(
+                                        'measure-tool-switch',
+                                      ),
+                                      label: '切换工具',
+                                      icon: Icons.swap_horiz_rounded,
+                                      tone: CaptureButtonTone.surface,
+                                      height: 32,
+                                      fontSize: 11,
+                                      radius: 11,
+                                      onPressed: _openMeasureToolChooser,
+                                    ),
+                                    if (_measurePickerActive) ...<Widget>[
+                                      const SizedBox(height: 5),
+                                      PcdMeasureSnapHud(
+                                        snapRadius: _measureSnapRadius,
+                                        onSnapCycle: _cycleMeasureSnap,
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
+                              if (_viewer.hasData && !_viewer.poseCameraActive)
+                                Positioned(
+                                  top: 8,
+                                  left: pivotCenterX,
+                                  child: FractionalTranslation(
+                                    translation: const Offset(-0.5, 0),
+                                    child: _buildMeasurePivotButton(
+                                      compact: pivotCompact,
+                                    ),
+                                  ),
+                                ),
                               if (!_measureWindowOpen)
                                 Positioned(
                                   right: 10,
@@ -1869,79 +2316,26 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     buttonKey: const ValueKey<String>(
                                       'measure-calc-fab',
                                     ),
-                                    label: '计算',
-                                    icon: Icons.functions_rounded,
-                                    semanticLabel: '计算',
+                                    label: _activeTool == MeasureTool.section
+                                        ? '记录'
+                                        : '计算',
+                                    icon: _activeTool == MeasureTool.section
+                                        ? Icons.bookmark_add_rounded
+                                        : Icons.functions_rounded,
+                                    semanticLabel:
+                                        _activeTool == MeasureTool.section
+                                        ? '记录截面结果'
+                                        : '计算',
                                     onPressed: _calculateActiveTool,
                                   ),
                                 ),
-                              // v0.38/0.41: 俯/侧 两个小辅助视图留在底部中央。表面
-                              // 预览模式：中心=当前表面 snap 点；青色环=当前表面成员；
-                              // 橙环=其它有效表面的 snap 点；特征菱形/回退原始候选不变。
-                              if (_measurePickerActive &&
-                                  (_surfacePreview ||
-                                      (!_surfaceModeActive &&
-                                          _measureCandidates.isNotEmpty)))
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: 10,
-                                  child: Center(
-                                    child: Builder(
-                                      builder: (_) {
-                                        final preview = _surfaceState.preview;
-                                        if (preview != null) {
-                                          final st = _surfaceState;
-                                          return PcdPickAuxViews(
-                                            points: _getAuxRange(),
-                                            up: _viewer.upSource,
-                                            center: preview.result.position,
-                                            otherCandidates: <vm.Vector3>[
-                                              for (final o in st.options)
-                                                if (!_isPreviewSurface(
-                                                  o.surface,
-                                                  preview,
-                                                ))
-                                                  o.snapPosition,
-                                            ],
-                                            highlightedSurfaceSources:
-                                                preview.surface.sourcePoints,
-                                            halfExtent: 0.8,
-                                          );
-                                        }
-                                        final activeIdx = _measureCandidateIndex
-                                            .clamp(
-                                              0,
-                                              _measureCandidates.length - 1,
-                                            );
-                                        return PcdPickAuxViews(
-                                          points: _getAuxRange(),
-                                          up: _viewer.upSource,
-                                          center: _measureCandidates[activeIdx]
-                                              .sourcePosition,
-                                          otherCandidates: <vm.Vector3>[
-                                            for (
-                                              var i = 0;
-                                              i < _measureCandidates.length;
-                                              i++
-                                            )
-                                              if (i != activeIdx)
-                                                _measureCandidates[i]
-                                                    .sourcePosition,
-                                          ],
-                                          halfExtent: 0.8,
-                                        );
-                                      },
-                                    ),
-                                  ),
-                                ),
-                              // v0.38 完成按钮移到左列（主屏底部中央让给俯/侧小视图）；
+                              // v0.38 完成按钮移到左列；
                               // 飞行：复位10 / 特征52 / 完成94；环绕：特征10 / 完成52。
                               if (_measurePickerActive &&
                                   _activeTool == MeasureTool.area &&
                                   _measureDraft.length >= 3)
                                 Positioned(
-                                  left: 12,
+                                  left: _measurePickerActive ? 150 : 12,
                                   bottom: _measureFly ? 94 : 52,
                                   child: CapturePillButton(
                                     key: const ValueKey<String>(
@@ -2076,6 +2470,106 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                                     onPressed: _resetFlyView,
                                   ),
                                 ),
+                              // v0.57 tool-specific controls live in separate
+                              // bottom-left edge cards. Each card is independent
+                              // (axis/thickness vs position, setup vs grid) and
+                              // wraps on narrow screens, leaving the centre and
+                              // the bottom-right calculate button clear.
+                              if (_activeTool == MeasureTool.section)
+                                Positioned(
+                                  left: 12 + insets.left,
+                                  bottom:
+                                      (_measureFly ? 54 : 12) + insets.bottom,
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: math.min(
+                                        480.0,
+                                        screen.width - 24,
+                                      ),
+                                    ),
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: <Widget>[
+                                        PcdMeasureSectionAxisHud(
+                                          axis: _sectionAxis,
+                                          thickness: _sectionThickness,
+                                          moveMode: _sectionMoveMode,
+                                          flyMode: _measureFly,
+                                          onAxis: _setSectionAxis,
+                                          onThickness: _setSectionThickness,
+                                          onMoveToggle: _toggleSectionMoveMode,
+                                        ),
+                                        PcdMeasureSectionPositionHud(
+                                          axis: _sectionAxis,
+                                          position: _sectionPosition,
+                                          pointCount:
+                                              _sectionPreview?.pointCount ?? 0,
+                                          onDec: () => _nudgeSectionPosition(
+                                            -_sectionStepMeters,
+                                          ),
+                                          onInc: () => _nudgeSectionPosition(
+                                            _sectionStepMeters,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              if (_activeTool == MeasureTool.volume)
+                                Positioned(
+                                  left:
+                                      (_measurePickerActive ? 150 : 12) +
+                                      insets.left,
+                                  bottom:
+                                      (_measureFly ? 54 : 12) + insets.bottom,
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: math.max(
+                                        200.0,
+                                        math.min(
+                                          512.0,
+                                          screen.width -
+                                              (_measurePickerActive ? 162 : 24),
+                                        ),
+                                      ),
+                                    ),
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: <Widget>[
+                                        PcdMeasureVolumeSetupHud(
+                                          method: _volumeMethod,
+                                          rangeLabel: c.hasSelection
+                                              ? '范围 选区 ${c.selectedCount} 点'
+                                              : '范围 全部 ${c.displayPointCount} 点',
+                                          baseMode: _heightBaseMode,
+                                          baseLabel: _heightBaseOverride == null
+                                              ? '自动'
+                                              : '${_heightBaseOverride! >= 0 ? '+' : ''}${_heightBaseOverride!.toStringAsFixed(2)} m',
+                                          onMethod: _setVolumeMethod,
+                                          onBaseMode: _setHeightBaseMode,
+                                          onBaseDec: () =>
+                                              _adjustHeightBase(-0.05),
+                                          onBaseInc: () =>
+                                              _adjustHeightBase(0.05),
+                                          onBaseAuto: _autoHeightBase,
+                                        ),
+                                        if (_volumeMethod ==
+                                            VolumeMethod.heightfield)
+                                          PcdMeasureVolumeGridHud(
+                                            baseMode: _heightBaseMode,
+                                            draftCount: _measureDraft.length,
+                                            gridMeters: _heightGridMeters,
+                                            topPercentile: _heightTopPercentile,
+                                            onGrid: _setHeightGrid,
+                                            onTopPercentile:
+                                                _setHeightTopPercentile,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                             ],
                           ],
                         ),
@@ -2088,8 +2582,27 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                       isSide: isSide,
                       insets: insets,
                     ),
-                  if (_measuring && _measureWindowOpen && !_measureSelecting)
+                  if (_measureToolReady &&
+                      _measureWindowOpen &&
+                      !_measureSelecting)
                     _buildMeasureWindow(size: screen, insets: insets),
+                  if (_measuring && _measureToolChooserOpen)
+                    Positioned(
+                      left: 12 + insets.left,
+                      right: 12 + insets.right,
+                      bottom: 12 + insets.bottom,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 560),
+                          child: PcdMeasureToolChooser(
+                            activeTool: _activeTool,
+                            hasChosenTool: _measureToolChosen,
+                            onSelect: _setMeasureTool,
+                            onClose: _closeMeasureToolChooser,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               );
             },
@@ -2303,40 +2816,11 @@ class _PcdViewerPageState extends State<PcdViewerPage> {
                   flyMode: _measureFly,
                   draft: _measureDraft,
                   records: _measureRecords,
-                  snapRadius: _measureSnapRadius,
-                  hasSelection: _viewer.hasSelection,
-                  selectedPointCount: _viewer.selectedCount,
-                  allPointCount: _viewer.displayPointCount,
-                  volumeMethod: _volumeMethod,
-                  heightBaseMode: _heightBaseMode,
-                  heightBaseOverride: _heightBaseOverride,
-                  heightGridMeters: _heightGridMeters,
-                  heightTopPercentile: _heightTopPercentile,
-                  sectionAxis: _sectionAxis,
-                  sectionPosition: _sectionPosition,
-                  sectionThickness: _sectionThickness,
-                  sectionPreviewPointCount: _sectionPreview?.pointCount ?? 0,
-                  onTool: _setMeasureTool,
                   onCameraMode: _onMeasureCameraMode,
                   onUndo: _undoMeasure,
                   onClear: _clearMeasure,
-                  onSnapCycle: _cycleMeasureSnap,
                   onDeleteRecord: _deleteMeasureRecord,
                   onExit: _exitMeasureMode,
-                  onVolumeMethod: _setVolumeMethod,
-                  onHeightBaseMode: _setHeightBaseMode,
-                  onHeightBaseDec: () => _adjustHeightBase(-0.05),
-                  onHeightBaseInc: () => _adjustHeightBase(0.05),
-                  onHeightBaseAuto: _autoHeightBase,
-                  onHeightGrid: _setHeightGrid,
-                  onHeightTopPercentile: _setHeightTopPercentile,
-                  onSectionAxis: _setSectionAxis,
-                  onSectionPosDec: () =>
-                      _nudgeSectionPosition(-_sectionStepMeters),
-                  onSectionPosInc: () =>
-                      _nudgeSectionPosition(_sectionStepMeters),
-                  onSectionThickness: _setSectionThickness,
-                  onCalculate: _calculateActiveTool,
                 ),
               ),
             ],

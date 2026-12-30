@@ -17,6 +17,9 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 
 import 'surface_candidate.dart';
 import 'surface_model.dart';
+import 'robust_plane_fit.dart';
+import '../viewer/connected_plane_region.dart' show SurfacePlanarRegion;
+import '../viewer/point_cloud_viewer.dart' show ViewerPickCandidate;
 
 /// Camera ray through the crosshair, in source world coordinates.
 class CameraRay {
@@ -82,10 +85,21 @@ class SurfaceRayHitResult {
   final SurfaceRayMiss? miss;
 }
 
+class SurfacePlaneFitOutcome {
+  const SurfacePlaneFitOutcome.success(SurfaceLockConstraint this.constraint)
+    : message = null;
+  const SurfacePlaneFitOutcome.failure(this.message) : constraint = null;
+
+  final SurfaceLockConstraint? constraint;
+  final String? message;
+  bool get success => constraint != null;
+}
+
 /// World-space geometric constraint of one locked surface.
 class SurfaceLockConstraint {
   SurfaceLockConstraint._({
     required this.surface,
+    required this.associationDisplayIndices,
     required this.plane,
     required this.members,
     required this.memberDisplayIndices,
@@ -93,6 +107,14 @@ class SurfaceLockConstraint {
     required this.patchRadiusMeters,
     required this.planeRmsMeters,
     required this.planeMaxResidualMeters,
+    required this.inlierRatio,
+    required this.coverageCells,
+    required this.inlierCount,
+    required this.inputCount,
+    required this.p95ResidualMeters,
+    required this.quality,
+    required this.qualityThresholdMeters,
+    required this.region,
   });
 
   /// Fits a plane to [group]'s member source points (PCA). Returns null when
@@ -144,6 +166,9 @@ class SurfaceLockConstraint {
     );
     return SurfaceLockConstraint._(
       surface: group,
+      associationDisplayIndices: Set<int>.unmodifiable(<int>{
+        for (final c in group.rawCandidates) c.displayIndex,
+      }),
       plane: plane,
       members: List<vm.Vector3>.unmodifiable(<vm.Vector3>[
         for (final p in pts) vm.Vector3.copy(p),
@@ -155,11 +180,148 @@ class SurfaceLockConstraint {
       patchRadiusMeters: math.sqrt(patchR2),
       planeRmsMeters: rms,
       planeMaxResidualMeters: maxAbs,
+      inlierRatio: 1.0,
+      coverageCells: 0,
+      inlierCount: pts.length,
+      inputCount: group.rawCandidates.length,
+      p95ResidualMeters: maxAbs,
+      quality: null,
+      qualityThresholdMeters: 0,
+      region: null,
+    );
+  }
+
+  /// Robust production path used by the lock state machine.
+  ///
+  /// [candidates] may be a complete local display patch around the target,
+  /// independent of the 16 px / 512 candidate pool that seeded surface
+  /// selection. A deterministic RANSAC finds the dominant local plane, then
+  /// only its inliers are kept in the locked snapshot. The original group's
+  /// display ids are retained separately as [associationDisplayIndices] for
+  /// label/switch overlap; fitted members/fallbacks use the inlier snapshot.
+  static SurfacePlaneFitOutcome tryFromSurfaceRobust(
+    SurfaceCandidate group, {
+    List<ViewerPickCandidate>? candidates,
+    vm.Vector3? requiredPoint,
+    RobustPlaneFitConfig config = const RobustPlaneFitConfig(),
+    PlaneFitQuality? forcedQuality,
+  }) {
+    final source = candidates ?? group.rawCandidates;
+    final validCandidates = <ViewerPickCandidate>[];
+    final points = <vm.Vector3>[];
+    for (final c in source) {
+      if (!_finite(c.sourcePosition)) continue;
+      validCandidates.add(c);
+      points.add(vm.Vector3.copy(c.sourcePosition));
+    }
+    final fit = forcedQuality == null
+        ? RobustPlaneFit.fitGraded(
+            points,
+            config: config,
+            requiredPoint: requiredPoint,
+          )
+        : RobustPlaneFit.fitForQuality(
+            points,
+            quality: forcedQuality,
+            config: config,
+            requiredPoint: requiredPoint,
+          );
+    if (!fit.success) {
+      return SurfacePlaneFitOutcome.failure(
+        '${fit.failure?.label ?? '平面拟合失败'}'
+        '${fit.detail == null ? '' : '（${fit.detail}）'}',
+      );
+    }
+    final result = fit.fit!;
+    final inlierCandidates = <ViewerPickCandidate>[
+      for (final i in result.inlierIndices) validCandidates[i],
+    ];
+    if (inlierCandidates.length < 3) {
+      return const SurfacePlaneFitOutcome.failure('平面内点不足');
+    }
+    final inlierPoints = <vm.Vector3>[
+      for (final c in inlierCandidates) vm.Vector3.copy(c.sourcePosition),
+    ];
+    var patchR2 = 0.0;
+    for (final p in inlierPoints) {
+      final d = p - result.centroid;
+      final along = d.dot(result.plane.normal);
+      final inPlane2 = math.max(0.0, d.length2 - along * along);
+      if (inPlane2 > patchR2) patchR2 = inPlane2;
+    }
+    final fittedSurface = SurfaceCandidate(
+      id: group.id,
+      rawCandidates: inlierCandidates,
+      kind: SurfaceKind.plane,
+      model: result.plane,
+      label: group.label,
+      confidence: group.confidence,
+      representativeDepthMeters: group.representativeDepthMeters,
+      geometricQuality: group.geometricQuality,
+    );
+    return SurfacePlaneFitOutcome.success(
+      SurfaceLockConstraint._(
+        surface: fittedSurface,
+        associationDisplayIndices: Set<int>.unmodifiable(<int>{
+          for (final c in group.rawCandidates) c.displayIndex,
+        }),
+        plane: result.plane,
+        members: List<vm.Vector3>.unmodifiable(inlierPoints),
+        memberDisplayIndices: Set<int>.unmodifiable(<int>{
+          for (final c in inlierCandidates) c.displayIndex,
+        }),
+        centroid: result.centroid,
+        patchRadiusMeters: math.sqrt(patchR2),
+        planeRmsMeters: result.rmsMeters,
+        planeMaxResidualMeters: result.maxResidualMeters,
+        inlierRatio: result.inlierRatio,
+        coverageCells: result.coverageCells,
+        inlierCount: result.inlierCount,
+        inputCount: result.inputCount,
+        p95ResidualMeters: result.p95ResidualMeters,
+        quality: result.quality,
+        qualityThresholdMeters: result.thresholdMeters,
+        region: null,
+      ),
+    );
+  }
+
+  /// v0.53: finalize this fit with its seed-connected planar region. The
+  /// constraint plane/centroid become the region-refitted plane; the local
+  /// quality-grade statistics stay as the acceptance record, and [region]
+  /// carries connectivity/extent/fit statistics for highlight/mesh/picking.
+  SurfaceLockConstraint withPlanarRegion(SurfacePlanarRegion region) {
+    return SurfaceLockConstraint._(
+      surface: surface,
+      associationDisplayIndices: associationDisplayIndices,
+      plane: PlaneModel(
+        pointOnPlane: vm.Vector3.copy(region.centroidSource),
+        normal: vm.Vector3.copy(region.normalSource),
+      ),
+      members: members,
+      memberDisplayIndices: memberDisplayIndices,
+      centroid: vm.Vector3.copy(region.centroidSource),
+      patchRadiusMeters: patchRadiusMeters,
+      planeRmsMeters: planeRmsMeters,
+      planeMaxResidualMeters: planeMaxResidualMeters,
+      inlierRatio: inlierRatio,
+      coverageCells: coverageCells,
+      inlierCount: inlierCount,
+      inputCount: inputCount,
+      p95ResidualMeters: p95ResidualMeters,
+      quality: quality,
+      qualityThresholdMeters: qualityThresholdMeters,
+      region: region,
     );
   }
 
   /// Surface snapshot at lock time (source members / original surface id).
   final SurfaceCandidate surface;
+
+  /// Display ids of the original selected group, kept for label/switch overlap.
+  /// Fitted members may also contain extra local-display inliers beyond that
+  /// original candidate pool.
+  final Set<int> associationDisplayIndices;
 
   /// Fitted source-world plane (unit normal, passes through [centroid]).
   final PlaneModel plane;
@@ -181,6 +343,41 @@ class SurfaceLockConstraint {
   /// RMS & max distance of the lock-time members to the fitted plane (metres).
   final double planeRmsMeters;
   final double planeMaxResidualMeters;
+  final double inlierRatio;
+  final int coverageCells;
+  final int inlierCount;
+  final int inputCount;
+  final double p95ResidualMeters;
+
+  /// Production lock grade (null only for the legacy all-points PCA path).
+  final PlaneFitQuality? quality;
+
+  /// Half-width of the accepted inlier band for [quality] (metres).
+  final double qualityThresholdMeters;
+
+  /// v0.53: seed-connected planar region (membership + refit stats). Null for
+  /// legacy ungraded constraints and for an initial fit not yet region-grown.
+  final SurfacePlanarRegion? region;
+
+  /// Persistent, user-facing fit summary shown in the measurement HUD.
+  String? get qualityNote {
+    final q = quality;
+    if (q == null) return null;
+    final bandCm = qualityThresholdMeters * 100;
+    final bandText = bandCm == bandCm.roundToDouble()
+        ? bandCm.toStringAsFixed(0)
+        : bandCm.toStringAsFixed(1);
+    final ratio = (inlierRatio * 100).toStringAsFixed(0);
+    final rmsCm = (planeRmsMeters * 100).toStringAsFixed(1);
+    final base =
+        '拟合质量：${q.label}（${bandText}cm内 $ratio%，'
+        'RMS $rmsCm cm，$inlierCount/$inputCount点）';
+    final r = region;
+    if (r == null) return base;
+    final regionRms = (r.rmsMeters * 100).toStringAsFixed(1);
+    return '$base；连续区域 ${r.memberCount}点/${r.cellCount}格'
+        '（RMS $regionRms cm）';
+  }
 
   /// Intersects [ray] with the original locked plane. A hit is accepted only
   /// when it lies in front of the camera and within the locked patch

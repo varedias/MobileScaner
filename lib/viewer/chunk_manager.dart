@@ -134,14 +134,13 @@ class ViewerChunk {
   /// and chunk tests rely on it).
   Uint32List displayIndices;
 
-  /// P2.7 stable sampling order (see ChunkManager `stablePriority`): a
-  /// deterministic hash order for the initial build, with later live appends
-  /// merged by the same hash (old relative order never changes). Selecting a
-  /// prefix of this order is a spatially uniform, arrival-independent subset;
-  /// a chunk's prefix is unaffected by points appended to OTHER chunks, and
-  /// only points whose priority falls inside the prefix boundary can displace
-  /// a previous point within this chunk. Quota-based LOD submits prefixes of
-  /// this order; all-visible fast path keeps [displayIndices] order.
+  /// P2.7 stable sampling order. Live mapping uses the deterministic hash order
+  /// (see ChunkManager `stablePriority`), with later appends merged by the same
+  /// hash (old relative order never changes). Post-PCD viewing switches this to
+  /// the v0.56 hierarchical octree order: each prefix first fills every
+  /// occupied spatial cell at the current level before going finer. Quota-based
+  /// LOD submits prefixes of this order; all-visible fast path keeps
+  /// [displayIndices] order.
   Uint32List samplingOrder;
 
   /// P2.7: epoch of the latest live append touching this chunk (0 = initial
@@ -213,12 +212,31 @@ class ChunkManager {
   int _buildCount = 0;
   int _generation = 0;
   int _appendEpoch = 0;
+  bool _hierarchicalSampling = false;
 
   /// Increments on every full rebuild or clear (chunk ids/order reset).
   int get generation => _generation;
 
   /// Increments on every non-empty `appendDisplayRange` (one live tick).
   int get appendEpoch => _appendEpoch;
+  bool get hierarchicalSampling => _hierarchicalSampling;
+
+  /// v0.56: switches the per-chunk LOD sampling order between the live hash
+  /// order and a hierarchical world-space (octree breadth-first) order.
+  ///
+  /// Post-PCD viewing uses the hierarchy so a budget prefix samples every
+  /// occupied spatial cell at the current level before going to finer levels:
+  /// the thinned cloud is spatially uniform instead of random/hash-patched.
+  /// Live mapping keeps the hash order. If [displayPoints] is supplied and the
+  /// mode changes after data exists, chunks/orders are rebuilt with the new
+  /// ordering.
+  void setHierarchicalSampling(bool enabled, {List<Point3D>? displayPoints}) {
+    if (_hierarchicalSampling == enabled) return;
+    _hierarchicalSampling = enabled;
+    if (displayPoints != null && displayPoints.isNotEmpty) {
+      buildFromDisplayPoints(displayPoints);
+    }
+  }
 
   /// P2.7 stable sampling order: fixed deterministic hash of the display index
   /// (odd 32-bit multiplicative hash = permutation on 32 bits → uniform,
@@ -343,7 +361,11 @@ class ChunkManager {
       // invariant), while a separate hash-sorted samplingOrder drives LOD
       // prefixes (any prefix = uniform subset of this world cell).
       final arrival = Uint32List.fromList(b.indices);
-      final ordered = List<int>.of(b.indices)..sort(_comparePriority);
+      final ordered = _hierarchicalSampling
+          ? _hierarchicalOrder(displayPoints, b.indices, b.toAabb())
+          : Uint32List.fromList(
+              List<int>.of(b.indices)..sort(_comparePriority),
+            );
       final chunk = ViewerChunk(
         id: _nextId++,
         ix: b.ix,
@@ -351,7 +373,7 @@ class ChunkManager {
         iz: b.iz,
         bounds: b.toAabb(),
         displayIndices: arrival,
-        samplingOrder: Uint32List.fromList(ordered),
+        samplingOrder: ordered,
       );
       _indexByKey[key] = _chunks.length;
       _chunks.add(chunk);
@@ -421,13 +443,19 @@ class ChunkManager {
           add.indices,
         );
         old.displayIndices = mergedArrival;
-        old.samplingOrder = _mergeStable(old.samplingOrder, add.indices);
         old.lastAppendEpoch = _appendEpoch;
         old.bounds = _unionBounds(old.bounds, add);
+        old.samplingOrder = _hierarchicalSampling
+            ? _hierarchicalOrder(displayPoints, old.displayIndices, old.bounds)
+            : _mergeStable(old.samplingOrder, add.indices);
         _boxes[existingIndex] = old.bounds;
       } else {
         final arrival = Uint32List.fromList(add.indices);
-        final ordered = List<int>.of(add.indices)..sort(_comparePriority);
+        final ordered = _hierarchicalSampling
+            ? _hierarchicalOrder(displayPoints, add.indices, add.toAabb())
+            : Uint32List.fromList(
+                List<int>.of(add.indices)..sort(_comparePriority),
+              );
         final chunk = ViewerChunk(
           id: _nextId++,
           ix: add.ix,
@@ -435,7 +463,7 @@ class ChunkManager {
           iz: add.iz,
           bounds: add.toAabb(),
           displayIndices: arrival,
-          samplingOrder: Uint32List.fromList(ordered),
+          samplingOrder: ordered,
           lastAppendEpoch: _appendEpoch,
         );
         _indexByKey[key] = _chunks.length;
@@ -453,6 +481,154 @@ class ChunkManager {
     maxY: math.max(a.maxY, add.maxY),
     maxZ: math.max(a.maxZ, add.maxZ),
   );
+
+  /// Hierarchical (octree breadth-first) order: at every level one
+  /// centre-nearest representative is emitted per occupied sub-cell, then that
+  /// cell splits into 8 children for the next level. A prefix therefore has at
+  /// most one selected point per occupied cell at each spatial scale; denser
+  /// regions do not get more points until every coarser cell has a
+  /// representative. This is what makes post-view LOD evenly sparse.
+  static Uint32List _hierarchicalOrder(
+    List<Point3D> points,
+    List<int> indices,
+    ViewerAabb bounds,
+  ) {
+    if (indices.isEmpty) return Uint32List(0);
+    if (indices.length == 1) return Uint32List.fromList(indices);
+    final out = Uint32List(indices.length);
+    var outLen = 0;
+    var current = <_UniformCell>[
+      _UniformCell(bounds, 0, 0, 0, 0, List<int>.of(indices)),
+    ];
+    const maxDepth = 14;
+    while (current.isNotEmpty) {
+      final next = <_UniformCell>[];
+      for (final cell in current) {
+        final members = cell.members;
+        if (members.isEmpty) continue;
+        final b = cell.bounds;
+        final cx = (b.minX + b.maxX) * 0.5;
+        final cy = (b.minY + b.maxY) * 0.5;
+        final cz = (b.minZ + b.maxZ) * 0.5;
+        var bestPos = 0;
+        var bestDist = double.infinity;
+        var bestIndex = members[0];
+        for (var j = 0; j < members.length; j++) {
+          final index = members[j];
+          final p = points[index].position;
+          final dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
+          final d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestDist - 1e-18 ||
+              ((d2 - bestDist).abs() <= 1e-18 && index < bestIndex)) {
+            bestDist = d2;
+            bestIndex = index;
+            bestPos = j;
+          }
+        }
+        out[outLen++] = members[bestPos];
+        if (members.length == 1) continue;
+        if (cell.level >= maxDepth) {
+          for (var j = 0; j < members.length; j++) {
+            if (j != bestPos) out[outLen++] = members[j];
+          }
+          continue;
+        }
+        final buckets = <List<int>?>[
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+        ];
+        for (var j = 0; j < members.length; j++) {
+          if (j == bestPos) continue;
+          final index = members[j];
+          final p = points[index].position;
+          final octant =
+              (p.x >= cx ? 4 : 0) | (p.y >= cy ? 2 : 0) | (p.z >= cz ? 1 : 0);
+          (buckets[octant] ??= <int>[]).add(index);
+        }
+        for (var octant = 0; octant < 8; octant++) {
+          final bucket = buckets[octant];
+          if (bucket == null || bucket.isEmpty) continue;
+          final upperX = (octant & 4) != 0;
+          final upperY = (octant & 2) != 0;
+          final upperZ = (octant & 1) != 0;
+          next.add(
+            _UniformCell(
+              ViewerAabb(
+                minX: upperX ? cx : b.minX,
+                minY: upperY ? cy : b.minY,
+                minZ: upperZ ? cz : b.minZ,
+                maxX: upperX ? b.maxX : cx,
+                maxY: upperY ? b.maxY : cy,
+                maxZ: upperZ ? b.maxZ : cz,
+              ),
+              cell.level + 1,
+              (cell.ix << 1) | (upperX ? 1 : 0),
+              (cell.iy << 1) | (upperY ? 1 : 0),
+              (cell.iz << 1) | (upperZ ? 1 : 0),
+              bucket,
+            ),
+          );
+        }
+      }
+      // A level may be only partially selected by the chunk quota. Visit its
+      // cells in bit-reversed Morton order (least-significant coordinate bits
+      // first) so a prefix spreads across the whole chunk instead of filling
+      // one spatial corner; without this, whole regions looked missing.
+      if (next.length > 1) {
+        next.sort((a, b) {
+          final c = _levelOrderKey(
+            a,
+            a.level,
+          ).compareTo(_levelOrderKey(b, b.level));
+          if (c != 0) return c;
+          final x = a.ix.compareTo(b.ix);
+          if (x != 0) return x;
+          final y = a.iy.compareTo(b.iy);
+          if (y != 0) return y;
+          return a.iz.compareTo(b.iz);
+        });
+      }
+      current = next;
+    }
+    assert(outLen == indices.length);
+    return out;
+  }
+
+  /// Bit-reversed Morton order used below: for level L and cell bits
+  /// (z0,y0,x0,z1,y1,x1,...), the LSB of z is the most significant key bit,
+  /// etc. Prefixes therefore alternate across opposite octants/spatial cells.
+  static int _levelOrderKey(_UniformCell cell, int level) {
+    var key = 0;
+    for (var i = 0; i < level; i++) {
+      final octant =
+          (((cell.iz >> i) & 1) << 2) |
+          (((cell.iy >> i) & 1) << 1) |
+          ((cell.ix >> i) & 1);
+      key = (key << 3) | _spreadOctant(octant);
+    }
+    return key;
+  }
+
+  /// Complementary corner order for one 3-bit octant. Round-robin prefixes
+  /// therefore alternate opposite corners and both halves of every axis; raw
+  /// 0..7 order would put the first four extra points only in the lower-z half.
+  static int _spreadOctant(int octant) => switch (octant) {
+    0 => 0,
+    7 => 1,
+    4 => 2,
+    3 => 3,
+    2 => 4,
+    5 => 5,
+    6 => 6,
+    1 => 7,
+    _ => octant,
+  };
 
   void clear() {
     _generation++;
@@ -526,4 +702,20 @@ class _ChunkBuild {
     maxY: maxY,
     maxZ: maxZ,
   );
+}
+
+class _UniformCell {
+  const _UniformCell(
+    this.bounds,
+    this.level,
+    this.ix,
+    this.iy,
+    this.iz,
+    this.members,
+  );
+
+  final ViewerAabb bounds;
+  final int level;
+  final int ix, iy, iz;
+  final List<int> members;
 }

@@ -145,7 +145,10 @@ void main() {
         reason: 'LOCKED cannot be replaced by pool raw candidates',
       );
       expect(svc.state.mode, SurfaceSnapMode.locked);
-      expect(svc.state.preview!.result.snapType, GeometricSnapType.planeSnap);
+      expect(
+        svc.state.preview!.result.snapType,
+        GeometricSnapType.planeMemberSnap,
+      );
     },
   );
 

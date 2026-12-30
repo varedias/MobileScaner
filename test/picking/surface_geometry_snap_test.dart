@@ -325,11 +325,68 @@ void main() {
         expect(att.snap, isNull);
       }
     });
+
+    test(
+      'graded low lock: the wider band passes local geometry instead of raw fallback',
+      () {
+        final pts = <ViewerPickCandidate>[];
+        var idx = 0;
+        for (var iy = 0; iy < 10; iy++) {
+          for (var ix = 0; ix < 10; ix++) {
+            final flipped =
+                (ix == 0 && iy == 1) ||
+                (ix == 1 && iy == 0) ||
+                (ix == 2 && iy == 1) ||
+                (ix == 1 && iy == 2);
+            final lower = ((ix + iy) % 2 == 0) || flipped;
+            pts.add(
+              rawCandidate(
+                displayIndex: idx++,
+                source: vm.Vector3(
+                  lower ? 3.0 : 3.072,
+                  (ix - 4.5) * 0.05,
+                  (iy - 4.5) * 0.05,
+                ),
+                screenDistance: 0,
+                depth: 0.5,
+              ),
+            );
+          }
+        }
+        final outcome = SurfaceLockConstraint.tryFromSurfaceRobust(
+          _surface(pts),
+          candidates: pts,
+          requiredPoint: vm.Vector3(3.0, 0, 0),
+        );
+        expect(outcome.success, isTrue, reason: outcome.message);
+        final constraint = outcome.constraint!;
+        expect(constraint.quality, PlaneFitQuality.low);
+        expect(constraint.qualityThresholdMeters, 0.08);
+        expect(constraint.inlierCount, 100);
+        expect(constraint.inlierRatio, closeTo(1.0, 1e-9));
+        expect(
+          constraint.planeRmsMeters,
+          closeTo(math.sqrt(0.46) * 0.072, 1e-3),
+        );
+        expect(constraint.qualityNote, contains('拟合质量：低'));
+        expect(constraint.qualityNote, contains('8cm内 100%'));
+
+        final att = const SurfaceGeometrySnapper().snap(
+          constraint: constraint,
+          ray: _rayAt(vm.Vector3(3.03, 0, 0), vm.Vector3(1, 0, 0)),
+        );
+        expect(att.success, isTrue, reason: att.detail);
+        // Local RMS is ~3.6 cm: above the legacy 3.5 cm geometry gate, which
+        // would have forced raw fallback, but inside the low-grade 8 cm band.
+        expect(att.snap!.fittingError, greaterThan(0.035));
+        expect(att.snap!.fittingError, lessThan(0.08));
+      },
+    );
   });
 
   group('SurfaceSnapService — geometry snap + raw fallback + explicit failure', () {
     test(
-      'dense lock: geometry snap gives planeSnap result with surfaceId/snapType/confidence/fittingError/supportPointCount; surfaceId stable',
+      'dense lock: plane-member snap gives an actual point with surfaceId/confidence/plane residual; surfaceId stable',
       () {
         final pts = _plane(
           center: vm.Vector3(0, 0, 3),
@@ -349,8 +406,8 @@ void main() {
         expect(st.isRawFallback, isFalse);
         expect(st.snapNotice, isNull);
         final r = st.snapResult!;
-        expect(r.kind, GeometricPickKind.planeProjection);
-        expect(r.snapType, GeometricSnapType.planeSnap);
+        expect(r.kind, GeometricPickKind.rawPoint);
+        expect(r.snapType, GeometricSnapType.planeMemberSnap);
         expect(r.surfaceId, st.lockedSurfaceId);
         expect(r.surfaceId, startsWith('lock-'));
         expect(r.position, isNotNull);
@@ -359,25 +416,26 @@ void main() {
         expect(r.confidence, greaterThan(0.6));
         expect(r.fittingError, isNotNull);
         expect(r.fittingError!, lessThan(1e-5));
-        expect(r.supportPointCount, greaterThan(20));
-        expect(r.model, isA<PlaneModel>());
-        expect((r.model as PlaneModel).normal.z.abs(), closeTo(1, 1e-6));
+        expect(r.supportPointCount, 1);
+        expect(r.model, isNull);
         expect(st.preview!.anchor.sourcePosition, isNotNull);
-        // FittingError is RMS; residualMeters is anchor→snapped distance.
-        expect(r.residualMeters, isNotNull);
-        expect(r.residualMeters!, greaterThanOrEqualTo(0));
+        // The picked position is the actual nearest plane member, not a
+        // ray-plane intersection.
+        expect(_errMeters(r.position, st.preview!.anchor.sourcePosition), 0);
+        expect(r.residualMeters, isNull);
       },
     );
 
     test(
-      'fit failure (local bump) → fallback to original raw candidate of the locked surface (no auto switch)',
+      'robust lock ignores a local bump and keeps the healthy plane (no raw fallback, no auto switch)',
       () {
         final cloud = <List<double>>[];
         for (var iy = 0; iy < 9; iy++) {
           for (var ix = 0; ix < 9; ix++) {
             var z = 3.0;
             if ((ix >= 3 && ix <= 5) && (iy >= 3 && iy <= 5)) {
-              // 3×3 central bump: global RMS ≈ 0.0267 (< lock .04), local RMS ≈ 0.08 (> local .035).
+              // 3×3 central bump: robust fitting keeps the outer 72 inliers and
+              // excludes the bump instead of tilting/failing the whole lock.
               z += ((ix + iy) % 2 == 0) ? 0.08 : -0.08;
             }
             cloud.add(<double>[(ix - 4) * 0.1, (iy - 4) * 0.1, z]);
@@ -405,36 +463,35 @@ void main() {
         expect(lock.success, isTrue);
         st = svc.state;
         expect(st.mode, SurfaceSnapMode.locked);
-        expect(
-          st.lockedConstraint!.planeRmsMeters,
-          inInclusiveRange(0.02, 0.04),
-        );
+        expect(st.lockedConstraint!.planeRmsMeters, lessThan(1e-6));
+        expect(st.lockedConstraint!.inlierCount, 72);
+        expect(st.lockedConstraint!.inputCount, 81);
+        expect(st.lockedConstraint!.inlierRatio, closeTo(72 / 81, 0.01));
+        expect(st.lockedConstraint!.quality, PlaneFitQuality.high);
+        expect(st.lockedConstraint!.qualityThresholdMeters, 0.03);
         expect(st.preview, isNotNull);
-        expect(st.isRawFallback, isTrue);
+        expect(st.isRawFallback, isFalse);
         final r = st.snapResult!;
         expect(r.kind, GeometricPickKind.rawPoint);
-        expect(r.snapType, GeometricSnapType.lockedRawFallback);
+        expect(r.snapType, GeometricSnapType.planeMemberSnap);
         expect(r.surfaceId, st.lockedSurfaceId);
         expect(r.anchorRawCandidate, isNotNull);
-        expect(r.position.x, closeTo(0, 1e-9));
-        expect(r.position.y, closeTo(0, 1e-9));
-        // Centre bump raw is (0,0,3.08), not the coarse plane intersection (0,0,3).
-        expect(r.position.z.abs(), greaterThan(0.07));
-        expect((r.position.z - 3.0).abs(), closeTo(0.08, 1e-9));
-        expect(r.fittingError, isNull);
+        // The healthy outer plane wins; the centre bump at ±0.08 is excluded.
+        // The snapped position is the nearest real outer member, not a point
+        // invented in the bumpy centre.
+        expect(r.position.z, closeTo(3.0, 1e-6));
+        expect(r.position.x.abs() + r.position.y.abs(), closeTo(0.2, 1e-9));
+        expect(
+          st.lockedConstraint!.members.any(
+            (m) => _errMeters(m, r.position) < 1e-9,
+          ),
+          isTrue,
+        );
+        expect(r.fittingError, isNotNull);
+        expect(r.fittingError!, lessThan(1e-5));
         expect(r.supportPointCount, 1);
         expect(r.confidence, inInclusiveRange(0.0, 1.0));
-        expect(
-          r.position.x,
-          closeTo(r.anchorRawCandidate!.sourcePosition.x, 1e-9),
-        );
-        expect(
-          r.position.z,
-          closeTo(r.anchorRawCandidate!.sourcePosition.z, 1e-9),
-        );
-        expect(st.snapNotice, isNotNull);
-        expect(st.snapNotice, contains('原始点回退'));
-        expect(st.snapNotice, contains('拟合残差'));
+        expect(st.snapNotice, isNull);
         expect(st.previewIssue, isNull);
         expect(
           st.options,
@@ -445,7 +502,7 @@ void main() {
     );
 
     test(
-      'outside local support near edge → fallback raw locked candidate; far outside → raw unreliable → explicit failure, stays LOCKED (no auto switch)',
+      'near-edge ray snaps to the nearest plane member; far outside → no plane point near ray, stays LOCKED',
       () {
         final normal = vm.Vector3(0, 0, 1);
         final center = vm.Vector3(0, 0, 3);
@@ -466,36 +523,28 @@ void main() {
         final lockId = svc.state.lockedSurfaceId;
         final autoId = svc.state.autoRecommendedSurfaceId;
 
-        // Target beyond the data corner (0.4,0.4) but close enough to the corner
-        // raw members (< 0.12 m ray distance) → geometry hull rejects, raw fallback.
+        // Slightly beyond the data corner: the selected plane still has a real
+        // member near the ray, so snap to that member instead of inventing a
+        // point on the plane.
         st = svc.updateFromCandidates(
           pts,
           camera: _axis,
           ray: _rayAt(vm.Vector3(0.47, 0.47, 3.0), normal),
         );
         expect(st.mode, SurfaceSnapMode.locked);
-        expect(st.isRawFallback, isTrue);
-        expect(st.snapResult!.snapType, GeometricSnapType.lockedRawFallback);
+        expect(st.isRawFallback, isFalse);
+        expect(st.snapNotice, isNull);
+        expect(st.snapResult!.snapType, GeometricSnapType.planeMemberSnap);
+        expect(st.snapResult!.kind, GeometricPickKind.rawPoint);
         expect(st.snapResult!.surfaceId, lockId);
-        expect(st.snapResult!.position, isNotNull);
-        expect(st.snapResult!.anchorRawCandidate, isNotNull);
         expect(
-          _errMeters(
-            st.snapResult!.position,
-            st.snapResult!.anchorRawCandidate!.sourcePosition,
-          ),
-          lessThan(1e-9),
+          _errMeters(st.snapResult!.position, vm.Vector3(0.4, 0.4, 3.0)),
+          lessThan(1e-6),
         );
-        expect(st.snapNotice, isNotNull);
-        expect(st.snapNotice, contains('原始点回退'));
-        // Fallback anchor must be a member of the locked surface snapshot.
-        final members = st.lockedConstraint!.members;
-        expect(
-          members.any((m) => _errMeters(m, st.snapResult!.position) < 1e-9),
-          isTrue,
-        );
+        expect(st.anchorRawCandidate!.sourcePosition, st.snapResult!.position);
 
-        // Far outside: geometry outside locked patch; nearest raw 0.4 m > 0.12 m.
+        // Far outside the member cloud: no selected-plane point lies near the
+        // ray; the lock persists but has no preview.
         st = svc.updateFromCandidates(
           pts,
           camera: _axis,
@@ -508,9 +557,8 @@ void main() {
         expect(st.snapResult, isNull);
         expect(st.anchorRawCandidate, isNull);
         expect(st.isRawFallback, isFalse);
-        expect(st.previewIssue, SurfacePreviewIssue.outsideLockedPatch);
-        expect(st.previewErrorMessage, contains('几何吸附失败'));
-        expect(st.previewErrorMessage, contains('原始点回退不可靠'));
+        expect(st.previewIssue, SurfacePreviewIssue.noPlanePointNearRay);
+        expect(st.previewErrorMessage, contains('没有选定平面上的点'));
         expect(
           st.isLocked,
           isTrue,
@@ -522,7 +570,7 @@ void main() {
     );
 
     test(
-      'near-parallel ray: geometry rejected; raw fallback on locked surface if reliable (not a plane intersection)',
+      'near-parallel ray still snaps to the nearest real point of the selected plane',
       () {
         final normal = vm.Vector3(0, 0, 1);
         final center = vm.Vector3(0, 0, 3);
@@ -542,23 +590,18 @@ void main() {
         var st = svc.updateFromCandidates(pts, camera: axis, ray: ray);
         expect(st.options, hasLength(1));
         final lock = svc.lockSurface();
-        expect(
-          lock.success,
-          isTrue,
-          reason:
-              'raw fallback is reliable (ray passes through a locked member)',
-        );
+        expect(lock.success, isTrue);
         st = svc.state;
         expect(st.mode, SurfaceSnapMode.locked);
-        expect(st.isRawFallback, isTrue);
+        expect(st.isRawFallback, isFalse);
+        expect(st.preview, isNotNull);
         final r = st.snapResult!;
-        expect(r.snapType, GeometricSnapType.lockedRawFallback);
+        expect(r.snapType, GeometricSnapType.planeMemberSnap);
         expect(r.kind, GeometricPickKind.rawPoint);
-        expect(r.fittingError, isNull);
+        expect(r.fittingError, lessThan(1e-5));
         expect(r.supportPointCount, 1);
         expect(_errMeters(r.position, center), lessThan(1e-6));
-        expect(st.snapNotice, isNotNull);
-        expect(st.snapNotice, contains('夹角过小'));
+        expect(st.snapNotice, isNull);
         expect(st.snapResult!.model, isNull);
         expect(st.previewIssue, isNull);
       },

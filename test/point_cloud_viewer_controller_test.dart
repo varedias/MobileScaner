@@ -2588,6 +2588,314 @@ void main() {
       );
     },
   );
+
+  test(
+    'plane isolation highlights in-band display points, dims others, and clears back to normal colours',
+    () async {
+      final points = <Point3D>[
+        for (var i = 0; i < 4; i++)
+          for (var j = 0; j < 4; j++)
+            Point3D(vm.Vector3(1.0 + i * 0.1, j * 0.1, 0.0), width: 1.2),
+        // PCD z=0.2 → viewer y=0.2, outside the ±0.05 m plane band.
+        Point3D(vm.Vector3(1.0, 0.0, 0.2), width: 1.2),
+        Point3D(vm.Vector3(1.1, 0.0, 0.2), width: 1.2),
+      ];
+      final c = PointCloudViewerController(
+        parser: FakePcdParser(points: points),
+      );
+      addTearDown(c.dispose);
+      await c.loadSnapshot('/fake/plane_isolation.pcd');
+      c.updateViewerSize(const Size(800, 360));
+      expect(c.displayPointCount, 18);
+      c.setColorMode(ViewerColorMode.flat);
+      expect(c.surfaceIsolationActive, isFalse);
+      expect(c.debugDynamicColorBuffer, isNull);
+
+      c.setSurfacePlaneIsolation(
+        planePointSource: vm.Vector3(1.0, 0.0, 0.0),
+        planeNormalSource: vm.Vector3(0.0, 0.0, 1.0),
+        halfBandMeters: 0.05,
+      );
+      expect(c.surfaceIsolationActive, isTrue);
+      expect(c.surfaceIsolationCount, 16);
+      final buf = c.debugDynamicColorBuffer!;
+      expect(buf, hasLength(18));
+      final base = kViewerFlatColorArgb;
+      final dim = FocusColorModulator.apply(base, focused: false);
+      for (var i = 0; i < 16; i++) {
+        expect(_u32(buf[i]), base);
+      }
+      expect(_u32(buf[16]), dim);
+      expect(_u32(buf[17]), dim);
+      // Re-submitting the same plane is a no-op (no new full colour pass).
+      final fullPasses = c.debugFullColorRefreshCount;
+      c.setSurfacePlaneIsolation(
+        planePointSource: vm.Vector3(1.0, 0.0, 0.0),
+        planeNormalSource: vm.Vector3(0.0, 0.0, 1.0),
+        halfBandMeters: 0.05,
+      );
+      expect(c.debugFullColorRefreshCount, fullPasses);
+
+      c.clearSurfaceIsolation();
+      expect(c.surfaceIsolationActive, isFalse);
+      expect(c.surfaceIsolationCount, 0);
+      expect(c.debugDynamicColorBuffer, isNull);
+    },
+  );
+
+  test(
+    'connected planar region highlights only its seed component and builds a double-sided surface mesh',
+    () async {
+      final points = <Point3D>[
+        for (var iy = 0; iy < 5; iy++)
+          for (var ix = 0; ix < 5; ix++)
+            Point3D(
+              vm.Vector3(0.8 + ix * 0.1, -0.2 + iy * 0.1, 0.0),
+              width: 1.2,
+            ),
+        for (var iy = 0; iy < 5; iy++)
+          for (var ix = 0; ix < 5; ix++)
+            Point3D(
+              vm.Vector3(2.0 + ix * 0.1, -0.2 + iy * 0.1, 0.0),
+              width: 1.2,
+            ),
+        // Out-of-band point near the near patch.
+        Point3D(vm.Vector3(1.05, 0.05, 0.08), width: 1.2),
+      ];
+      final c = PointCloudViewerController(
+        parser: FakePcdParser(points: points),
+      );
+      addTearDown(c.dispose);
+      await c.loadSnapshot('/fake/connected_plane_region.pcd');
+      c.updateViewerSize(const Size(800, 360));
+      c.setColorMode(ViewerColorMode.flat);
+      expect(c.displayPointCount, 51);
+
+      final region = c.fitConnectedPlanarRegion(
+        planePointSource: vm.Vector3(1.0, 0.0, 0.0),
+        planeNormalSource: vm.Vector3(0.0, 0.0, 1.0),
+        seedSource: vm.Vector3(1.0, 0.0, 0.0),
+        halfBandMeters: 0.03,
+        spacingMeters: 0.1,
+      );
+      expect(region, isNotNull);
+      expect(region!.memberCount, 25);
+      expect(region.inputPointCount, 51);
+      expect(region.cellCount, 16);
+      expect(region.cellSizeMeters, closeTo(0.125, 1e-12));
+      for (final index in region.memberDisplayIndices) {
+        final source = viewerToSource(c.debugDisplayPoints[index].position);
+        expect(source.x, inInclusiveRange(0.8 - 1e-9, 1.2 + 1e-9));
+        expect(source.y, inInclusiveRange(-0.2 - 1e-9, 0.2 + 1e-9));
+        expect(source.z.abs(), lessThan(1e-9));
+      }
+
+      c.setSurfacePlanarRegion(region);
+      expect(c.surfaceIsolationActive, isTrue);
+      expect(c.surfaceIsolationCount, 25);
+      final mask = c.debugSurfaceIsolationMask!;
+      for (var i = 0; i < 25; i++) {
+        expect(mask[i], 1);
+      }
+      for (var i = 25; i < 51; i++) {
+        expect(mask[i], 0);
+      }
+      final buffer = c.debugDynamicColorBuffer!;
+      final base = kViewerFlatColorArgb;
+      final dim = FocusColorModulator.apply(base, focused: false);
+      for (var i = 0; i < 25; i++) {
+        expect(_u32(buffer[i]), base);
+      }
+      for (var i = 25; i < 51; i++) {
+        expect(_u32(buffer[i]), dim);
+      }
+
+      expect(c.hasSurfaceMesh, isTrue);
+      expect(c.debugSurfaceMeshTriangleCount, 64);
+      expect(c.debugSurfaceMeshCellSizeMeters, closeTo(0.125, 1e-12));
+      final meshes = _innerFigures(
+        c.buildFigures(),
+      ).whereType<Mesh3D>().toList();
+      expect(meshes, hasLength(1));
+      expect(meshes.single.faces, hasLength(64));
+      // Each occupied cell has two triangles per side: both windings are
+      // present so back-face culling does not hide the sheet from behind.
+      for (var i = 0; i < 64; i += 4) {
+        final a = meshes.single.faces[i].triangle;
+        final reverse = meshes.single.faces[i + 2].triangle;
+        expect(reverse.point0, a.point0);
+        expect(reverse.point1, a.point2);
+        expect(reverse.point2, a.point1);
+      }
+
+      final fullPasses = c.debugFullColorRefreshCount;
+      c.setSurfacePlanarRegion(region);
+      expect(c.debugFullColorRefreshCount, fullPasses);
+
+      // A density change invalidates both the mesh and the previous display
+      // membership; re-submitting the stale region must not highlight points
+      // from the new display set.
+      c.setDisplayDensity(ViewerDensity.dense);
+      expect(c.surfaceIsolationActive, isFalse);
+      expect(c.hasSurfaceMesh, isFalse);
+      c.setSurfacePlanarRegion(region);
+      expect(c.surfaceIsolationActive, isFalse);
+      expect(c.hasSurfaceMesh, isFalse);
+    },
+  );
+
+  test(
+    'live startup ramp submits a small baseline, grows smoothly, settles and keeps all data',
+    () async {
+      final c = PointCloudViewerController(
+        liveStartupStartPointLimit: 200,
+        liveStartupDurationMs: 200,
+        liveStartupTickMs: 20,
+      );
+      addTearDown(c.dispose);
+      c.updateViewerSize(const Size(800, 360));
+      c.setLiveStartupRevealEnabled(true);
+      c.beginLivePreview();
+      final points = <List<double>>[
+        for (var iz = 0; iz < 100; iz++)
+          for (var ix = 0; ix < 100; ix++) <double>[ix * 0.1, 0, iz * 0.1],
+      ];
+      c.appendLivePreviewPoints(_previewBytes(points), totalPoints: 10000);
+      expect(c.displayPointCount, 10000);
+      expect(c.sourcePointCount, 10000);
+      expect(c.isLiveStartupRevealActive, isTrue);
+      expect(c.liveStartupRevealBudget, 200);
+      expect(c.submittedPointCount, 200);
+      expect(c.submittedPointCount, lessThan(c.displayPointCount));
+      expect(c.isLivePreview, isTrue);
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(c.isLiveStartupRevealActive, isTrue);
+      expect(c.liveStartupRevealBudget, greaterThan(200));
+      expect(c.liveStartupRevealBudget, lessThan(25000));
+      expect(c.submittedPointCount, greaterThan(200));
+      expect(c.displayPointCount, 10000);
+
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+      expect(c.isLiveStartupRevealActive, isFalse);
+      expect(c.liveStartupRevealBudget, 25000);
+      expect(c.submittedPointCount, greaterThan(200));
+      expect(c.submittedPointCount, lessThanOrEqualTo(10000));
+      expect(
+        c.isStaticRenderLodActive,
+        isFalse,
+        reason: 'settled startup budget is the normal 25k render budget',
+      );
+      expect(c.displayPointCount, 10000);
+      expect(c.sourcePointCount, 10000);
+
+      // A later append does not restart the startup ramp.
+      c.appendLivePreviewPoints(
+        _previewBytes(<List<double>>[
+          <double>[20, 0, 20],
+        ]),
+        totalPoints: 10001,
+      );
+      expect(c.isLiveStartupRevealActive, isFalse);
+      expect(c.displayPointCount, 10001);
+    },
+  );
+
+  test(
+    'screen-centre camera ray follows orbit pan instead of the old pivot/axis origin',
+    () async {
+      final points = <Point3D>[
+        for (var iz = 0; iz < 9; iz++)
+          for (var ix = 0; ix < 9; ix++)
+            Point3D(vm.Vector3((ix - 4) * 0.2, 0, (iz - 4) * 0.2), width: 1.2),
+      ];
+      final c = PointCloudViewerController(
+        parser: FakePcdParser(points: points),
+      );
+      addTearDown(c.dispose);
+      await c.loadSnapshot('/fake/orbit-pan-ray.pcd');
+      c.updateViewerSize(const Size(800, 360));
+      final center = c.viewerSize.center(Offset.zero);
+      final target = vm.Vector3(0.4, 0, 0.4);
+      final targetScreen = c.projectSourceToScreen(target);
+      expect(targetScreen, isNotNull);
+
+      // Pan the scene so the chosen off-pivot point is under the crosshair.
+      c.camera.update(
+        translation:
+            c.translation +
+            Offset(center.dx - targetScreen!.dx, center.dy - targetScreen.dy),
+      );
+      expect(c.projectSourceToScreen(target)!.dx, closeTo(center.dx, 1e-6));
+      expect(c.projectSourceToScreen(target)!.dy, closeTo(center.dy, 1e-6));
+
+      final ray = c.cameraRayThroughScreen(center);
+      expect(ray, isNotNull);
+      final o = ray!.originSource;
+      final d = ray.directionSource;
+      final t = -o.y / d.y;
+      final hit = o + d * t;
+      expect(hit.x, closeTo(target.x, 1e-5));
+      expect(hit.z, closeTo(target.z, 1e-5));
+
+      // The old rig ray (pivot-pointing) is demonstrably not the crosshair ray
+      // after panning; this is the exact regression that made picks land near
+      // the coordinate-axis/pivot intersection.
+      final oldO = c.cameraWorldPositionSource;
+      final oldD = c.cameraForwardSource;
+      final oldHit = oldO + oldD * (-oldO.y / oldD.y);
+      expect((oldHit - target).length, greaterThan(0.1));
+
+      // Same inversion under perspective projection (the projection matrix's
+      // homogeneous w is divided by _unprojectViewerPoint).
+      c.setPerspective(true);
+      c.camera.update(translation: Offset.zero);
+      // Under perspective, projected translation is not exactly affine; a few
+      // feedback steps put the target precisely under the crosshair.
+      for (var i = 0; i < 6; i++) {
+        final s = c.projectSourceToScreen(target);
+        expect(s, isNotNull);
+        final error = center - s!;
+        if (error.distance < 1e-6) break;
+        c.camera.update(translation: c.translation + error);
+      }
+      expect(c.projectSourceToScreen(target)!.dx, closeTo(center.dx, 1e-6));
+      expect(c.projectSourceToScreen(target)!.dy, closeTo(center.dy, 1e-6));
+      final rayP = c.cameraRayThroughScreen(center);
+      expect(rayP, isNotNull);
+      final oP = rayP!.originSource;
+      final dP = rayP.directionSource;
+      final hitP = oP + dP * (-oP.y / dP.y);
+      expect(hitP.x, closeTo(target.x, 1e-5));
+      expect(hitP.z, closeTo(target.z, 1e-5));
+    },
+  );
+
+  test(
+    'post-viewer uses hierarchical spatial sampling; live mapping keeps hash sampling',
+    () async {
+      final c = PointCloudViewerController(parser: FakePcdParser());
+      addTearDown(c.dispose);
+      c.setPostViewMode(true);
+      expect(c.debugHierarchicalSampling, isTrue);
+      await c.loadSnapshot('/fake/uniform-post.pcd');
+      expect(c.debugHierarchicalSampling, isTrue);
+      expect(c.displayPointCount, greaterThan(0));
+      c.setPostViewMode(false);
+      expect(c.debugHierarchicalSampling, isFalse);
+
+      final live = PointCloudViewerController(parser: FakePcdParser());
+      addTearDown(live.dispose);
+      live.beginLivePreview();
+      live.appendLivePreviewPoints(
+        _previewBytes(<List<double>>[
+          <double>[0, 0, 0],
+        ]),
+        totalPoints: 1,
+      );
+      expect(live.debugHierarchicalSampling, isFalse);
+    },
+  );
 }
 
 int _u32(int v) => v & 0xFFFFFFFF;

@@ -18,19 +18,23 @@
 // All surface choice/order/preview/confirm targets come from this service;
 // page/widgets only read the immutable SurfaceSnapState and call its actions.
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' show Offset, Size;
 
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../viewer/point_cloud_viewer.dart'
     show PointCloudViewerController, ViewerPickCandidate;
+import '../viewer/connected_plane_region.dart';
 import 'camera_depth_axis.dart';
 import 'geometric_pick_result.dart';
 import 'surface_candidate.dart';
 import 'surface_geometry_snap.dart';
+import 'surface_grouping_service.dart';
 import 'surface_grouping_result.dart';
 import 'surface_lock.dart';
 import 'surface_pick_service.dart';
+import 'robust_plane_fit.dart';
 
 /// Explicit phase-4 state.
 enum SurfaceSnapMode { auto, locked, switching }
@@ -50,6 +54,7 @@ enum SurfacePreviewIssue {
   rayParallel,
   intersectionBehindCamera,
   outsideLockedPatch,
+  noPlanePointNearRay,
   surfaceNotPlanar,
   switchTargetMissing,
   switchTargetNotPlanar,
@@ -66,6 +71,7 @@ extension SurfacePreviewIssueLabels on SurfacePreviewIssue {
     SurfacePreviewIssue.rayParallel => '准星射线与锁定表面平行',
     SurfacePreviewIssue.intersectionBehindCamera => '准星未指向前方锁定表面',
     SurfacePreviewIssue.outsideLockedPatch => '准星已移出锁定表面范围',
+    SurfacePreviewIssue.noPlanePointNearRay => '准星附近没有选定平面上的点',
     SurfacePreviewIssue.surfaceNotPlanar => '表面拟合质量不足，无法锁定',
     SurfacePreviewIssue.switchTargetMissing => '目标表面不在当前候选范围内',
     SurfacePreviewIssue.switchTargetNotPlanar => '目标表面拟合质量不足，无法锁定',
@@ -82,11 +88,16 @@ class SurfaceSnapPreview {
     required this.result,
     required this.surface,
     required this.anchor,
+    this.associationDisplayIndices = const <int>{},
   });
 
   final GeometricPickResult result;
   final SurfaceCandidate surface;
   final ViewerPickCandidate anchor;
+
+  /// Display ids of the original selected group, used for UI association when
+  /// the fitted inlier snapshot also contains extra local-display points.
+  final Set<int> associationDisplayIndices;
 
   vm.Vector3 get position => result.position;
 }
@@ -121,6 +132,7 @@ class SurfaceSnapState {
     this.switchableTargetCount = 0,
     this.rawCandidates = const <ViewerPickCandidate>[],
     this.rawCandidateIndex = 0,
+    this.poolCandidates = const <ViewerPickCandidate>[],
     this.revision = 0,
   });
 
@@ -139,6 +151,7 @@ class SurfaceSnapState {
       switchableTargetCount = 0,
       rawCandidates = const <ViewerPickCandidate>[],
       rawCandidateIndex = 0,
+      poolCandidates = const <ViewerPickCandidate>[],
       revision = 0;
 
   /// Phase-3 AUTO data: valid options front-to-back, evaluations, auto/manual
@@ -178,6 +191,11 @@ class SurfaceSnapState {
   /// Index of the selected raw fallback candidate (0 when list empty).
   final int rawCandidateIndex;
 
+  /// v0.56: current crosshair candidate pool from the latest refresh. The
+  /// measurement radar uses this view-local list (not the selected surface's
+  /// static snapshot) so its dot layout follows the crosshair as the user aims.
+  final List<ViewerPickCandidate> poolCandidates;
+
   /// Monotonic state revision: incremented on every real recompute/action, kept
   /// unchanged on the tiny-motion cache hit. Confirm always forces a fresh
   /// update and rejects a result that is not newer than the rendered revision.
@@ -214,6 +232,7 @@ class SurfaceSnapState {
       switchableTargetCount: switchableTargetCount,
       rawCandidates: rawCandidates,
       rawCandidateIndex: i,
+      poolCandidates: poolCandidates,
       revision: revision + 1,
     );
   }
@@ -373,24 +392,38 @@ class SurfaceSnapService {
   SurfaceSnapService({
     SurfacePickConfig pickConfig = const SurfacePickConfig(),
     this.geometryConfig = const SurfaceGeometrySnapConfig(),
+    this.planeFitConfig = const RobustPlaneFitConfig(),
     this.lockPatchRadiusFactor = 1.15,
     this.lockPatchMarginMeters = 0.02,
-  }) : _pick = SurfacePickService(config: pickConfig),
+    this.lockLocalMinRadiusMeters = 0.25,
+    this.lockLocalMaxRadiusMeters = 0.50,
+    this.lockLocalSpacingFactor = 4.0,
+  }) : _pick = SurfacePickService(
+         config: pickConfig,
+         groupingService: const SurfaceGroupingService(
+           config: SurfaceGroupingConfig(enablePlanarSplit: true),
+         ),
+       ),
        _pickConfig = pickConfig,
        _geometry = SurfaceGeometrySnapper(config: geometryConfig);
 
   final SurfacePickService _pick;
   final SurfacePickConfig _pickConfig;
   final SurfaceGeometrySnapConfig geometryConfig;
+  final RobustPlaneFitConfig planeFitConfig;
   final SurfaceGeometrySnapper _geometry;
   final double lockPatchRadiusFactor;
   final double lockPatchMarginMeters;
+  final double lockLocalMinRadiusMeters;
+  final double lockLocalMaxRadiusMeters;
+  final double lockLocalSpacingFactor;
 
   SurfaceSnapState _state = const SurfaceSnapState.empty();
   SurfaceSnapMode _mode = SurfaceSnapMode.auto;
   SurfaceLockConstraint? _lockConstraint;
   SurfaceLockConstraint? _pendingSwitchConstraint;
   SurfaceCandidate? _pendingSwitchSurface;
+  String? _pendingSwitchFitError;
   String? _lockedSurfaceId;
   String? _lockedSurfaceLabel;
   String? _switchTargetId;
@@ -402,6 +435,17 @@ class SurfaceSnapService {
   int? _rawSelectedDisplayIndex;
   int _revision = 0;
   _ViewSignature? _lastView;
+  PointCloudViewerController? _lastController;
+
+  /// Crosshair candidate pool from the latest update. In LOCKED v0.52 mode it
+  /// is filtered by the locked plane band to find the nearest real point to
+  /// the current ray (allowing picks anywhere the plane region is visible).
+  List<ViewerPickCandidate> _lastPoolCandidates = const <ViewerPickCandidate>[];
+
+  /// Manual precision override (null = automatic highest passing grade).
+  /// Applies to the next lock/switch/surface fit; a reset keeps this user
+  /// preference so the measurement HUD's precision selector stays in sync.
+  PlaneFitQuality? forcedQuality;
 
   SurfaceSnapState get state => _state;
   String? get lastActionMessage => _lastActionMessage;
@@ -410,12 +454,20 @@ class SurfaceSnapService {
       _pickConfig.fitResidualToleranceMeters *
       (1.0 - _pickConfig.minFitQuality);
 
+  /// Graded production locks carry their own per-tier RMS ceiling (already
+  /// enforced by [RobustPlaneFit.fitGraded]); only the legacy all-points PCA
+  /// constraint falls back to the pick-service residual gate.
+  bool _withinLockRms(SurfaceLockConstraint constraint) =>
+      constraint.quality != null ||
+      constraint.planeRmsMeters <= _lockMaxPlaneRms + 1e-12;
+
   void reset() {
     _pick.reset();
     _mode = SurfaceSnapMode.auto;
     _lockConstraint = null;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
+    _pendingSwitchFitError = null;
     _lockedSurfaceId = null;
     _lockedSurfaceLabel = null;
     _switchTargetId = null;
@@ -426,6 +478,8 @@ class SurfaceSnapService {
     _rawIndex = 0;
     _rawSelectedDisplayIndex = null;
     _lastView = null;
+    _lastController = null;
+    _lastPoolCandidates = const <ViewerPickCandidate>[];
     _state = const SurfaceSnapState.empty();
   }
 
@@ -440,8 +494,16 @@ class SurfaceSnapService {
     bool force = false,
   }) {
     final c = center ?? controller.viewerSize.center(Offset.zero);
-    final eye = controller.cameraWorldPositionSource;
-    final forward = controller.cameraForwardSource;
+    _lastController = controller;
+    // v0.55: use the ray through the actual screen centre (projection-inverse),
+    // not the pivot-pointing camera-rig direction. Free-orbit panning moves the
+    // visual crosshair; using the old pivot ray made selection snap to the axis
+    // origin instead of the point under the crosshair.
+    final centeredRay = controller.cameraRayThroughScreen(c);
+    final eye =
+        centeredRay?.originSource ?? controller.cameraWorldPositionSource;
+    final forward =
+        centeredRay?.directionSource ?? controller.cameraForwardSource;
     final sig = _ViewSignature.capture(
       controller,
       eye: eye,
@@ -487,7 +549,10 @@ class SurfaceSnapService {
     List<ViewerPickCandidate> candidates, {
     required CameraDepthAxis camera,
     CameraRay? ray,
-  }) => _update(candidates, camera, ray, rawRadius: 16.0);
+  }) {
+    _lastController = null;
+    return _update(candidates, camera, ray, rawRadius: 16.0);
+  }
 
   /// Fixture/dynamic-group entry: use an already computed grouping result.
   SurfaceSnapState updateFromGrouping(
@@ -495,6 +560,8 @@ class SurfaceSnapService {
     CameraRay? ray,
   }) {
     if (ray != null) _lastRay = ray;
+    _lastController = null;
+    _lastPoolCandidates = const <ViewerPickCandidate>[];
     _rawCandidates = const <ViewerPickCandidate>[];
     _rawIndex = 0;
     _rawSelectedDisplayIndex = null;
@@ -511,6 +578,7 @@ class SurfaceSnapService {
     bool preserveRawSelection = true,
   }) {
     if (ray != null) _lastRay = ray;
+    _lastPoolCandidates = List<ViewerPickCandidate>.unmodifiable(candidates);
     _rebuildRawCandidates(
       candidates,
       rawRadius,
@@ -605,7 +673,7 @@ class SurfaceSnapService {
       } else {
         final idx = _matchOptionIndex(
           auto.options,
-          constraint.memberDisplayIndices,
+          constraint.associationDisplayIndices,
         );
         if (idx >= 0) {
           _lockedSurfaceLabel = '表面 ${idx + 1}/${auto.options.length}';
@@ -628,10 +696,11 @@ class SurfaceSnapService {
           snapNotice: att.preview != null ? att.notice : null,
           switchableTargetCount: _otherOptionCount(
             auto.options,
-            constraint.memberDisplayIndices,
+            constraint.associationDisplayIndices,
           ),
           rawCandidates: _rawCandidates,
           rawCandidateIndex: rawIdx,
+          poolCandidates: _lastPoolCandidates,
           revision: rev,
         );
       }
@@ -652,9 +721,14 @@ class SurfaceSnapService {
       String? notice;
       final constraint = _pendingSwitchConstraint;
       if (constraint == null) {
-        issue = SurfacePreviewIssue.switchTargetMissing;
-        errorMessage = issue.label;
-      } else if (constraint.planeRmsMeters > _lockMaxPlaneRms + 1e-12) {
+        if (_pendingSwitchSurface != null && _pendingSwitchFitError != null) {
+          issue = SurfacePreviewIssue.switchTargetNotPlanar;
+          errorMessage = _pendingSwitchFitError;
+        } else {
+          issue = SurfacePreviewIssue.switchTargetMissing;
+          errorMessage = issue.label;
+        }
+      } else if (!_withinLockRms(constraint)) {
         issue = SurfacePreviewIssue.switchTargetNotPlanar;
         errorMessage = issue.label;
       } else {
@@ -686,6 +760,7 @@ class SurfaceSnapService {
         ),
         rawCandidates: _rawCandidates,
         rawCandidateIndex: rawIdx,
+        poolCandidates: _lastPoolCandidates,
         revision: rev,
       );
     }
@@ -697,6 +772,7 @@ class SurfaceSnapService {
             result: opt.snapResult,
             surface: opt.surface,
             anchor: opt.anchor,
+            associationDisplayIndices: opt.surface.displayIndices.toSet(),
           );
     return SurfaceSnapState(
       autoState: auto,
@@ -712,13 +788,16 @@ class SurfaceSnapService {
           : null,
       rawCandidates: _rawCandidates,
       rawCandidateIndex: rawIdx,
+      poolCandidates: _lastPoolCandidates,
       revision: rev,
     );
   }
 
-  /// AUTO → LOCKED: fit + save world constraint for the current target surface
-  /// and verify the current crosshair ray hits its patch. Failure leaves state
-  /// unchanged and sets [lastActionMessage].
+  /// AUTO → LOCKED: fit + save the world plane constraint for the current
+  /// target. v0.52: this is the plane-selection step only — it deliberately
+  /// does not require the current crosshair ray to hit the plane. Point
+  /// picking on the selected plane is evaluated by LOCKED previews/confirm.
+  /// A fit failure leaves state unchanged and sets [lastActionMessage].
   SurfaceLockOutcome lockSurface() {
     if (_mode != SurfaceSnapMode.auto) {
       _lastActionMessage = '当前不在自动模式';
@@ -726,41 +805,34 @@ class SurfaceSnapService {
     }
     final auto = _pick.state;
     final active = auto.activeOption;
-    if (active == null || _lastRay == null) {
+    if (active == null) {
       _lastActionMessage = '无可锁定表面';
       return SurfaceLockOutcome.failure(
-        _lastRay == null
-            ? SurfacePreviewIssue.noCameraRay
-            : SurfacePreviewIssue.noReliableSurface,
+        SurfacePreviewIssue.noReliableSurface,
         _lastActionMessage,
       );
     }
-    final constraint = SurfaceLockConstraint.tryFromSurface(active.surface);
-    if (constraint == null ||
-        constraint.planeRmsMeters > _lockMaxPlaneRms + 1e-12) {
-      _lastActionMessage = SurfacePreviewIssue.surfaceNotPlanar.label;
+    final fit = _fitLockSurface(active.surface, option: active);
+    final constraint = fit.constraint;
+    if (constraint == null || !_withinLockRms(constraint)) {
+      _lastActionMessage = constraint == null
+          ? '表面拟合失败：${fit.message ?? '无法拟合平面'}'
+          : '${SurfacePreviewIssue.surfaceNotPlanar.label}'
+                '（内点 RMS ${constraint.planeRmsMeters.toStringAsFixed(3)} m '
+                '> ${_lockMaxPlaneRms.toStringAsFixed(3)} m）';
       return SurfaceLockOutcome.failure(
         SurfacePreviewIssue.surfaceNotPlanar,
         _lastActionMessage,
       );
     }
     final label = _labelForOption(active);
-    final att = _lockedAttempt(
-      constraint,
-      _lastRay,
-      lockId: constraint.identityKey,
-      label: label,
-    );
-    if (att.preview == null) {
-      _lastActionMessage = att.message ?? att.issue?.label ?? '无可靠预览';
-      return SurfaceLockOutcome.failure(att.issue, _lastActionMessage);
-    }
     _mode = SurfaceSnapMode.locked;
     _lockConstraint = constraint;
     _lockedSurfaceId = constraint.identityKey;
     _lockedSurfaceLabel = label;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
+    _pendingSwitchFitError = null;
     _switchTargetId = null;
     _switchTargetLabel = null;
     _pick.clearManualSelection();
@@ -779,6 +851,7 @@ class SurfaceSnapService {
     _lockedSurfaceLabel = null;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
+    _pendingSwitchFitError = null;
     _switchTargetId = null;
     _switchTargetLabel = null;
     _pick.clearManualSelection();
@@ -891,6 +964,7 @@ class SurfaceSnapService {
     _switchTargetLabel = _labelForOption(target);
     _pendingSwitchSurface = target.surface;
     _pendingSwitchConstraint = null;
+    _pendingSwitchFitError = null;
     _lastActionMessage = null;
     _attemptSwitch();
     _state = _buildState();
@@ -899,9 +973,10 @@ class SurfaceSnapService {
     return false;
   }
 
-  /// Attempts (or retries) the pending switch target against latest options +
-  /// camera ray. Success mutates private state to LOCKED(new); failure leaves
-  /// SWITCH with pending flags for retry/UI reason.
+  /// Attempts (or retries) the pending switch target against latest options.
+  /// Success commits LOCKED(new) on a successful plane fit (v0.52 no longer
+  /// requires the current ray to hit it); failure leaves SWITCH with pending
+  /// flags for retry/UI reason.
   void _attemptSwitch() {
     final targetId = _switchTargetId;
     if (targetId == null) return;
@@ -920,40 +995,187 @@ class SurfaceSnapService {
       _pendingSwitchConstraint = null;
       return;
     }
-    final constraint = SurfaceLockConstraint.tryFromSurface(surface);
+    final fit = _fitLockSurface(surface, option: option);
+    final constraint = fit.constraint;
     _pendingSwitchConstraint = constraint;
     _pendingSwitchSurface = surface;
-    if (constraint == null ||
-        constraint.planeRmsMeters > _lockMaxPlaneRms + 1e-12) {
+    if (constraint == null || !_withinLockRms(constraint)) {
+      _pendingSwitchFitError = constraint == null
+          ? '表面拟合失败：${fit.message ?? '无法拟合平面'}'
+          : '${SurfacePreviewIssue.switchTargetNotPlanar.label}'
+                '（内点 RMS ${constraint.planeRmsMeters.toStringAsFixed(3)} m）';
+      _lastActionMessage = constraint == null
+          ? '表面拟合失败：${fit.message ?? '无法拟合平面'}'
+          : '${SurfacePreviewIssue.switchTargetNotPlanar.label}'
+                '（内点 RMS ${constraint.planeRmsMeters.toStringAsFixed(3)} m）';
       return;
     }
-    final att = _lockedAttempt(
-      constraint,
-      _lastRay,
-      lockId: constraint.identityKey,
-      label: _switchTargetLabel ?? '切换目标',
-    );
-    if (att.preview == null) return;
     _mode = SurfaceSnapMode.locked;
     _lockConstraint = constraint;
     _lockedSurfaceId = constraint.identityKey;
     _lockedSurfaceLabel = _switchTargetLabel;
     _pendingSwitchConstraint = null;
     _pendingSwitchSurface = null;
+    _pendingSwitchFitError = null;
     _switchTargetId = null;
     _switchTargetLabel = null;
     _lastActionMessage = null;
   }
 
-  /// Phase-5 locked preview pipeline: local plane geometry snap first; on any
-  /// failure fall back ONLY to raw candidates of the current locked surface (if
-  /// reliable); otherwise explicit failure. Never switches to another surface.
+  /// v0.52 locked preview for production (graded) constraints: the selected
+  /// plane defines the region; the current crosshair candidate pool is filtered
+  /// to points within that plane's accepted band and the real point nearest the
+  /// ray wins. No plane-projection point and no cross-surface fallback.
+  _LockedAttempt _planeMemberAttempt(
+    SurfaceLockConstraint constraint,
+    CameraRay? ray, {
+    required String lockId,
+    required String label,
+  }) {
+    if (ray == null) {
+      return const _LockedAttempt.failure(
+        SurfacePreviewIssue.noCameraRay,
+        '相机射线不可用',
+      );
+    }
+    final origin = ray.originSource;
+    final dir = ray.directionSource;
+    final planePoint = constraint.plane.pointOnPlane;
+    final planeNormal = constraint.plane.normal;
+    final halfBand = constraint.qualityThresholdMeters > 0
+        ? constraint.qualityThresholdMeters
+        : 0.03;
+    var candidates = _lastPoolCandidates.isNotEmpty
+        ? _lastPoolCandidates
+        : constraint.surface.rawCandidates;
+    final spacing = _pick.state.groupingStats?.spacingEstimateMeters ?? 0.1;
+    final region = constraint.region;
+    // v0.54: the 16px crosshair pool is good for choosing a plane, but a
+    // displayed continuous plane can be larger than that pool. When the
+    // crosshair is between real points, the pool may contain no member at all.
+    // Query the locked plane's local support sphere instead, then filter by the
+    // connected-region membership below. This keeps snapping to a real point
+    // without requiring points to crowd the screen centre.
+    if (region != null && _lastController != null) {
+      final denom = planeNormal.dot(dir);
+      if (denom.abs() > 1e-6) {
+        final t = (planePoint - origin).dot(planeNormal) / denom;
+        if (t.isFinite && t > 1e-6) {
+          final planeHit = origin + dir * t;
+          final baseRadius = (spacing * lockLocalSpacingFactor)
+              .clamp(lockLocalMinRadiusMeters, lockLocalMaxRadiusMeters)
+              .toDouble();
+          final radius = math
+              .max(baseRadius, region.cellSizeMeters * 2.0)
+              .clamp(0.05, 5.0)
+              .toDouble();
+          final local = _lastController!.localPickCandidatesAroundSource(
+            centerSource: planeHit,
+            radiusMeters: radius,
+          );
+          if (local.any(
+            (candidate) => region.containsDisplayIndex(candidate.displayIndex),
+          )) {
+            candidates = local;
+          }
+        }
+      }
+    }
+    // Keep the actual-point snap local to the crosshair in world space as well
+    // as in the candidate pool; this also protects service-only callers that
+    // pass an entire cloud as the candidate list.
+    final regionGate = region == null ? 0.0 : region.cellSizeMeters * 1.5;
+    final maxRayDistance = math.max(math.max(0.15, spacing * 2.5), regionGate);
+    ViewerPickCandidate? best;
+    var bestDistance = double.infinity;
+    var bestScreen = double.infinity;
+    var bestDepth = double.infinity;
+    var bestResidual = 0.0;
+    for (final candidate in candidates) {
+      final p = candidate.sourcePosition;
+      if (!p.x.isFinite || !p.y.isFinite || !p.z.isFinite) continue;
+      final t = (p - origin).dot(dir);
+      if (!t.isFinite || t <= 1e-6) continue;
+      final residual = (p - planePoint).dot(planeNormal).abs();
+      if (region != null) {
+        if (!region.containsDisplayIndex(candidate.displayIndex)) continue;
+      } else if (!residual.isFinite || residual > halfBand + 1e-12) {
+        continue;
+      }
+      final nearest = origin + dir * t;
+      final distance = (p - nearest).length;
+      if (!distance.isFinite) continue;
+      if (distance > maxRayDistance + 1e-12) continue;
+      final screen = candidate.screenDistance.isFinite
+          ? candidate.screenDistance
+          : double.infinity;
+      final depth = candidate.depth.isFinite
+          ? candidate.depth
+          : double.infinity;
+      var better = best == null || distance < bestDistance - 1e-9;
+      if (!better && (distance - bestDistance).abs() <= 1e-9) {
+        better =
+            screen < bestScreen - 1e-9 ||
+            ((screen - bestScreen).abs() <= 1e-9 &&
+                (depth < bestDepth - 1e-9 ||
+                    ((depth - bestDepth).abs() <= 1e-9 &&
+                        candidate.displayIndex < best.displayIndex)));
+      }
+      if (!better) continue;
+      best = candidate;
+      bestDistance = distance;
+      bestScreen = screen;
+      bestDepth = depth;
+      bestResidual = residual;
+    }
+    if (best == null) {
+      return const _LockedAttempt.failure(
+        SurfacePreviewIssue.noPlanePointNearRay,
+        '准星附近没有选定平面上的点，请将准星移到高亮的平面区域',
+      );
+    }
+    final bandFactor = (1.0 - bestResidual / halfBand)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final distanceFactor = (1.0 - bestDistance / (halfBand + 0.15))
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final confidence = (0.55 + 0.30 * bandFactor + 0.15 * distanceFactor)
+        .clamp(0.2, 1.0)
+        .toDouble();
+    final result = GeometricPickResult.rawPoint(
+      best,
+      label: '$label · 面内点吸附',
+      confidence: confidence,
+      surfaceId: lockId,
+      snapType: GeometricSnapType.planeMemberSnap,
+      surfaceCandidates: <SurfaceCandidate>[constraint.surface],
+      fittingError: bestResidual,
+      supportPointCount: 1,
+    );
+    return _LockedAttempt.preview(
+      SurfaceSnapPreview(
+        result: result,
+        surface: constraint.surface,
+        anchor: best,
+        associationDisplayIndices: constraint.associationDisplayIndices,
+      ),
+    );
+  }
+
+  /// Phase-5 locked preview pipeline (legacy ungraded constraints only since
+  /// v0.52): local plane geometry snap first; on any failure fall back ONLY to
+  /// raw candidates of the current locked surface (if reliable); otherwise
+  /// explicit failure. Never switches to another surface.
   _LockedAttempt _lockedAttempt(
     SurfaceLockConstraint constraint,
     CameraRay? ray, {
     required String lockId,
     required String label,
   }) {
+    if (constraint.quality != null) {
+      return _planeMemberAttempt(constraint, ray, lockId: lockId, label: label);
+    }
     if (ray == null) {
       return const _LockedAttempt.failure(
         SurfacePreviewIssue.noCameraRay,
@@ -992,6 +1214,7 @@ class SurfaceSnapService {
           result: result,
           surface: constraint.surface,
           anchor: anchor,
+          associationDisplayIndices: constraint.associationDisplayIndices,
         ),
       );
     }
@@ -1018,6 +1241,7 @@ class SurfaceSnapService {
           result: result,
           surface: constraint.surface,
           anchor: raw,
+          associationDisplayIndices: constraint.associationDisplayIndices,
         ),
         notice: '原始点回退：${geo.failure!.label}',
       );
@@ -1031,6 +1255,130 @@ class SurfaceSnapService {
     return _LockedAttempt.failure(
       issue,
       '几何吸附失败：${geo.failure!.label}$detail；原始点回退不可靠（$rawNote）',
+    );
+  }
+
+  /// Fit the target surface from the complete local display patch when a
+  /// controller is available. The patch radius follows candidate spacing but is
+  /// independent of the 16 px candidate radius; without a controller (pure
+  /// service tests) the selected group itself remains the input.
+  SurfacePlaneFitOutcome _fitLockSurface(
+    SurfaceCandidate surface, {
+    SurfacePickOption? option,
+  }) {
+    final controller = _lastController;
+    final seed = option?.anchor.sourcePosition ?? surface.centroid;
+    final spacing = _pick.state.groupingStats?.spacingEstimateMeters ?? 0.08;
+    List<ViewerPickCandidate>? local;
+    if (controller != null) {
+      final radius = (spacing * lockLocalSpacingFactor)
+          .clamp(lockLocalMinRadiusMeters, lockLocalMaxRadiusMeters)
+          .toDouble();
+      local = controller.localPickCandidatesAroundSource(
+        centerSource: seed,
+        radiusMeters: radius,
+      );
+      // v0.54: the local patch can contain two touching planes (e.g. wall +
+      // floor at a corner). The user's selected surface option must decide
+      // which one is fitted; otherwise a larger neighbouring plane can win the
+      // RANSAC score and lock a different surface than the one shown/manual.
+      // Fit a reference plane from the selected candidate group and keep only
+      // local points in a spacing-derived slab around it.
+      final reference = SurfaceLockConstraint.tryFromSurface(surface);
+      if (reference != null && local.isNotEmpty) {
+        final band = math.max(0.06, spacing * 1.25);
+        final filtered = <ViewerPickCandidate>[
+          for (final candidate in local)
+            if ((candidate.sourcePosition - reference.centroid)
+                    .dot(reference.plane.normal)
+                    .abs() <=
+                band + 1e-12)
+              candidate,
+        ];
+        if (filtered.length >= 4) local = filtered;
+      }
+    }
+    final initial = SurfaceLockConstraint.tryFromSurfaceRobust(
+      surface,
+      candidates: local == null || local.isEmpty ? null : local,
+      requiredPoint: seed,
+      config: planeFitConfig,
+      forcedQuality: forcedQuality,
+    );
+    if (!initial.success) return initial;
+    final constraint = initial.constraint!;
+    if (constraint.quality == null) return initial;
+    final halfBand = constraint.qualityThresholdMeters;
+    SurfacePlanarRegion? region;
+    if (controller != null) {
+      region = controller.fitConnectedPlanarRegion(
+        planePointSource: constraint.plane.pointOnPlane,
+        planeNormalSource: constraint.plane.normal,
+        seedSource: seed,
+        halfBandMeters: halfBand,
+        spacingMeters: spacing,
+      );
+    } else {
+      final candidates = local == null || local.isEmpty
+          ? surface.rawCandidates
+          : local;
+      region = _regionFromCandidates(
+        candidates,
+        constraint: constraint,
+        seed: seed,
+        halfBand: halfBand,
+      );
+    }
+    if (region == null) {
+      return const SurfacePlaneFitOutcome.failure(
+        '无法建立连续平面区域（种子附近没有足够连通的平面内点）',
+      );
+    }
+    return SurfacePlaneFitOutcome.success(constraint.withPlanarRegion(region));
+  }
+
+  /// v0.53 fallback for pure service tests / callers without a viewer: grow the
+  /// connected planar region over the local candidate set. Production locks
+  /// with a controller use the complete display cloud instead.
+  SurfacePlanarRegion? _regionFromCandidates(
+    List<ViewerPickCandidate> candidates, {
+    required SurfaceLockConstraint constraint,
+    required vm.Vector3 seed,
+    required double halfBand,
+  }) {
+    if (candidates.isEmpty) return null;
+    // Same 1.25x quantisation margin as the viewer path: a cell exactly equal
+    // to the measured spacing can split adjacent samples into cells two
+    // indices apart and falsely fragment a connected region.
+    final spacing = _pick.state.groupingStats?.spacingEstimateMeters ?? 0.08;
+    final cell = math.max(spacing * 1.25, 0.02);
+    final result = ConnectedPlaneRegionFitter.fit(
+      pointCount: candidates.length,
+      positionAt: (i) => candidates[i].sourcePosition,
+      planePoint: constraint.plane.pointOnPlane,
+      planeNormal: constraint.plane.normal,
+      seedPoint: seed,
+      halfBandMeters: halfBand,
+      cellSizeMeters: cell,
+    );
+    if (result == null) return null;
+    final indices = <int>{};
+    for (var i = 0; i < result.memberMask.length; i++) {
+      if (result.memberMask[i] != 0) indices.add(candidates[i].displayIndex);
+    }
+    if (indices.isEmpty) return null;
+    final sorted = indices.toList()..sort();
+    return SurfacePlanarRegion(
+      memberDisplayIndices: Uint32List.fromList(sorted),
+      memberCount: sorted.length,
+      cellCount: result.cellCount,
+      cellSizeMeters: result.cellSizeMeters,
+      areaMeters2: result.areaMeters2,
+      centroidSource: result.centroid,
+      normalSource: result.normal,
+      rmsMeters: result.rmsMeters,
+      iterations: result.iterations,
+      inputPointCount: 0,
     );
   }
 
@@ -1085,7 +1433,7 @@ class SurfaceSnapService {
 
   Set<int>? _baseMemberIds() {
     if (_mode == SurfaceSnapMode.locked) {
-      return _lockConstraint?.memberDisplayIndices;
+      return _lockConstraint?.associationDisplayIndices;
     }
     return _pendingSwitchSurface?.displayIndices.toSet();
   }

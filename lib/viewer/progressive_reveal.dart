@@ -262,3 +262,68 @@ class ProgressiveRevealRamp {
     return next;
   }
 }
+
+/// Time-based slow-start budget for a fresh live-mapping session.
+///
+/// The renderer starts with [startBudget] submitted points and eases to
+/// [steadyBudget] over [durationMs] as a startup-only cap. Data/display/picking
+/// sets are untouched: points above the current budget appear progressively as
+/// the budget grows, then fade in through the existing live visual smoothing.
+class LiveStartupRevealRamp {
+  LiveStartupRevealRamp({
+    required this.startBudget,
+    required this.steadyBudget,
+    required this.durationMs,
+  }) : assert(startBudget > 0),
+       assert(steadyBudget >= startBudget),
+       assert(durationMs >= 0);
+
+  final int startBudget;
+  final int steadyBudget;
+  final int durationMs;
+
+  int _elapsedMs = 0;
+  int _budget = 0;
+  bool _active = false;
+  bool _started = false;
+
+  int get budget => _budget;
+  int get elapsedMs => _elapsedMs;
+  bool get active => _active;
+  bool get started => _started;
+
+  /// Restarts the ramp from [startBudget].
+  void begin() {
+    _elapsedMs = 0;
+    _budget = startBudget;
+    _started = true;
+    _active = durationMs > 0 && startBudget < steadyBudget;
+  }
+
+  /// Discards any in-flight ramp and marks the ramp unstarted.
+  void cancel() {
+    _elapsedMs = 0;
+    _budget = 0;
+    _active = false;
+    _started = false;
+  }
+
+  /// Advances by [elapsedDeltaMs] and returns the new budget. The curve is a
+  /// smoothstep (slow at both ends), reaching [steadyBudget] at [durationMs].
+  int step(int elapsedDeltaMs) {
+    if (!_active) return _budget;
+    _elapsedMs += math.max(0, elapsedDeltaMs);
+    final t = (_elapsedMs / durationMs).clamp(0.0, 1.0).toDouble();
+    final eased = t * t * (3.0 - 2.0 * t);
+    final span = steadyBudget - startBudget;
+    _budget = (startBudget + span * eased).round().clamp(
+      startBudget,
+      steadyBudget,
+    );
+    if (t >= 1.0) {
+      _budget = steadyBudget;
+      _active = false;
+    }
+    return _budget;
+  }
+}

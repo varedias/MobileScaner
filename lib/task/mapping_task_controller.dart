@@ -52,6 +52,9 @@ class MappingTaskController extends ChangeNotifier {
     // Manual camera drag leaves device-follow in the viewer; keep the task's
     // followPose flag/UI in sync (the viewer calls this with false).
     _viewer.onFollowEnabledChanged = _handleViewerFollowChanged;
+    // v0.54: fresh real-time sessions grow their submitted point budget slowly
+    // instead of dumping the whole first burst into one frame.
+    _viewer.setLiveStartupRevealEnabled(true);
   }
 
   void _handleViewerFollowChanged(bool enabled) {

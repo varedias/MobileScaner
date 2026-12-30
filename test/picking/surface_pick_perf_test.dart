@@ -232,7 +232,11 @@ void main() {
       expect(st.preview, isNotNull);
       expect(
         st.preview!.result.snapType,
-        anyOf(GeometricSnapType.planeSnap, GeometricSnapType.lockedRawFallback),
+        anyOf(
+          GeometricSnapType.planeMemberSnap,
+          GeometricSnapType.planeSnap,
+          GeometricSnapType.lockedRawFallback,
+        ),
       );
       final lockedSnap = st.preview!.result;
       print(

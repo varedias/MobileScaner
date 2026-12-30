@@ -328,6 +328,65 @@ void main() {
   );
 
   testWidgets(
+    'one-tap pivot mode: tap selects the rotation centre, consumes the host tap, and can be cancelled',
+    (tester) async {
+      var hostTaps = 0;
+      final c = await _pumpViewer(
+        tester,
+        onTap: () {
+          hostTaps++;
+        },
+      );
+      try {
+        final center = Offset(c.viewerSize.width / 2, c.viewerSize.height / 2);
+        Offset? bestOffset;
+        vm.Vector3? bestPosition;
+        var bestDistance = double.infinity;
+        for (final p in c.debugBasePoints) {
+          final o = c.projectToScreen(p.position);
+          if (o == null) continue;
+          final d = (o - center).distanceSquared;
+          if (d < bestDistance) {
+            bestDistance = d;
+            bestOffset = o;
+            bestPosition = p.position;
+          }
+        }
+        expect(bestOffset, isNotNull);
+
+        c.beginPivotPick();
+        await tester.pump();
+        expect(c.pivotPickMode, isTrue);
+        final rect = tester.getRect(_key('capture-viewer-canvas'));
+        await tester.tapAt(rect.topLeft + bestOffset!);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(c.pivotPickMode, isFalse);
+        expect(c.pivotViewer.x, closeTo(bestPosition!.x, 1e-6));
+        expect(c.pivotViewer.y, closeTo(bestPosition.y, 1e-6));
+        expect(c.pivotViewer.z, closeTo(bestPosition.z, 1e-6));
+        expect(hostTaps, 0, reason: 'the pivot tap must not trigger host tap');
+        expect(
+          c.debugMessages.last,
+          startsWith('旋转中心: '),
+          reason: 'pivot success is announced for both host modes',
+        );
+
+        // A miss keeps the mode armed for another tap.
+        c.beginPivotPick();
+        await tester.pump();
+        c.pickPivotAt(const Offset(4, 4));
+        expect(c.pivotPickMode, isTrue);
+        expect(c.debugMessages.last, contains('旋转中心未命中点'));
+        c.cancelPivotPick();
+        expect(c.pivotPickMode, isFalse);
+      } finally {
+        await _unmount(tester, c);
+      }
+    },
+  );
+
+  testWidgets(
     'free-form polygon selection: single-finger draw filters the rendered points; clearSelection restores; live snapshot keeps the filter',
     (tester) async {
       final c = await _pumpViewer(tester);

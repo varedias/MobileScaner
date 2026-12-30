@@ -38,6 +38,7 @@ import '../viewer/point_cloud_viewer.dart' show ViewerPickCandidate;
 import 'camera_depth_axis.dart';
 import 'surface_candidate.dart';
 import 'surface_grouping_result.dart';
+import 'planar_patch_splitter.dart';
 import 'surface_quality.dart';
 
 /// Tunables for [SurfaceGroupingService]. All distance thresholds are metres.
@@ -58,6 +59,7 @@ class SurfaceGroupingConfig {
     this.clusterNoiseMultiplier = 2.4,
     this.clusterFloorMeters = 0.03,
     this.minSpacingMeters = 0.005,
+    this.enablePlanarSplit = false,
   }) : assert(maxInputCandidates >= 1),
        assert(noiseNeighborCount >= 1),
        assert(depthGapSpacingMultiplier > 0),
@@ -101,6 +103,12 @@ class SurfaceGroupingConfig {
   /// Lower bound applied to the spacing estimate (metres) so degenerate tiny
   /// inputs cannot produce zero thresholds.
   final double minSpacingMeters;
+
+  /// Measurement path (v0.54): after depth/spatial clustering, split a cluster
+  /// into distinct plane orientations (e.g. a wall and floor touching at a
+  /// corner). Off by default so the generic grouping contract/tests remain the
+  /// phase-2 depth+spatial model.
+  final bool enablePlanarSplit;
 }
 
 class _Obs {
@@ -345,7 +353,29 @@ class SurfaceGroupingService {
       for (final i in layer) {
         components.putIfAbsent(find(i), () => <int>[]).add(i);
       }
-      final clusters = components.values.toList();
+      final spatialClusters = components.values.toList();
+      final clusters = <List<int>>[];
+      for (final cluster in spatialClusters) {
+        if (!config.enablePlanarSplit || cluster.length < 12) {
+          clusters.add(cluster);
+          continue;
+        }
+        final patchPoints = <vm.Vector3>[
+          for (final i in cluster)
+            vm.Vector3(analyzed[i].sx, analyzed[i].sy, analyzed[i].sz),
+        ];
+        final planarParts = const PlanarPatchSplitter().split(
+          patchPoints,
+          spacingMeters: spacing,
+        );
+        if (planarParts.length <= 1) {
+          clusters.add(cluster);
+          continue;
+        }
+        for (final part in planarParts) {
+          clusters.add(<int>[for (final local in part) cluster[local]]);
+        }
+      }
       clusters.sort((a, b) {
         final ca = _centroidOf(analyzed, a);
         final cb = _centroidOf(analyzed, b);

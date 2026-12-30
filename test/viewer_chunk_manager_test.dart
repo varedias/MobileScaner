@@ -78,6 +78,153 @@ void main() {
     );
 
     test(
+      'v0.56 hierarchical sampling: a short prefix covers all octants before densifying',
+      () {
+        final pts = <Point3D>[
+          for (var iz = 0; iz < 4; iz++)
+            for (var iy = 0; iy < 4; iy++)
+              for (var ix = 0; ix < 4; ix++) _p(ix * 0.1, iy * 0.1, iz * 0.1),
+        ];
+        final m = ChunkManager(
+          config: const ViewerChunkConfig(cellSizeMeters: 2.0),
+        );
+        m.setHierarchicalSampling(true);
+        m.buildFromDisplayPoints(pts);
+        expect(m.chunks, hasLength(1));
+        final order = m.chunks.single.samplingOrder;
+        expect(order, hasLength(64));
+        expect(order.toSet(), hasLength(64));
+        // Root centre + level-1 representative must touch every octant of the
+        // cube before any octant gets a second-level point.
+        final octants = <int>{};
+        for (final idx in order.take(9)) {
+          final p = pts[idx].position;
+          octants.add(
+            (p.x >= 0.15 ? 4 : 0) |
+                (p.y >= 0.15 ? 2 : 0) |
+                (p.z >= 0.15 ? 1 : 0),
+          );
+        }
+        expect(octants, hasLength(8));
+      },
+    );
+
+    test(
+      'v0.56 partial-level prefixes spread across opposite octants instead of filling one corner',
+      () {
+        final pts = <Point3D>[
+          for (var iz = 0; iz < 8; iz++)
+            for (var iy = 0; iy < 8; iy++)
+              for (var ix = 0; ix < 8; ix++) _p(ix * 0.1, iy * 0.1, iz * 0.1),
+        ];
+        final m = ChunkManager(
+          config: const ViewerChunkConfig(cellSizeMeters: 2.0),
+        );
+        m.setHierarchicalSampling(true);
+        m.buildFromDisplayPoints(pts);
+        final order = m.chunks.single.samplingOrder;
+        // Prefix 1 (root) + 8 (level 1) + 8 (the first partial level-2 set).
+        final levelOneOctants = <int>{};
+        for (final idx in order.skip(9).take(8)) {
+          final p = pts[idx].position;
+          levelOneOctants.add(
+            (p.x >= 0.35 ? 4 : 0) |
+                (p.y >= 0.35 ? 2 : 0) |
+                (p.z >= 0.35 ? 1 : 0),
+          );
+        }
+        expect(
+          levelOneOctants,
+          hasLength(8),
+          reason:
+              'a partially selected level must not be confined to one spatial corner',
+        );
+      },
+    );
+
+    test(
+      'v0.57 partial-level round-robin alternates every axis half inside each coarse octant',
+      () {
+        final pts = <Point3D>[
+          for (var iz = 0; iz < 8; iz++)
+            for (var iy = 0; iy < 8; iy++)
+              for (var ix = 0; ix < 8; ix++) _p(ix * 0.1, iy * 0.1, iz * 0.1),
+        ];
+        final m = ChunkManager(
+          config: const ViewerChunkConfig(cellSizeMeters: 2.0),
+        );
+        m.setHierarchicalSampling(true);
+        m.buildFromDisplayPoints(pts);
+        final order = m.chunks.single.samplingOrder;
+        // Root + eight coarse octants, then four round-robin children per
+        // coarse octant (32 level-2 points).
+        final halfCoverage = <int, Set<String>>{};
+        for (final idx in order.skip(9).take(32)) {
+          final p = pts[idx].position;
+          final root =
+              (p.x >= 0.35 ? 4 : 0) |
+              (p.y >= 0.35 ? 2 : 0) |
+              (p.z >= 0.35 ? 1 : 0);
+          // Classify each child against its coarse parent's centre (0.175 for
+          // the lower root octant, 0.525 for the upper one), not against the
+          // global 0.35 plane.
+          final cx = (root & 4) != 0 ? 0.525 : 0.175;
+          final cy = (root & 2) != 0 ? 0.525 : 0.175;
+          final cz = (root & 1) != 0 ? 0.525 : 0.175;
+          final set = halfCoverage.putIfAbsent(root, () => <String>{});
+          set.add(p.x >= cx ? 'x+' : 'x-');
+          set.add(p.y >= cy ? 'y+' : 'y-');
+          set.add(p.z >= cz ? 'z+' : 'z-');
+        }
+        expect(halfCoverage.keys.toSet(), <int>{0, 1, 2, 3, 4, 5, 6, 7});
+        for (final entry in halfCoverage.entries) {
+          expect(
+            entry.value,
+            containsAll(<String>['x+', 'x-', 'y+', 'y-', 'z+', 'z-']),
+            reason:
+                'coarse octant ${entry.key} must not put its partial children '
+                'only into one axis half',
+          );
+        }
+      },
+    );
+
+    test(
+      'v0.57 deeper partial levels stay spread across all coarse octants',
+      () {
+        final pts = <Point3D>[
+          for (var iz = 0; iz < 16; iz++)
+            for (var iy = 0; iy < 16; iy++)
+              for (var ix = 0; ix < 16; ix++) _p(ix * 0.1, iy * 0.1, iz * 0.1),
+        ];
+        final m = ChunkManager(
+          config: const ViewerChunkConfig(cellSizeMeters: 2.0),
+        );
+        m.setHierarchicalSampling(true);
+        m.buildFromDisplayPoints(pts);
+        final order = m.chunks.single.samplingOrder;
+        // 1 root + 8 level-1 + 64 level-2 = 73; the next 8 points are the
+        // first partial level-3 cells. They must hit every coarse octant, not
+        // fill one corner of the chunk.
+        final octants = <int>{};
+        for (final idx in order.skip(73).take(8)) {
+          final p = pts[idx].position;
+          octants.add(
+            (p.x >= 0.75 ? 4 : 0) |
+                (p.y >= 0.75 ? 2 : 0) |
+                (p.z >= 0.75 ? 1 : 0),
+          );
+        }
+        expect(
+          octants,
+          hasLength(8),
+          reason:
+              'a partially selected deep level must still cover the whole chunk',
+        );
+      },
+    );
+
+    test(
       'chunks are spatial, not array-order: interleaved points group by cell; tight AABB; all indices once',
       () {
         // Interleave two distant spatial clusters in the input list.

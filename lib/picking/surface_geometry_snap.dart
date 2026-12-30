@@ -333,15 +333,28 @@ class SurfaceGeometrySnapper {
       normal: localNormal,
     );
 
+    // A graded lock deliberately admits thicker local bands (5/8 cm). Its
+    // point-to-plane residual limit must follow that grade, otherwise every
+    // low/medium lock would immediately fall back to raw points. High-grade
+    // and legacy (ungraded) constraints keep the original conservative limits.
+    final qualityBand = constraint.quality == null
+        ? 0.0
+        : constraint.qualityThresholdMeters;
+    final maxFitRms = math.max(config.maxFitRmsMeters, qualityBand);
+    final maxPointResidual = math.max(
+      config.maxPointResidualMeters,
+      qualityBand * 1.5,
+    );
+
     // ---- 3. quality checks ----
-    if (fit.rms > config.maxFitRmsMeters + 1e-12 ||
-        fit.maxResidual > config.maxPointResidualMeters + 1e-12) {
+    if (fit.rms > maxFitRms + 1e-12 ||
+        fit.maxResidual > maxPointResidual + 1e-12) {
       return SurfaceGeometryAttempt.failure(
         SurfaceGeometryFailure.fitResidualTooHigh,
         detail:
-            'rms=${fit.rms.toStringAsFixed(4)} m (max ${config.maxFitRmsMeters}), '
+            'rms=${fit.rms.toStringAsFixed(4)} m (max $maxFitRms), '
             'max=${fit.maxResidual.toStringAsFixed(4)} m '
-            '(max ${config.maxPointResidualMeters})',
+            '(max $maxPointResidual)',
         localSupportCount: localPts.length,
         fittingError: fit.rms,
       );
@@ -453,7 +466,7 @@ class SurfaceGeometrySnapper {
                 (config.targetSupportPoints - config.minSupportPoints + 1))
             .clamp(0.0, 1.0)
             .toDouble();
-    final residualFactor = (1.0 - fit.rms / config.maxFitRmsMeters)
+    final residualFactor = (1.0 - fit.rms / maxFitRms)
         .clamp(0.0, 1.0)
         .toDouble();
     final distributionFactor =
